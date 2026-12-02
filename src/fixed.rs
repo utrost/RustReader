@@ -306,12 +306,45 @@ impl FixedPages {
                             image: ColorImage::from_rgba_unmultiplied([r.width, r.height], &r.rgba),
                         });
                     }
+                } else if let Some(comic) = comic {
+                    let mut sources = BTreeMap::new();
+                    let mut sizes = Vec::with_capacity(visible.len());
+                    for page in visible.clone() {
+                        if let Some((size, _)) = cache.get(&page) {
+                            sizes.push(*size);
+                            continue;
+                        }
+                        let bytes = comic.page_bytes(page)?;
+                        let [w, h] = comic::dimensions(&bytes)?;
+                        // Keep the 0.1.x logical page dimensions for saved manual zoom.
+                        let size = egui::vec2(w as f32, h as f32);
+                        sizes.push(size * (2048. / size.max_elem()).min(1.));
+                        if visible.len() == 1 || bytes.len() <= 4 * 1024 * 1024 {
+                            sources.insert(page, bytes);
+                        }
+                    }
+                    let scale = view.scale(&sizes, false);
+                    for (page, size) in visible.clone().zip(sizes) {
+                        let edge = view.raster_edge(size, scale);
+                        if cache.get(&page).is_some_and(|(_, prev)| *prev >= edge) {
+                            continue;
+                        }
+                        let bytes = match sources.remove(&page) {
+                            Some(bytes) => bytes,
+                            None => comic.page_bytes(page)?,
+                        };
+                        let image = comic::decode(&bytes, edge)?;
+                        let native = image.size[0].max(image.size[1]) < edge;
+                        rasters.push(Raster {
+                            page,
+                            size,
+                            edge: if native { usize::MAX } else { edge },
+                            image,
+                        });
+                    }
                 } else {
                     for page in visible.clone().filter(|i| !cache.contains_key(i)) {
-                        let image = match &comic {
-                            Some(c) => comic::render(c, page)?,
-                            None => Pdf::render(&path, page)?,
-                        };
+                        let image = Pdf::render(&path, page)?;
                         let size = egui::vec2(image.size[0] as f32, image.size[1] as f32);
                         rasters.push(Raster {
                             page,

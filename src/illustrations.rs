@@ -48,7 +48,7 @@ impl Illustrations {
                 std::thread::spawn(move || {
                     let result = resources
                         .image(&path)
-                        .and_then(|b| crate::comic::decode(&b));
+                        .and_then(|b| crate::comic::decode(&b, 2048));
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 });

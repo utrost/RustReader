@@ -26,6 +26,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      - name: Install Linux keyboard and JPEG build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 nasm
+      - name: Enable the x64 JPEG assembler on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "$env:ProgramFiles/NASM/nasm.exe")) { choco install nasm -y --no-progress }
+            "$env:ProgramFiles/NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
       - run: python packaging/pdfium.py ${{ matrix.pdfium }} target/release
       - run: cargo +stable test --workspace --locked --release
       - run: cargo +stable test --locked --release -p reader-pdf --test document -- --ignored
@@ -53,8 +65,6 @@ jobs:
       - name: Open books from the Linux package
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0
           mkdir -p "$RUNNER_TEMP/reader"
           tar -xf dist/RustReader-linux-x86_64.tar.gz -C "$RUNNER_TEMP/reader"
           xvfb-run -a python packaging/test-open.py "$RUNNER_TEMP/reader/rustreader"
