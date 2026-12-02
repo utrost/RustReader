@@ -37,34 +37,14 @@ public final class TabletBenchmark extends Instrumentation {
       File file = new File(dir, name);
       if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
       uri = Uri.fromFile(file);
+      if ("endurance".equals(args.getString("mode"))) {
+        endurance(result, dir);
+        finish(Activity.RESULT_OK, result);
+        return;
+      }
       for (int trial = 1; trial <= 3; trial++) {
-        SharedPreferences.Editor reset =
-            getTargetContext().getSharedPreferences("reader", 0).edit();
-        for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
-          reset.remove(uri + "#" + key);
-        reset.commit();
-        long start = System.nanoTime();
-        launch();
-        await("1");
-        record(trial, "open", start);
-        start = System.nanoTime();
-        runOnMainSync(() -> activity.goToPage(20));
-        await("20");
-        record(trial, "to20", start);
-        start = System.nanoTime();
-        click("Two pages");
-        await("20–21");
-        record(trial, "spread", start);
-        start = System.nanoTime();
-        click("›");
-        await("22–23");
-        record(trial, "turn_spread", start);
-        close();
-        start = System.nanoTime();
-        launch();
-        await("22–23");
-        record(trial, "resume", start);
-        close();
+        reset();
+        trial(trial);
       }
       result.putString("timings", rows.toString());
       finish(Activity.RESULT_OK, result);
@@ -72,6 +52,66 @@ public final class TabletBenchmark extends Instrumentation {
       result.putString("error", android.util.Log.getStackTraceString(t));
       finish(Activity.RESULT_CANCELED, result);
     }
+  }
+
+  private void reset() {
+    SharedPreferences.Editor reset = getTargetContext().getSharedPreferences("reader", 0).edit();
+    for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
+      reset.remove(uri + "#" + key);
+    reset.commit();
+  }
+
+  private void trial(int trial) {
+    long start = System.nanoTime();
+    launch();
+    await("1");
+    record(trial, "open", start);
+    start = System.nanoTime();
+    runOnMainSync(() -> activity.goToPage(20));
+    await("20");
+    record(trial, "to20", start);
+    start = System.nanoTime();
+    click("Two pages");
+    await("20–21");
+    record(trial, "spread", start);
+    start = System.nanoTime();
+    click("›");
+    await("22–23");
+    record(trial, "turn_spread", start);
+    close();
+    start = System.nanoTime();
+    launch();
+    await("22–23");
+    record(trial, "resume", start);
+    close();
+  }
+
+  // Exercise renderer destruction and descriptor ownership for many books in
+  // one Android process. Report samples via instrumentation status as we go.
+  private void endurance(Bundle result, File dir) {
+    int minutes = Integer.parseInt(args.getString("minutes", "30"));
+    if (minutes < 1 || minutes > 480) throw new IllegalArgumentException("minutes must be 1–480");
+    File[] documents = {new File(dir, "benchmark.pdf"), new File(dir, "benchmark.cbz")};
+    for (File file : documents)
+      if (!file.isFile()) throw new IllegalArgumentException("Missing " + file.getName());
+    long until = SystemClock.elapsedRealtime() + minutes * 60_000L;
+    int rounds = 0;
+    while (SystemClock.elapsedRealtime() < until) {
+      File file = documents[rounds % documents.length];
+      uri = Uri.fromFile(file);
+      reset();
+      rows.setLength(0);
+      trial(++rounds);
+      Bundle sample = new Bundle();
+      sample.putString("document", file.getName());
+      sample.putString("timings", rows.toString());
+      sample.putLong("pss_kib", Debug.getPss());
+      String[] fds = new File("/proc/self/fd").list();
+      sample.putInt("fds", fds == null ? -1 : fds.length);
+      sendStatus(1, sample);
+      SystemClock.sleep(1200);
+    }
+    result.putInt("completed_rounds", rounds);
   }
 
   private void launch() {
