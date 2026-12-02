@@ -2,12 +2,14 @@
 mod book;
 mod comic;
 mod pagination;
+mod search;
 use book::Pdf;
 use directories::ProjectDirs;
 use eframe::egui::{self, Color32};
 use pagination::Pages;
 use reader_core::comic::Comic;
 use reader_core::{Chapter, Epub};
+use search::Search;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, ops::Range};
@@ -299,54 +301,6 @@ impl Reader {
         self.changed()
     }
 }
-type SearchHits = Vec<(usize, usize, String)>;
-
-fn search_book(
-    path: PathBuf,
-    pattern: regex::Regex,
-    ctx: egui::Context,
-) -> Receiver<reader_core::Result<SearchHits>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut book = match Epub::open(&path) {
-            Ok(book) => book,
-            Err(err) => {
-                let _ = sender.send(Err(err));
-                ctx.request_repaint();
-                return;
-            }
-        };
-        for index in 0..book.chapters.len() {
-            let matches = book.chapter(index).map(|chapter| {
-                let mut hits = Vec::new();
-                let mut start = 0;
-                for line in chapter.text.split_inclusive('\n') {
-                    if let Some(found) = pattern.find(line) {
-                        let snippet = line[found.start()..]
-                            .trim_end()
-                            .chars()
-                            .take(40)
-                            .collect::<String>();
-                        hits.push((
-                            index,
-                            start + found.start(),
-                            format!("{} · {snippet}", book.chapters[index].1),
-                        ));
-                    }
-                    start += line.len();
-                }
-                hits
-            });
-            if sender.send(matches).is_err() {
-                return;
-            }
-            ctx.request_repaint();
-        }
-        drop(sender);
-        ctx.request_repaint();
-    });
-    receiver
-}
 #[derive(Default)]
 struct App {
     reader: Option<Reader>,
@@ -355,7 +309,7 @@ struct App {
     contents: bool,
     find: bool,
     query: String,
-    search: Option<Receiver<reader_core::Result<SearchHits>>>,
+    search: Option<Search>,
     hits: Vec<(usize, usize, String)>,
 }
 impl App {
@@ -408,7 +362,7 @@ impl eframe::App for App {
                 if let Some(r) = &mut self.reader {
                     if matches!(r.doc, Document::Epub(_)) {
                         ui.toggle_value(&mut self.contents, "Contents");
-                        ui.toggle_value(&mut self.find, "Find");
+
                         ui.menu_button("Aa", |ui| {
                             if ui
                                 .add(
@@ -440,6 +394,12 @@ impl eframe::App for App {
                             r.pos.fit = false;
                             r.changed()
                         }
+                    }
+                    if !matches!(r.doc, Document::Comic(_))
+                        && ui.toggle_value(&mut self.find, "Find").changed()
+                        && !self.find
+                    {
+                        self.search = None;
                     }
                     ui.toggle_value(&mut self.details, "Book details");
                     ui.separator();
@@ -482,7 +442,7 @@ impl eframe::App for App {
         }
         if self.contents || self.find {
             let mut to = None;
-            if let Document::Epub(e) = &mut r.doc {
+            if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
                     .default_width(230.)
                     .show(ctx, |ui| {
@@ -502,8 +462,9 @@ impl eframe::App for App {
                                         .build()
                                     {
                                         Ok(pattern) => {
-                                            self.search = Some(search_book(
+                                            self.search = Some(Search::start(
                                                 r.path.clone(),
+                                                matches!(r.doc, Document::Pdf(_)),
                                                 pattern,
                                                 ctx.clone(),
                                             ))
@@ -514,7 +475,7 @@ impl eframe::App for App {
                             }
                             if let Some(rx) = &self.search {
                                 loop {
-                                    match rx.try_recv() {
+                                    match rx.results.try_recv() {
                                         Ok(Ok(hits)) => self.hits.extend(hits),
                                         Ok(Err(err)) => r.warning = err,
                                         Err(mpsc::TryRecvError::Disconnected) => {
@@ -528,7 +489,12 @@ impl eframe::App for App {
                             if self.search.is_some() {
                                 ui.spinner();
                             }
-                            ui.label(format!("{} matching paragraphs", self.hits.len()));
+                            let unit = if matches!(r.doc, Document::Pdf(_)) {
+                                "matching lines"
+                            } else {
+                                "matching paragraphs"
+                            };
+                            ui.label(format!("{} {unit}", self.hits.len()));
                             let max_height = if self.contents {
                                 ui.available_height() * 0.5
                             } else {
@@ -554,25 +520,33 @@ impl eframe::App for App {
                                     },
                                 );
                         }
-                        if self.contents {
-                            ui.heading("Contents");
-                            egui::ScrollArea::vertical()
-                                .id_salt("chapters")
-                                .show(ui, |ui| {
-                                    for (i, (_, label)) in e.chapters.iter().enumerate() {
-                                        if ui.selectable_label(i == r.pos.chapter, label).clicked()
-                                        {
-                                            to = Some((i, 0))
+                        if let Document::Epub(e) = &r.doc {
+                            if self.contents {
+                                ui.heading("Contents");
+                                egui::ScrollArea::vertical()
+                                    .id_salt("chapters")
+                                    .show(ui, |ui| {
+                                        for (i, (_, label)) in e.chapters.iter().enumerate() {
+                                            if ui
+                                                .selectable_label(i == r.pos.chapter, label)
+                                                .clicked()
+                                            {
+                                                to = Some((i, 0))
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                            }
                         }
                     });
             }
             if let Some((c, p)) = to {
-                r.pos.chapter = c;
-                r.pos.offset = Some(p);
-                r.pos.page = 0;
+                if matches!(r.doc, Document::Pdf(_)) {
+                    r.pos.page = c;
+                } else {
+                    r.pos.chapter = c;
+                    r.pos.offset = Some(p);
+                    r.pos.page = 0;
+                }
                 r.pos.scroll = [0.; 2];
                 r.load(ctx);
                 r.changed()
