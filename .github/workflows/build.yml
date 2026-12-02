@@ -28,12 +28,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop
+          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/notices
       - name: Package Windows
         if: runner.os == 'Windows'
         run: |
           mkdir dist
-          Compress-Archive -Path target/release/rustreader.exe,README.md -DestinationPath dist/RustReader-windows-x86_64.zip
+          Compress-Archive -Path target/release/rustreader.exe,README.md,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:

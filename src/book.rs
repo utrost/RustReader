@@ -325,24 +325,17 @@ impl Pdf {
         let n = (page + 1).to_string();
         let data = run(
             "pdftoppm",
-            &[
-                "-f",
-                &n,
-                "-l",
-                &n,
-                "-singlefile",
-                "-scale-to",
-                "2000",
-                "-png",
-            ],
+            &["-f", &n, "-l", &n, "-singlefile", "-scale-to", "2000"],
             path,
         )?;
-        let image = image::load_from_memory(&data)
+        // pdftoppm emits binary RGB (P6) by default. Keep the raster lossless
+        // without paying PNG compression and decompression costs on every turn.
+        let rgb = image::load_from_memory_with_format(&data, image::ImageFormat::Pnm)
             .map_err(|e| e.to_string())?
-            .to_rgba8();
-        Ok(eframe::egui::ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
+            .into_rgb8();
+        Ok(eframe::egui::ColorImage::from_rgb(
+            [rgb.width() as usize, rgb.height() as usize],
+            rgb.as_raw(),
         ))
     }
 }

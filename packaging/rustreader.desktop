@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=RustReader
-Comment=Read an EPUB or PDF
+Comment=Read an ebook or comic
 Exec=rustreader %f
 Terminal=false
 Categories=Office;Viewer;
-MimeType=application/epub+zip;application/pdf;
+MimeType=application/epub+zip;application/pdf;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/x-cbz;application/x-cbr;
