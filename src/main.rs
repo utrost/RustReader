@@ -4,6 +4,7 @@ mod comic;
 mod fixed;
 mod illustrations;
 mod pagination;
+mod passage;
 mod search;
 use book::Pdf;
 use directories::ProjectDirs;
@@ -90,6 +91,8 @@ struct Reader {
     statefile: PathBuf,
     pos: Position,
     chapter: Chapter,
+    back: Vec<(usize, usize, Option<usize>)>,
+    highlight: Option<Range<usize>>,
     figure_offsets: Vec<usize>,
     landing: Option<bool>,
     illustrations: illustrations::Illustrations,
@@ -146,6 +149,8 @@ impl Reader {
             statefile,
             pos,
             chapter: Chapter::default(),
+            back: Vec::new(),
+            highlight: None,
             figure_offsets: Vec::new(),
             illustrations: Default::default(),
             landing: fresh.then_some(true),
@@ -164,8 +169,10 @@ impl Reader {
         r.load(ctx);
         Ok(r)
     }
-    fn load(&mut self, _ctx: &egui::Context) {
+    fn load(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
         self.warning.clear();
+        self.highlight = None;
         match &mut self.doc {
             Document::Epub(e) => {
                 self.pos.chapter = self.pos.chapter.min(e.chapters.len() - 1);
@@ -195,6 +202,44 @@ impl Reader {
         }
         self.restore = true;
     }
+    fn follow_link(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(link) = self.chapter.links.get(index).cloned() else {
+            return;
+        };
+        self.back.push((
+            self.pos.chapter,
+            self.pos.offset.unwrap_or(0),
+            self.pos.figure,
+        ));
+        if self.back.len() > 64 {
+            self.back.remove(0);
+        }
+        self.pos.chapter = link.chapter;
+        self.pos.figure = None;
+        self.pos.offset = Some(0);
+        self.landing = link.fragment.is_empty().then_some(true);
+        self.load(ctx);
+        self.pos.offset = Some(
+            self.chapter
+                .anchors
+                .get(&link.fragment)
+                .copied()
+                .unwrap_or(0),
+        );
+        self.changed();
+    }
+
+    fn back(&mut self, ctx: &egui::Context) {
+        if let Some((chapter, offset, figure)) = self.back.pop() {
+            self.pos.chapter = chapter;
+            self.pos.offset = Some(offset);
+            self.pos.figure = figure;
+            self.landing = None;
+            self.load(ctx);
+            self.changed();
+        }
+    }
+
     fn changed(&mut self) {
         self.dirty = Some(Instant::now())
     }
@@ -329,7 +374,7 @@ struct App {
     find: bool,
     query: String,
     search: Option<Search>,
-    hits: Vec<(usize, usize, String)>,
+    hits: search::Hits,
 }
 impl App {
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
@@ -380,6 +425,14 @@ impl eframe::App for App {
                 }
                 if let Some(r) = &mut self.reader {
                     if matches!(r.doc, Document::Epub(_)) {
+                        if !r.back.is_empty()
+                            && ui
+                                .button("↩ Back")
+                                .on_hover_text("Return from link (Alt+Left)")
+                                .clicked()
+                        {
+                            r.back(ctx);
+                        }
                         ui.toggle_value(&mut self.contents, "Contents");
 
                         ui.menu_button("Aa", |ui| {
@@ -484,6 +537,7 @@ impl eframe::App for App {
         if self.contents || self.find {
             let mut to = None;
             let mut fragment = None;
+            let mut highlight = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
                     .default_width(230.)
@@ -555,13 +609,15 @@ impl eframe::App for App {
                                     ui.spacing().interact_size.y,
                                     self.hits.len(),
                                     |ui, range| {
-                                        for (c, p, name) in &self.hits[range] {
+                                        for hit in &self.hits[range] {
+                                            let name = &hit.label;
                                             if ui
                                                 .add(egui::Button::new(name).truncate())
                                                 .on_hover_text(name)
                                                 .clicked()
                                             {
-                                                to = Some((*c, *p))
+                                                to = Some((hit.section, hit.range.start));
+                                                highlight = Some(hit.range.clone());
                                             }
                                         }
                                     },
@@ -570,16 +626,33 @@ impl eframe::App for App {
                         if let Document::Epub(e) = &r.doc {
                             if self.contents {
                                 ui.heading("Contents");
+                                let offset = r.pos.offset.unwrap_or(0);
+                                let selected = e
+                                    .contents
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, entry)| entry.chapter == r.pos.chapter)
+                                    .filter_map(|(i, entry)| {
+                                        let start = if entry.fragment.is_empty() {
+                                            0
+                                        } else {
+                                            *r.chapter.anchors.get(&entry.fragment)?
+                                        };
+                                        (start <= offset).then_some((start, i))
+                                    })
+                                    .max()
+                                    .map(|(_, i)| i);
                                 egui::ScrollArea::vertical().id_salt("chapters").show_rows(
                                     ui,
                                     ui.spacing().interact_size.y,
                                     e.contents.len(),
                                     |ui, range| {
-                                        for entry in &e.contents[range] {
+                                        for i in range {
+                                            let entry = &e.contents[i];
                                             ui.horizontal(|ui| {
                                                 ui.add_space(entry.depth.min(6) as f32 * 10.);
                                                 let button = egui::Button::new(&entry.label)
-                                                    .selected(entry.chapter == r.pos.chapter);
+                                                    .selected(selected == Some(i));
                                                 if ui
                                                     .add(button.truncate())
                                                     .on_hover_text(&entry.label)
@@ -632,6 +705,7 @@ impl eframe::App for App {
                 }
                 r.pos.scroll = [0.; 2];
                 r.load(ctx);
+                r.highlight = highlight;
                 if let Some(id) = fragment {
                     if id.is_empty() {
                         r.landing = Some(true);
@@ -697,7 +771,11 @@ impl eframe::App for App {
                 r.turn(true, ctx)
             }
             if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                r.turn(false, ctx)
+                if ctx.input(|i| i.modifiers.alt) {
+                    r.back(ctx);
+                } else {
+                    r.turn(false, ctx)
+                }
             }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -744,7 +822,7 @@ impl eframe::App for App {
                 }
                 let page = r
                     .pages
-                    .locate(ctx, &r.chapter.text, &font, column, height, anchor);
+                    .locate(ctx, &r.chapter, &font, column, height, anchor);
                 if r.pos.page != page {
                     r.pos.page = page;
                     ctx.request_repaint();
@@ -776,14 +854,44 @@ impl eframe::App for App {
                     .get(page + 1)
                     .copied()
                     .unwrap_or(r.chapter.text.len());
-                let galley = ui.painter().layout(
-                    r.chapter.text[start..end].trim_end_matches('\n').into(),
-                    font,
-                    ui.visuals().text_color(),
+                let end = start + r.chapter.text[start..end].trim_end_matches('\n').len();
+                let color = ui.visuals().text_color();
+                let galley = ui.painter().layout_job(passage::layout(
+                    &r.chapter,
+                    start..end,
+                    &font,
                     column,
-                );
-                ui.painter()
-                    .galley(origin, galley, ui.visuals().text_color());
+                    color,
+                ));
+                if let Some(range) = &r.highlight {
+                    passage::rectangles(&galley, origin, start, range.clone(), |rect| {
+                        ui.painter()
+                            .rect_filled(rect, 1., Color32::from_rgb(255, 220, 125));
+                    });
+                }
+                let mut follow = None;
+                for span in passage::spans(&r.chapter, start..end) {
+                    if let Some(link) = span.style.link {
+                        passage::rectangles(&galley, origin, start, span.start..span.end, |rect| {
+                            let id = ui.make_persistent_id((
+                                r.pos.chapter,
+                                span.start,
+                                rect.top().to_bits(),
+                            ));
+                            if ui
+                                .interact(rect, id, egui::Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                follow = Some(link);
+                            }
+                        });
+                    }
+                }
+                ui.painter().galley(origin, galley, color);
+                if let Some(link) = follow {
+                    r.follow_link(link, ctx);
+                }
                 return;
             }
             let visible = visible_pages(r.pos.page, r.doc.page_count(), r.pos.spread);
@@ -811,21 +919,51 @@ fn install_reading_font(ctx: &egui::Context) {
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_default()
-        .join("Fonts/georgia.ttf");
-    for path in [
-        windows,
-        PathBuf::from("/System/Library/Fonts/Supplemental/Georgia.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+        .join("Fonts");
+    let mut bold = None;
+    for (directory, regular, strong) in [
+        (windows, "georgia.ttf", "georgiab.ttf"),
+        (
+            PathBuf::from("/System/Library/Fonts/Supplemental"),
+            "Georgia.ttf",
+            "Georgia Bold.ttf",
+        ),
+        (
+            PathBuf::from("/usr/share/fonts/truetype/liberation2"),
+            "LiberationSerif-Regular.ttf",
+            "LiberationSerif-Bold.ttf",
+        ),
+        (
+            PathBuf::from("/usr/share/fonts/truetype/liberation"),
+            "LiberationSerif-Regular.ttf",
+            "LiberationSerif-Bold.ttf",
+        ),
+        (
+            PathBuf::from("/usr/share/fonts/truetype/dejavu"),
+            "DejaVuSerif.ttf",
+            "DejaVuSerif-Bold.ttf",
+        ),
     ] {
-        if let Ok(bytes) = fs::read(path) {
+        if let Ok(bytes) = fs::read(directory.join(regular)) {
             fonts
                 .font_data
                 .insert("serif".into(), egui::FontData::from_owned(bytes).into());
             family.insert(0, "serif".into());
+            bold = fs::read(directory.join(strong)).ok();
             break;
         }
     }
+    let mut bold_family = family.clone();
+    if let Some(bytes) = bold {
+        fonts.font_data.insert(
+            "serif-bold".into(),
+            egui::FontData::from_owned(bytes).into(),
+        );
+        bold_family.insert(0, "serif-bold".into());
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("Reading bold".into()), bold_family);
     fonts
         .families
         .insert(egui::FontFamily::Name("Reading".into()), family);

@@ -30,6 +30,7 @@ public final class ReaderActivity extends Activity
   private int chapter, font;
   private volatile int generation, figureRequest;
   private boolean loading;
+  private final java.util.ArrayDeque<int[]> history = new java.util.ArrayDeque<>();
   private final ArrayList<Button> controls = new ArrayList<>();
 
   @Override
@@ -71,6 +72,13 @@ public final class ReaderActivity extends Activity
     Uri initial = getIntent().getData();
     if (initial == null && saved != null) initial = saved.getParcelable("uri");
     if (initial == null && prefs.contains("last")) initial = Uri.parse(prefs.getString("last", ""));
+    if (saved != null && initial != null && initial.equals(saved.getParcelable("uri"))) {
+      int[] back = saved.getIntArray("back");
+      if (back != null)
+        for (int i = 0; i + 2 < back.length; i += 3)
+          history.addLast(new int[] {back[i], back[i + 1], back[i + 2]});
+      if (saved.getBoolean("focus")) window.toggle();
+    }
     if (initial != null) {
       Uri readable = DocumentAccess.readableHandle(this, initial);
       if (readable != null) open(readable);
@@ -152,6 +160,14 @@ public final class ReaderActivity extends Activity
   protected void onSaveInstanceState(Bundle state) {
     super.onSaveInstanceState(state);
     state.putParcelable("uri", uri);
+    state.putBoolean("focus", window.hidden());
+    int[] back = new int[history.size() * 3];
+    int i = 0;
+    for (int[] saved : history) {
+      System.arraycopy(saved, 0, back, i, 3);
+      i += 3;
+    }
+    state.putIntArray("back", back);
   }
 
   private static void release(long handle) {
@@ -201,6 +217,7 @@ public final class ReaderActivity extends Activity
                     release(opened);
                     return;
                   }
+                  if (uri != null && !key.equals(identity)) history.clear();
                   release(book);
                   book = opened;
                   uri = selected;
@@ -267,42 +284,22 @@ public final class ReaderActivity extends Activity
     status.setText("Opening chapter…");
     worker.execute(
         () -> {
-          String text;
-          int targetOffset = anchor;
-          int[] positions = {};
-          String[] captions = {};
-          boolean only = false;
+          ChapterText parsed;
           try {
-            text = Native.readChapter(handle, target, fragment);
-            JSONObject metadata = new JSONObject(Native.figures(handle));
-            if (!fragment.isEmpty()) targetOffset = metadata.optInt("anchor", 0);
-            JSONArray entries = metadata.getJSONArray("figures");
-            positions = new int[entries.length()];
-            captions = new String[entries.length()];
-            for (int i = 0; i < entries.length(); i++) {
-              JSONArray entry = entries.getJSONArray(i);
-              positions[i] = entry.getInt(0);
-              captions[i] = entry.getString(1);
-            }
-            only = metadata.getBoolean("imageOnly");
+            String text = Native.readChapter(handle, target, fragment);
+            parsed = new ChapterText(text, new JSONObject(Native.figures(handle)));
           } catch (IOException | JSONException e) {
-            text = "Could not display this chapter: " + e.getMessage();
-            positions = new int[0];
-            captions = new String[0];
-            only = false;
+            parsed = new ChapterText("Could not display this chapter: " + e.getMessage());
           }
-          final String result = text;
-          final int destination = targetOffset;
-          final int[] offsets = positions;
-          final String[] labels = captions;
-          final boolean imageOnly = only;
+          final ChapterText result = parsed;
+          final int destination = fragment.isEmpty() ? anchor : result.anchor;
           runOnUiThread(
               () -> {
                 if (token == generation) {
                   chapter = target;
                   loading = false;
                   setReady(true);
-                  page.show(result, destination, figure, direction, offsets, labels, imageOnly);
+                  page.show(result, destination, figure, direction);
                   page.highlight(destination, matchEnd);
                   save();
                 }
@@ -386,14 +383,14 @@ public final class ReaderActivity extends Activity
     String[] sizes = {"16", "18", "21", "24", "28", "32", "38"};
     new AlertDialog.Builder(this)
         .setTitle("Text size")
-        .setItems(
-            sizes,
-            (d, i) -> {
-              font = Integer.parseInt(sizes[i]);
-              page.font(font);
-              save();
-            })
+        .setItems(sizes, (d, i) -> setFontSize(Integer.parseInt(sizes[i])))
         .show();
+  }
+
+  void setFontSize(int value) {
+    font = value;
+    page.font(font);
+    save();
   }
 
   @Override
@@ -413,9 +410,20 @@ public final class ReaderActivity extends Activity
   }
 
   @Override
+  public void follow(ChapterText.Link link) {
+    if (loading || book == 0) return;
+    if (history.size() == 64) history.removeFirst();
+    history.addLast(new int[] {chapter, page.anchor(), page.figure()});
+    load(link.chapter, 0, -1, link.fragment.isEmpty() ? 1 : 0, link.fragment);
+  }
+
+  @Override
   public void onBackPressed() {
     if (window != null && window.hidden()) window.toggle();
-    else super.onBackPressed();
+    else if (!loading && !history.isEmpty()) {
+      int[] last = history.removeLast();
+      load(last[0], last[1], last[2], 0);
+    } else super.onBackPressed();
   }
 
   private void more() {

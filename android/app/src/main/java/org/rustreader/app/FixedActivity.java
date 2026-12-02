@@ -122,6 +122,7 @@ public final class FixedActivity extends Activity
     setContentView(root);
     window = new ReadingWindow(this, top, bottom, this);
     contrast(window.highContrast());
+    if (state != null && state.getBoolean("focus")) window.toggle();
     status.setText("Opening…");
     worker.execute(
         () -> {
@@ -152,6 +153,12 @@ public final class FixedActivity extends Activity
             runOnUiThread(() -> error(e));
           }
         });
+  }
+
+  @Override
+  protected void onSaveInstanceState(Bundle state) {
+    super.onSaveInstanceState(state);
+    state.putBoolean("focus", window.hidden());
   }
 
   private Button button(LinearLayout row, String text, Runnable run) {

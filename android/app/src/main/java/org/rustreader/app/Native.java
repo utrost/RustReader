@@ -33,7 +33,7 @@ final class Native {
 
   static native int[] pageItems(int[] starts, int[] figures, int length, boolean only);
 
-  static native int[] pages(int[] ends, int[] bottoms, int height);
+  static native int[] pages(int[] ends, int[] bottoms, int height, int[] headings);
 
   static native void close(long book);
 

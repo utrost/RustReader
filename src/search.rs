@@ -11,7 +11,12 @@ use std::{
     },
 };
 
-pub type Hits = Vec<(usize, usize, String)>;
+pub struct Hit {
+    pub section: usize,
+    pub range: std::ops::Range<usize>,
+    pub label: String,
+}
+pub type Hits = Vec<Hit>;
 
 #[derive(Default)]
 struct Cancellation {
@@ -76,7 +81,11 @@ fn lines(text: &str, index: usize, label: &str, pattern: &Regex) -> Hits {
     for line in text.split_inclusive('\n') {
         if let Some(found) = pattern.find(line) {
             let snippet: String = line[found.start()..].trim_end().chars().take(55).collect();
-            hits.push((index, start + found.start(), format!("{label} · {snippet}")));
+            hits.push(Hit {
+                section: index,
+                range: start + found.start()..start + found.end(),
+                label: format!("{label} · {snippet}"),
+            });
         }
         start += line.len();
     }
@@ -183,8 +192,8 @@ mod tests {
         let text = "Frühling\nGroße Bäume blühen.\n";
         let hits = lines(text, 19, "Page 20", &Regex::new("(?i)bäume").unwrap());
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].0, 19);
-        assert!(text[hits[0].1..].starts_with("Bäume"));
-        assert!(hits[0].2.starts_with("Page 20"));
+        assert_eq!(hits[0].section, 19);
+        assert!(text[hits[0].range.start..].starts_with("Bäume"));
+        assert!(hits[0].label.starts_with("Page 20"));
     }
 }

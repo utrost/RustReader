@@ -16,9 +16,9 @@ import java.util.Arrays;
 final class ReadingPage extends View {
   private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
   private final int margin;
-  private String text = "";
+  private android.text.SpannableString text = new android.text.SpannableString("");
   private StaticLayout layout;
-  private int[] starts = {0};
+  private int[] starts = {0}, headings = {};
   private int anchor;
   private int page, slot, activeFigure = -1;
   private int[] items = {-1}, offsets = {};
@@ -44,6 +44,8 @@ final class ReadingPage extends View {
     void illustrationChanged(int index);
 
     void toggleControls();
+
+    void follow(ChapterText.Link link);
   }
 
   private final Listener listener;
@@ -70,25 +72,19 @@ final class ReadingPage extends View {
     reflow();
   }
 
-  void show(
-      String value,
-      int offset,
-      int figure,
-      int direction,
-      int[] positions,
-      String[] captions,
-      boolean imageOnly) {
-    offsets = positions;
-    labels = captions;
-    only = imageOnly;
+  void show(ChapterText chapter, int offset, int figure, int direction) {
+    headings = chapter.headings;
+    offsets = chapter.offsets;
+    labels = chapter.captions;
+    only = chapter.imageOnly;
     activeFigure = figure;
     landing = direction;
     requested = Integer.MIN_VALUE;
     image = null;
     imageError = null;
     matchEnd = -1;
-    text = value;
-    anchor = Math.max(0, Math.min(value.length(), offset));
+    text = chapter.text;
+    anchor = Math.max(0, Math.min(text.length(), offset));
     reflow();
   }
 
@@ -135,6 +131,7 @@ final class ReadingPage extends View {
   void imageResult(Bitmap value, String error) {
     image = value;
     imageError = error;
+    setContentDescription(error == null ? labels[activeFigure] : error);
     invalidate();
   }
 
@@ -157,7 +154,7 @@ final class ReadingPage extends View {
       ends[i] = layout.getLineEnd(i);
       bottoms[i] = layout.getLineBottom(i);
     }
-    starts = Native.pages(ends, bottoms, height);
+    starts = Native.pages(ends, bottoms, height, headings);
     items = Native.pageItems(starts, offsets, text.length(), only);
     page = textPage(anchor);
     int target = activeFigure >= 0 && activeFigure < offsets.length ? activeFigure : ~page;
@@ -192,7 +189,9 @@ final class ReadingPage extends View {
     }
     int end = page + 1 < starts.length ? starts[page + 1] : text.length();
     setContentDescription(
-        activeFigure >= 0 ? labels[activeFigure] : text.substring(starts[page], end));
+        activeFigure >= 0
+            ? (image == null ? imageError : labels[activeFigure])
+            : text.subSequence(starts[page], end).toString());
     invalidate();
   }
 
@@ -244,6 +243,32 @@ final class ReadingPage extends View {
     canvas.restore();
   }
 
+  private boolean followAt(float x, float y) {
+    if (activeFigure >= 0 || layout == null) return false;
+    float horizontal = x - margin;
+    int firstLine = layout.getLineForOffset(starts[page]);
+    float vertical = y - margin + layout.getLineTop(firstLine);
+    if (y < margin || y > getHeight() - margin || vertical >= layout.getHeight()) return false;
+    int line = layout.getLineForVertical((int) vertical);
+    if (horizontal < layout.getLineLeft(line) || horizontal > layout.getLineRight(line))
+      return false;
+    int offset = layout.getOffsetForHorizontal(line, horizontal);
+    int end = page + 1 == starts.length ? text.length() : starts[page + 1];
+    if (offset < starts[page] || offset > end) return false;
+    for (ChapterText.Link link : text.getSpans(offset, offset, ChapterText.Link.class)) {
+      int a = Math.max(layout.getLineStart(line), text.getSpanStart(link));
+      int b = Math.min(layout.getLineEnd(line), text.getSpanEnd(link));
+      if (a >= b) continue;
+      float left = layout.getPrimaryHorizontal(a);
+      float right =
+          b == layout.getLineEnd(line) ? layout.getLineRight(line) : layout.getPrimaryHorizontal(b);
+      if (horizontal < Math.min(left, right) || horizontal > Math.max(left, right)) continue;
+      listener.follow(link);
+      return true;
+    }
+    return false;
+  }
+
   @Override
   public boolean onTouchEvent(MotionEvent event) {
     if (event.getAction() == MotionEvent.ACTION_DOWN) {
@@ -256,6 +281,7 @@ final class ReadingPage extends View {
         performClick();
         float dx = event.getX() - downX;
         float x = event.getX() / Math.max(1, getWidth());
+        if (Math.abs(dx) <= margin && followAt(event.getX(), event.getY())) return true;
         if (Math.abs(dx) <= margin && x >= 0.4f && x <= 0.6f) listener.toggleControls();
         else listener.turn(Math.abs(dx) > margin ? dx < 0 : x >= 0.5f);
       }

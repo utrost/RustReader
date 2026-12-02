@@ -11,10 +11,38 @@ pub struct TocEntry {
     pub depth: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct Link {
+    pub chapter: usize,
+    pub fragment: String,
+}
+
+pub(super) fn destination(base: &str, href: &str, spine: &HashMap<String, usize>) -> Option<Link> {
+    let href = href.trim();
+    if href.is_empty()
+        || href.starts_with('/')
+        || href.split('/').next()?.split('#').next()?.contains(':')
+    {
+        return None;
+    }
+    let (file, fragment) = href.split_once('#').unwrap_or((href, ""));
+    let target = if file.is_empty() {
+        base.to_owned()
+    } else {
+        relative(base, file).ok()?
+    };
+    Some(Link {
+        chapter: *spine.get(&target)?,
+        fragment: percent_decode_str(fragment)
+            .decode_utf8_lossy()
+            .into_owned(),
+    })
+}
+
 pub(super) fn read(
     archive: &mut ZipArchive<File>,
     path: &str,
-    chapters: &[(String, String)],
+    indices: &HashMap<String, usize>,
 ) -> Vec<TocEntry> {
     let Ok(source) = entry(archive, path) else {
         return Vec::new();
@@ -22,10 +50,6 @@ pub(super) fn read(
     let Ok(xml) = source.parse() else {
         return Vec::new();
     };
-    let mut indices = HashMap::new();
-    for (i, (file, _)) in chapters.iter().enumerate() {
-        indices.entry(file.as_str()).or_insert(i);
-    }
     let navs: Vec<_> = xml
         .descendants()
         .filter(|n| n.has_tag_name("nav"))
@@ -68,17 +92,10 @@ pub(super) fn read(
             if label.is_empty() {
                 return None;
             }
-            let (file, fragment) = href.split_once('#').unwrap_or((href, ""));
-            let target = if file.is_empty() {
-                path.to_owned()
-            } else {
-                relative(path, file).ok()?
-            };
+            let link = destination(path, href, indices)?;
             Some(TocEntry {
-                chapter: *indices.get(target.as_str())?,
-                fragment: percent_decode_str(fragment)
-                    .decode_utf8_lossy()
-                    .into_owned(),
+                chapter: link.chapter,
+                fragment: link.fragment,
                 label,
                 depth,
             })
@@ -104,7 +121,7 @@ mod tests {
           <navPoint><navLabel><text>Outside book</text></navLabel><content src="other.xhtml"/></navPoint>
         </navMap></ncx>"#).unwrap();
         let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
-        let chapters = [("OPS/ch.xhtml".into(), "Chapter".into())];
+        let chapters = HashMap::from([("OPS/ch.xhtml".into(), 0)]);
         let entries = read(&mut archive, "OPS/toc.ncx", &chapters);
         assert_eq!(entries.len(), 2);
         assert_eq!((entries[0].label.as_str(), entries[0].depth), ("Garden", 0));

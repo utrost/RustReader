@@ -1,8 +1,23 @@
-use super::{content, illustration, Chapter, Figure};
+use super::{content, illustration, navigation, Chapter, Figure, Link};
 use roxmltree::Node;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct TextStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub heading: u8,
+    pub link: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub style: TextStyle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Mark {
     paragraph: usize,
     byte: usize,
@@ -15,34 +30,58 @@ struct Builder {
     figures: Vec<(Figure, Mark)>,
     anchors: HashMap<String, Mark>,
     prose: bool,
+    space: bool,
+    links: Vec<Link>,
+    spans: Vec<(Mark, Mark, TextStyle)>,
 }
 
 impl Builder {
-    // Whitespace is collapsed only at block boundaries so adjacent inline
-    // elements still join exactly as they did in the legacy reader.
-    fn flush(&mut self) {
-        let line = self.buffer.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !line.is_empty() {
-            self.paragraphs.push(line);
+    fn append(&mut self, value: &str, style: TextStyle) {
+        let start = self.mark();
+        for ch in value.chars() {
+            if ch.is_whitespace() {
+                self.space = !self.buffer.is_empty();
+            } else {
+                if self.space {
+                    self.buffer.push(' ');
+                    self.space = false;
+                }
+                self.buffer.push(ch);
+            }
         }
-        self.buffer.clear();
+        let end = self.mark();
+        if style != TextStyle::default() && start != end {
+            if let Some((_, last_end, last_style)) = self.spans.last_mut() {
+                if *last_style == style && *last_end == start {
+                    *last_end = end;
+                    return;
+                }
+            }
+            self.spans.push((start, end, style));
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.buffer.is_empty() {
+            self.paragraphs.push(std::mem::take(&mut self.buffer));
+        }
+        self.space = false;
     }
 
     fn mark(&self) -> Mark {
-        let mut len = 0;
-        for word in self.buffer.split_whitespace() {
-            len += word.len() + usize::from(len > 0);
-        }
-        if len > 0 && self.buffer.ends_with(char::is_whitespace) {
-            len += 1;
-        }
         Mark {
             paragraph: self.paragraphs.len(),
-            byte: len,
+            byte: self.buffer.len() + usize::from(self.space),
         }
     }
 
-    fn walk(&mut self, n: Node<'_, '_>, path: &str) {
+    fn walk(
+        &mut self,
+        n: Node<'_, '_>,
+        path: &str,
+        spine: &HashMap<String, usize>,
+        mut style: TextStyle,
+    ) {
         if n.is_text() {
             let text = n.text().unwrap_or("");
             if !self.prose
@@ -51,7 +90,7 @@ impl Builder {
             {
                 self.prose = true;
             }
-            self.buffer.push_str(text);
+            self.append(text, style);
             return;
         }
         let tag = n.tag_name().name();
@@ -75,6 +114,24 @@ impl Builder {
         );
         if block {
             self.flush();
+        }
+        match tag {
+            "em" | "i" | "cite" => style.italic = true,
+            "b" | "strong" => style.bold = true,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                style.heading = tag.as_bytes()[1] - b'0';
+                style.bold = true;
+            }
+            "a" => {
+                if let Some(link) = n
+                    .attribute("href")
+                    .and_then(|href| navigation::destination(path, href, spine))
+                {
+                    style.link = Some(self.links.len());
+                    self.links.push(link);
+                }
+            }
+            _ => (),
         }
         let id = n
             .attribute("id")
@@ -125,11 +182,11 @@ impl Builder {
         }
         if tag == "img" {
             if let Some(alt) = n.attribute("alt") {
-                self.buffer.push_str(alt);
+                self.append(alt, style);
             }
         }
         for child in n.children() {
-            self.walk(child, path);
+            self.walk(child, path, spine, style);
         }
         if block {
             self.flush();
@@ -137,12 +194,10 @@ impl Builder {
     }
 }
 
-pub(super) fn parse(body: Node<'_, '_>, path: &str) -> Chapter {
+pub(super) fn parse(body: Node<'_, '_>, path: &str, spine: &HashMap<String, usize>) -> Chapter {
     let mut b = Builder::default();
-    b.walk(body, path);
-    if !b.buffer.trim().is_empty() {
-        b.paragraphs.push(b.buffer);
-    }
+    b.walk(body, path, spine, TextStyle::default());
+    b.flush();
     let mut pages = Vec::new();
     let mut page = String::new();
     for paragraph in b.paragraphs {
@@ -164,7 +219,8 @@ pub(super) fn parse(body: Node<'_, '_>, path: &str) -> Chapter {
         pages.push("[This chapter contains no readable text.]".into());
     }
     let mut chapter = Chapter::from_legacy(pages);
-    if !b.figures.is_empty() || !b.anchors.is_empty() {
+    chapter.links = b.links;
+    if !b.figures.is_empty() || !b.anchors.is_empty() || !b.spans.is_empty() {
         let starts: Vec<_> = std::iter::once(0)
             .chain(chapter.text.match_indices("\n\n").map(|(i, _)| i + 2))
             .collect();
@@ -178,6 +234,28 @@ pub(super) fn parse(body: Node<'_, '_>, path: &str) -> Chapter {
                 .map_or(chapter.text.len(), |i| i.saturating_sub(2));
             (start + mark.byte).min(end)
         };
+        chapter.spans = b
+            .spans
+            .into_iter()
+            .filter_map(|(start, end, style)| {
+                let start = offset(start);
+                let end = offset(end);
+                (start < end).then_some(Span { start, end, style })
+            })
+            .collect();
+        for span in chapter.spans.iter().filter(|s| s.style.heading > 0) {
+            if let Some((_, end)) = chapter.headings.last_mut() {
+                if *end == span.start {
+                    *end = span.end;
+                    continue;
+                }
+            }
+            chapter.headings.push((span.start, span.end));
+        }
+        // Include the blank line after the heading when checking a page break.
+        for (_, end) in &mut chapter.headings {
+            *end = chapter.text.len() - chapter.text[*end..].trim_start().len();
+        }
         chapter.anchors = b
             .anchors
             .into_iter()
@@ -194,4 +272,33 @@ pub(super) fn parse(body: Node<'_, '_>, path: &str) -> Chapter {
             .collect();
     }
     chapter
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inline_styles_and_local_links_share_normalized_unicode_offsets() {
+        let source = r##"<body><h2>Winter</h2><p>Die   <strong>grüne <em>Tür</em></strong> <a href="../Text/n.xhtml#fu%C3%9F">[1]</a>.</p><p><a id="r" href="#r">Zurück</a> <a href="https://example.com">Website</a></p></body>"##;
+        let xml = roxmltree::Document::parse(source).unwrap();
+        let spine = HashMap::from([("Text/b.xhtml".into(), 0), ("Text/n.xhtml".into(), 1)]);
+        let chapter = parse(xml.root_element(), "Text/b.xhtml", &spine);
+        assert_eq!(
+            chapter.text,
+            "Winter\n\nDie grüne Tür [1].\n\nZurück Website"
+        );
+        assert_eq!(chapter.links.len(), 2);
+        assert_eq!(chapter.links[0].fragment, "fuß");
+        assert_eq!(chapter.links[0].chapter, 1);
+        assert_eq!(chapter.links[1].chapter, 0);
+        let runs: Vec<_> = chapter
+            .spans
+            .iter()
+            .map(|s| (&chapter.text[s.start..s.end], s.style))
+            .collect();
+        assert_eq!(runs[0].1.heading, 2);
+        assert!(runs.iter().any(|(s, f)| *s == "Tür" && f.bold && f.italic));
+        assert!(runs.iter().any(|(s, f)| *s == "[1]" && f.link == Some(0)));
+        assert!(chapter.text[chapter.anchors["r"]..].starts_with("Zurück"));
+    }
 }

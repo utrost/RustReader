@@ -120,6 +120,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_pages(
     ends: JIntArray,
     bottoms: JIntArray,
     height: jint,
+    headings: JIntArray,
 ) -> jintArray {
     let result = (|| -> jni::errors::Result<_> {
         let len = env.get_array_length(&ends)? as usize;
@@ -127,15 +128,31 @@ pub extern "system" fn Java_org_rustreader_app_Native_pages(
         let mut bottom_buf = vec![0; len];
         env.get_int_array_region(&ends, 0, &mut ends_buf)?;
         env.get_int_array_region(&bottoms, 0, &mut bottom_buf)?;
+        let mut pairs = vec![0; env.get_array_length(&headings)? as usize];
+        env.get_int_array_region(&headings, 0, &mut pairs)?;
+        let headings: Vec<_> = pairs
+            .chunks_exact(2)
+            .map(|p| (p[0] as usize, p[1] as usize))
+            .collect();
         let mut starts = vec![0];
         let mut i = 0;
         while i < len {
             let origin = if i == 0 { 0 } else { bottom_buf[i - 1] };
             let rows = (i..len).map(|j| (j - i + 1, (bottom_buf[j] - origin) as f32));
-            i += reader_core::fitted_end(rows, height.max(1) as f32);
-            if i < len {
-                starts.push(ends_buf[i - 1])
+            let mut next = i + reader_core::fitted_end(rows, height.max(1) as f32);
+            if next < len {
+                let candidate = ends_buf[next - 1] as usize;
+                let end = reader_core::heading_break(
+                    *starts.last().unwrap() as usize,
+                    candidate,
+                    &headings,
+                );
+                if end < candidate {
+                    next = ends_buf.partition_point(|&n| n as usize <= end).max(i + 1);
+                }
+                starts.push(ends_buf[next - 1]);
             }
+            i = next;
         }
         let array = env.new_int_array(starts.len() as i32)?;
         env.set_int_array_region(&array, 0, &starts)?;
@@ -290,6 +307,16 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfText(
     deliver(&mut env, result)
 }
 
+// The Rust parser emits sorted UTF-8 boundaries. Android uses UTF-16 indices.
+fn utf16_cursor(text: &str) -> impl FnMut(usize) -> usize + '_ {
+    let (mut bytes, mut units) = (0, 0);
+    move |end| {
+        units += text[bytes..end].encode_utf16().count();
+        bytes = end;
+        units
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
     mut env: JNIEnv,
@@ -304,14 +331,38 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
         let chapter = book.epub.chapter(index as usize)?;
         // Android text layout uses UTF-16 indices. Convert the ordered UTF-8
         // anchors in a single pass so illustrated textbooks stay inexpensive.
-        let mut bytes = 0;
-        let mut utf16 = 0;
-        let mut entries = Vec::with_capacity(chapter.figures.len());
-        for figure in &chapter.figures {
-            utf16 += chapter.text[bytes..figure.offset].encode_utf16().count();
-            bytes = figure.offset;
-            entries.push((utf16, &figure.label));
-        }
+        let mut to_utf16 = utf16_cursor(&chapter.text);
+        let entries: Vec<_> = chapter
+            .figures
+            .iter()
+            .map(|figure| (to_utf16(figure.offset), &figure.label))
+            .collect();
+        let mut to_utf16 = utf16_cursor(&chapter.text);
+        let spans: Vec<_> = chapter
+            .spans
+            .iter()
+            .map(|span| {
+                let style = span.style;
+                (
+                    to_utf16(span.start),
+                    to_utf16(span.end),
+                    u8::from(style.bold) | (u8::from(style.italic) << 1),
+                    style.heading,
+                    style.link.map_or(-1, |n| n as i32),
+                )
+            })
+            .collect();
+        let mut to_utf16 = utf16_cursor(&chapter.text);
+        let headings: Vec<_> = chapter
+            .headings
+            .iter()
+            .flat_map(|&(begin, end)| [to_utf16(begin), to_utf16(end)])
+            .collect();
+        let links: Vec<_> = chapter
+            .links
+            .iter()
+            .map(|link| (link.chapter, &link.fragment))
+            .collect();
         let target: String = env.get_string(&fragment).map_err(|e| e.to_string())?.into();
         let anchor = chapter
             .anchors
@@ -319,10 +370,10 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
             .map(|&b| chapter.text[..b].encode_utf16().count())
             .unwrap_or(0);
         let info =
-            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only,"anchor":anchor})
+            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only,"anchor":anchor,"spans":spans,"links":links,"headings":headings})
                 .to_string();
         book.view = Some((index as usize, chapter.figures, info));
-        env.new_string(chapter.text)
+        env.new_string(chapter.text.as_str())
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     })();

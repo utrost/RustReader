@@ -1,7 +1,8 @@
 mod chapter_text;
 pub mod comic;
 mod navigation;
-pub use navigation::TocEntry;
+pub use chapter_text::{Span, TextStyle};
+pub use navigation::{Link, TocEntry};
 mod illustration;
 pub use illustration::{page_items, Figure, Resources};
 use percent_encoding::percent_decode_str;
@@ -57,6 +58,7 @@ pub struct Epub {
     pub resources: Resources,
     pub chapters: Vec<(String, String)>,
     pub contents: Vec<TocEntry>,
+    spine_index: HashMap<String, usize>,
     pub fields: Fields,
 }
 impl Epub {
@@ -121,10 +123,14 @@ impl Epub {
                 )
             })
             .collect();
+        let mut spine_index = HashMap::new();
+        for (i, (file, _)) in chapters.iter().enumerate() {
+            spine_index.entry(file.clone()).or_insert(i);
+        }
         let mut contents = [nav, ncx]
             .into_iter()
             .flatten()
-            .map(|path| navigation::read(&mut archive, &path, &chapters))
+            .map(|path| navigation::read(&mut archive, &path, &spine_index))
             .find(|entries| !entries.is_empty())
             .unwrap_or_default();
         if contents.is_empty() {
@@ -163,6 +169,7 @@ impl Epub {
             resources: Resources(std::sync::Arc::new(std::sync::Mutex::new(archive))),
             chapters,
             contents,
+            spine_index,
             fields,
         })
     }
@@ -187,7 +194,7 @@ impl Epub {
             .descendants()
             .find(|n| n.has_tag_name("body"))
             .ok_or("Chapter has no body")?;
-        Ok(chapter_text::parse(body, path))
+        Ok(chapter_text::parse(body, path, &self.spine_index))
     }
 }
 #[cfg(test)]
@@ -227,6 +234,9 @@ pub struct Chapter {
     pub figures: Vec<Figure>,
     pub image_only: bool,
     pub anchors: HashMap<String, usize>,
+    pub spans: Vec<Span>,
+    pub links: Vec<Link>,
+    pub headings: Vec<(usize, usize)>,
 }
 impl Chapter {
     pub fn from_legacy(parts: Vec<String>) -> Self {
@@ -255,6 +265,18 @@ impl Chapter {
     }
 }
 
+/// Keep a heading with its first line of prose when both can begin on the
+/// next page. A heading taller than the viewport must still make progress.
+pub fn heading_break(start: usize, candidate: usize, headings: &[(usize, usize)]) -> usize {
+    let count = headings.partition_point(|&(begin, _)| begin < candidate);
+    if let Some(&(begin, end)) = count.checked_sub(1).and_then(|i| headings.get(i)) {
+        if start < begin && candidate <= end {
+            return begin;
+        }
+    }
+    candidate
+}
+
 /// End of the last complete measured line. A tiny viewport still advances one line.
 /// Offsets use the caller's text units (UTF-8 bytes or Android UTF-16 indices).
 pub fn fitted_end(lines: impl IntoIterator<Item = (usize, f32)>, height: f32) -> usize {
@@ -276,6 +298,16 @@ mod pagination_tests {
         let lines = [(4, 10.), (11, 20.), (14, 30.)];
         assert_eq!(fitted_end(lines, 20.), 11);
         assert_eq!(fitted_end(lines, 1.), 4);
+    }
+    #[test]
+    fn headings_travel_with_their_first_line_and_long_headings_advance() {
+        let headings = [(10, 25), (50, 60)];
+        assert_eq!(heading_break(0, 10, &headings), 10);
+        assert_eq!(heading_break(0, 24, &headings), 10);
+        assert_eq!(heading_break(0, 25, &headings), 10);
+        assert_eq!(heading_break(10, 24, &headings), 24);
+        assert_eq!(heading_break(0, 26, &headings), 26);
+        assert_eq!(heading_break(40, 55, &headings), 50);
     }
     #[test]
     fn legacy_offsets_are_unicode_byte_boundaries() {
