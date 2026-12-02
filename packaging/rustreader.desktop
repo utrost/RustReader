@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=RustReader
+Comment=Read an EPUB or PDF
+Exec=rustreader %f
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/epub+zip;application/pdf;

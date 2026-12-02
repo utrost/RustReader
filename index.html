@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RustReader · Reading preview</title>
+<style>
+:root{color-scheme:light;--ink:#282d28;--paper:#fdfbf4;--line:#d5d4c8;--accent:#925137;font-family:"Inter",system-ui,sans-serif;color:var(--ink);background:#e8e8de}
+*{box-sizing:border-box}body{margin:0}main{max-width:1380px;margin:auto;padding:20px clamp(10px,3vw,48px)}
+header,nav,footer,.brand,.sample,.actions,.step,.pdf-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.preview{justify-content:space-between;margin-bottom:16px}.brand{font:600 19px Georgia,serif;letter-spacing:-.6px}.mark{background:#37473b;color:#faf8ec;padding:4px 8px;border-radius:4px}.sample,.small{font-size:12px;color:#535d51}
+.window{border:1px solid #bbbeb1;border-radius:9px;overflow:hidden;background:var(--paper);box-shadow:0 12px 40px #333b2914}
+nav,footer,.drawer,.tools{padding:12px 20px}.toolbar{background:#f4f3ea;border-bottom:1px solid var(--line);justify-content:space-between}
+button,select,input{font:inherit;color:inherit}button,select{cursor:pointer;border:1px solid transparent;background:transparent;border-radius:5px;padding:7px 10px;font-size:13px}select,input{border:1px solid var(--line);background:#fffef8;border-radius:5px;padding:6px}
+button:hover,button[aria-expanded=true]{background:#e8e7db}button:disabled{opacity:.38;cursor:default}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent)}
+.title{font:17px Georgia,serif}.layout{display:flex;min-width:0}.stage{min-width:0;flex:1}
+.reading{height:clamp(390px,67vh,880px);overflow:auto;padding:clamp(32px,5vh,68px) clamp(20px,5vw,72px);scrollbar-width:thin}
+.prose{max-width:59ch;margin:auto;font:20px/1.65 Georgia,"Times New Roman",serif}.eyebrow{font:600 11px/1.4 system-ui;letter-spacing:.15em;text-transform:uppercase;color:var(--accent)}
+h1{font:normal clamp(30px,3.8vw,56px)/1.08 Georgia,serif;letter-spacing:-.035em;margin:12px 0 25px}.prose p{margin:0 0 .85em}.prose p:first-of-type:first-letter{float:left;font-size:3.05em;line-height:.88;padding:6px 6px 0 0;color:var(--accent)}
+aside{border-left:1px solid var(--line);background:#f4f3ea;width:min(32%,345px);max-height:clamp(390px,67vh,880px);overflow:auto;padding:24px}aside h2{font:25px Georgia,serif;margin:0}dt{font-size:12px;color:#63685f;margin-top:16px}dd{margin:3px 0;line-height:1.45;overflow-wrap:anywhere}footer{justify-content:space-between;border-top:1px solid var(--line);background:#f6f5ee}.tools{border-bottom:1px solid var(--line);background:#faf9f2}.tools label{font-size:13px}.matches{display:flex;gap:5px;flex-wrap:wrap}.matches button{text-align:left}
+.pdf-stage{height:clamp(390px,67vh,880px);overflow:auto;background:#dadcd3;padding:18px}.sheet-box{position:relative;margin:0 auto}.sheet{width:680px;height:930px;transform-origin:top left;background:#fffdf6;padding:60px 55px;font:18px/1.55 Georgia,serif;box-shadow:0 2px 6px #0002;position:absolute}.sheet h2{font:40px/1.1 Georgia,serif}.sheet svg{display:block;width:100%;margin:30px 0}.folio{position:absolute;bottom:40px;right:55px;color:var(--accent)}mark{background:#f5dc8e}[hidden]{display:none!important}
+@media(max-width:700px){main{padding:10px}.toolbar,footer{padding:8px;gap:5px}.actions{gap:1px}.title{order:-1;width:100%;padding-left:9px}.layout:has(aside:not([hidden])){flex-direction:column}aside{width:100%;max-height:260px;border-left:0;border-top:1px solid var(--line)}.reading{padding:30px 20px}.preview{gap:8px}}
+</style>
+<main>
+<header class="preview"><div class="brand"><span class="mark">R</span>RustReader</div><label class="sample">Sample document <select id="sample"><option value="epub">The Surveyor’s Garden · EPUB</option><option value="pdf">Der Waldboden · PDF</option></select></label></header>
+<section class="window" aria-label="Reader">
+<nav class="toolbar"><div class="title" id="bookTitle"></div><div class="actions">
+<button id="contents" aria-controls="panel">Contents</button><button id="find" aria-controls="panel">Find</button><button id="type" aria-label="Text size" aria-controls="panel">Aa</button><button id="details" aria-controls="metadata">Book details</button></div></nav>
+<section id="panel" class="tools" hidden></section>
+<div class="pdf-tools tools" id="pdfTools" hidden><label>Page <input type="number" id="pageInput" min="1" max="3" style="width:4em"> of 3</label><button id="less" aria-label="Zoom out">−</button><output id="zoom"></output><button id="more" aria-label="Zoom in">+</button><button id="fit">Fit width</button></div>
+<div class="layout"><div class="stage">
+<div class="reading" id="reading"><article class="prose" id="prose"></article></div>
+<div class="pdf-stage" id="pdfStage" hidden><div class="sheet-box" id="sheetBox"><article lang="de" class="sheet" id="sheet"></article></div></div></div>
+<aside id="metadata" hidden><h2>Book details</h2><dl id="fields"></dl></aside></div>
+<footer><button id="prev">← Previous</button><span class="small" id="position" aria-live="polite"></span><button id="next">Next →</button></footer>
+</section></main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const chapters = ['The gate in the wall','A line on the map','The winter house'];
+const passages = [
+ ['On the day the surveyor came home, the gate in the orchard wall stood open. He had remembered it smaller. Now there was room for a cart to pass between the posts, and for a child to walk beside it without turning her shoulders.','He set his case on the grass. Beyond the wall, someone was pruning a pear tree with a pair of kitchen scissors. Each cut made a little sound like a match being struck.'],
+ ['From the road the garden had seemed quite level. Inside it, the ground fell away in a long green fold, and at the bottom of the fold a stream ran under boards grey as the sky.','His sister was waiting on the bridge. She had put an apple on each post, as they used to do when they were children and the bridge belonged to them. He took the smaller one. Neither of them spoke of the years in between.'],
+ ['The map lay open across the kitchen table, its corners held down by blue cups. Near the edge of the orchard a single red line went straight through the place where they had just been standing.','Clara followed it with a floury finger. At the bend in the stream the ink thinned until the paper showed through. Here, she said, was where the pen had almost run dry.'],
+ ['By afternoon the rain had worked its way under the sill. The surveyor rolled the map into its tube and took a clean sheet of paper from his case.','He drew the bridge first. From there he worked back toward the kitchen, measuring nothing, until the shape of the morning was there before him.'],
+ ['Under the glass the air was warm enough for him to take off his coat. A row of pots stood on a brick ledge. Each held a little wooden marker bearing a date in his father’s hand.','Clara turned one of the markers over. On the other side was a name he had never heard before.'],
+ ['They left the winter house together at dusk. On the bridge the second apple still rested on its post, bright against the dark water.','He put it in his pocket for the journey home. Behind them the panes caught the last of the light, one after another, until the whole low roof shone.']
+];
+const plates = [
+ ['Schichten des Bodens','Wer den Waldboden untersucht, findet auf kleinem Raum mehrere Horizonte. An der Oberfläche liegen frische Blätter und Nadeln. Darunter beginnt die langsame Umwandlung zu Humus.','Bodenprofil','Streu','Humus','Mineralboden'],
+ ['Wasser im Boden','Nach einem Regenschauer sickert Wasser durch die lockere Streu. In den feinen Poren des Bodens bleibt ein Teil davon gespeichert und steht den Pflanzenwurzeln zur Verfügung.','Wasserspeicher','Niederschlag','Speicherzone','Untergrund'],
+ ['Das feine Wurzelnetz','Unter der Streuschicht verzweigen sich die Wurzeln der Bäume. Besonders die feinen Wurzeln erschließen Wasser und Nährstoffe in den oberen Bodenhorizonten.','Wurzelraum','Blattstreu','Feinwurzeln','Tiefer Boden']
+];
+const metadata = {
+ epub:{Title:'The Surveyor’s Garden',Contributors:'Eleanor Vale · Author',Language:'English',Subjects:'Fiction · Family · Landscape',Description:'A surveyor returns to his childhood orchard to settle a boundary and finds his sister drawing a different map.',Identifier:'urn:rustreader:sample:garden',Format:'EPUB',Edition:'Preview edition'},
+ pdf:{Title:'Der Waldboden',Contributors:'Mara Lind · Text und Illustration',Language:'Deutsch',Subjects:'Bodenkunde · Waldökologie',Description:'Ein illustrierter Feldführer zu Bodenhorizonten, Wasser und Wurzeln.',Identifier:'urn:rustreader:sample:waldboden',Format:'PDF',Classification:'577.3 · Waldökologie'}
+};
+const defaults={epub:{page:1,size:20,anchor:0,fraction:0},pdf:{page:0,scale:1,fit:true,x:0,y:0}};
+function load(key){
+ let state={...defaults[key]};
+ try{const saved=JSON.parse(localStorage.getItem('rustreader.preview.'+key));for(const k in state)if(typeof saved?.[k]===typeof state[k])state[k]=saved[k]}catch{}
+ state.page=Math.max(0,Math.min(key==='epub'?5:2,Math.floor(state.page)));
+ return state;
+}
+const states={epub:load('epub'),pdf:load('pdf')};
+let mode='epub',tool='',query='',showDetails=false;
+const state=()=>states[mode];
+function save(){try{localStorage.setItem('rustreader.preview.'+mode,JSON.stringify(state()))}catch{}}
+function remember(){
+ const s=state();
+ if(mode==='pdf'){s.x=el('pdfStage').scrollLeft;s.y=el('pdfStage').scrollTop}
+ else{
+ const top=el('reading').getBoundingClientRect().top;
+ const nodes=[...el('prose').querySelectorAll('p')];
+ const i=nodes.findIndex(p=>p.getBoundingClientRect().bottom>top);
+ if(i>=0){const box=nodes[i].getBoundingClientRect();s.anchor=i;s.fraction=Math.max(0,(top-box.top)/box.height)}
+ }
+ save();
+}
+function highlight(node,text){
+ if(!query||tool!=='find'){node.textContent=text;return}
+ const idx=text.toLowerCase().indexOf(query.toLowerCase());
+ if(idx<0){node.textContent=text;return}
+ const mark=document.createElement('mark');mark.textContent=text.slice(idx,idx+query.length);
+ node.append(text.slice(0,idx),mark,text.slice(idx+query.length));
+}
+function drawBook(){
+ const s=state(),pdf=mode==='pdf';
+ el('bookTitle').textContent=metadata[mode].Title;
+ for(const id of ['reading','contents','find','type'])el(id).hidden=pdf;
+ el('pdfStage').hidden=el('pdfTools').hidden=!pdf;
+ if(!pdf){
+ const root=el('prose');root.style.fontSize=s.size+'px';
+ root.innerHTML='<div class="eyebrow">Chapter '+(1+Math.floor(s.page/2))+'</div><h1>'+chapters[Math.floor(s.page/2)]+'</h1>';
+ for(const text of passages[s.page]){const p=document.createElement('p');highlight(p,text);root.append(p)}
+ el('reading').scrollTop=0;
+ if(s.anchor||s.fraction){const p=root.querySelectorAll('p')[s.anchor];if(p)el('reading').scrollTop=p.getBoundingClientRect().top-el('reading').getBoundingClientRect().top+s.fraction*p.offsetHeight}
+ }else{
+ const [name,body,fig,...labels]=plates[s.page];
+ el('sheet').innerHTML='<div class="eyebrow">Feldführer · Waldökologie</div><h2>'+name+'</h2><p>'+body+'</p><svg viewBox="0 0 500 260" role="img" aria-label="'+fig+'">'+labels.map((label,i)=>'<rect x="0" y="'+(i*80)+'" width="500" height="80" fill="'+['#dacead','#b69872','#d2bda5'][i]+'"/><text x="30" y="'+(i*80+48)+'" fill="#282d28">'+label+'</text>').join('')+'</svg><p><i>Abb. '+(s.page+1)+' · '+fig+'</i></p><span class="folio">'+(s.page+1)+'</span>';
+ sizeSheet();el('pdfStage').scrollTo(s.x,s.y);el('pageInput').value=s.page+1;
+ }
+ const count=pdf?3:6;
+ el('position').textContent=(pdf?'Page ':'Passage ')+(s.page+1)+' of '+count;
+ el('prev').disabled=s.page===0;el('next').disabled=s.page===count-1;
+}
+function sizeSheet(){
+ const s=states.pdf;
+ const scale=s.fit?(el('pdfStage').clientWidth-36)/680:s.scale;
+ el('sheetBox').style.width=680*scale+'px';el('sheetBox').style.height=930*scale+'px';
+ el('sheet').style.transform='scale('+scale+')';el('zoom').textContent=Math.round(scale*100)+'%';
+ return scale;
+}
+function go(page){
+ if(!Number.isInteger(page)||page<0||page>=(mode==='pdf'?3:6))return;
+ Object.assign(state(),{page},mode==='pdf'?{x:0,y:0}:{anchor:0,fraction:0});drawBook();save();
+}
+function button(parent,label,action){const b=document.createElement('button');b.textContent=label;b.onclick=action;parent.append(b);return b}
+function results(){
+ const box=el('results');box.replaceChildren();if(!query)return;
+ passages.forEach((texts,i)=>{if(texts.some(t=>t.toLowerCase().includes(query.toLowerCase())))button(box,'Passage '+(i+1)+' · '+chapters[Math.floor(i/2)],()=>go(i))});
+ if(!box.children.length)box.textContent='No matches';
+}
+function drawPanel(){
+ const panel=el('panel');panel.replaceChildren();panel.hidden=!tool;
+ for(const id of ['contents','find','type'])el(id).setAttribute('aria-expanded',id===tool);
+ if(tool==='contents')chapters.forEach((name,i)=>button(panel,(i+1)+' · '+name,()=>{tool='';drawPanel();go(i*2)}));
+ if(tool==='type'){
+ panel.innerHTML='<label>Text size <input id="fontSize" type="range" min="16" max="32"> <output id="sizeValue"></output></label>';
+ const input=el('fontSize');input.value=state().size;el('sizeValue').textContent=input.value+' px';
+ input.oninput=()=>{remember();state().size=Number(input.value);drawBook();save();el('sizeValue').textContent=input.value+' px'};
+ }
+ if(tool==='find'){
+ panel.innerHTML='<label>Find in book <input type="search" id="search"></label><div class="matches" id="results" aria-live="polite"></div>';
+ el('search').value=query;el('search').oninput=e=>{query=e.target.value.trim();results();drawBook()};results();el('search').focus();
+ }
+}
+for(const id of ['contents','find','type'])el(id).onclick=()=>{remember();tool=tool===id?'':id;drawPanel();drawBook()};
+function drawDetails(){
+ el('metadata').hidden=!showDetails;el('details').setAttribute('aria-expanded',showDetails);
+ el('fields').replaceChildren();for(const [k,v] of Object.entries(metadata[mode])){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;el('fields').append(dt,dd)}
+}
+el('details').onclick=()=>{remember();showDetails=!showDetails;drawDetails();drawBook()};
+el('sample').onchange=e=>{remember();mode=e.target.value;tool='';query='';drawPanel();drawDetails();drawBook()};
+el('prev').onclick=()=>go(state().page-1);el('next').onclick=()=>go(state().page+1);
+el('pageInput').onchange=e=>{go(Number(e.target.value)-1);e.target.value=state().page+1};
+for(const [id,delta] of [['less',-.25],['more',.25]])el(id).onclick=()=>{const s=state();s.scale=Math.min(3,Math.max(.25,sizeSheet()+delta));s.fit=false;sizeSheet();remember()};
+el('fit').onclick=()=>{state().fit=true;sizeSheet();remember()};
+document.addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();go(state().page+(e.key==='ArrowRight'?1:-1))}});
+for(const [id,key] of [['reading','epub'],['pdfStage','pdf']])el(id).onscroll=()=>{if(mode===key)remember()};
+window.addEventListener('pagehide',remember);
+new ResizeObserver(()=>{if(mode==='pdf'&&state().fit)sizeSheet()}).observe(el('pdfStage'));
+drawPanel();drawDetails();drawBook();
+</script>
+</html>
