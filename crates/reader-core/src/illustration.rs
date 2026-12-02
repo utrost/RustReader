@@ -40,6 +40,44 @@ pub(super) fn is_image(path: &str) -> bool {
     })
 }
 
+// Some publishers use percent-escaped ZIP member names, or move an image
+// without updating the referring chapter. Recover only an unambiguous asset.
+fn image_member(archive: &ZipArchive<File>, path: &str) -> Option<usize> {
+    if let Some(index) = archive.index_for_name(path) {
+        return Some(index);
+    }
+    let basename = path.rsplit('/').next()?;
+    let mut same_name = None;
+    let mut name_count = 0;
+    let mut same_path = None;
+    let mut path_count = 0;
+    for name in archive.file_names() {
+        let Ok(decoded) = percent_encoding::percent_decode_str(name).decode_utf8() else {
+            continue;
+        };
+        if decoded.eq_ignore_ascii_case(path) {
+            same_path = Some(name);
+            path_count += 1;
+        }
+        if decoded
+            .rsplit('/')
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(basename))
+        {
+            same_name = Some(name);
+            name_count += 1;
+        }
+    }
+    let member = if path_count == 1 {
+        same_path
+    } else if name_count == 1 {
+        same_name
+    } else {
+        None
+    };
+    archive.index_for_name(member?)
+}
+
 impl Resources {
     fn bytes(&self, path: &str) -> Result<Vec<u8>> {
         if path.starts_with("data:") {
@@ -56,9 +94,9 @@ impl Resources {
             return Ok(bytes);
         }
         let mut archive = self.0.lock().map_err(|e| e.to_string())?;
-        let file = archive
-            .by_name(path)
-            .map_err(|e| format!("Illustration {path}: {e}"))?;
+        let index = image_member(&archive, path)
+            .ok_or_else(|| format!("Illustration {path} is missing from this EPUB"))?;
+        let file = archive.by_index(index).map_err(|e| e.to_string())?;
         if file.size() > MAX_IMAGE {
             return Err("Illustration exceeds 48 MiB".into());
         }
@@ -153,6 +191,32 @@ pub fn page_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resolves_escaped_members_and_unique_moved_illustrations() {
+        use std::{io::Write, sync::Mutex};
+        let file = tempfile::tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        for (i, name) in [
+            "Art/img%281%29.png",
+            "Art/cover.jpg",
+            "First/map.png",
+            "Other/map.png",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&[i as u8]).unwrap();
+        }
+        let archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
+        let resources = Resources(Arc::new(Mutex::new(archive)));
+        assert_eq!(resources.image("Art/img(1).png").unwrap(), [0]);
+        assert_eq!(resources.image("Text/Art/cover.jpg").unwrap(), [1]);
+        assert_eq!(resources.image("First/map.png").unwrap(), [2]);
+        assert!(resources.image("Text/map.png").is_err());
+    }
+
     #[test]
     fn illustrations_at_boundaries_keep_reading_order_on_reflow() {
         let offsets = [0, 5, 12, 12, 19, 30];
