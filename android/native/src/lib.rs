@@ -130,7 +130,8 @@ pub extern "system" fn Java_org_rustreader_app_Native_pages(
     deliver(&mut env, result)
 }
 
-static COMICS: LazyLock<Mutex<HashMap<i64, (Comic, OwnedFd)>>> = LazyLock::new(Default::default);
+static COMICS: LazyLock<Mutex<HashMap<i64, (Comic, Option<OwnedFd>)>>> =
+    LazyLock::new(Default::default);
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_openComic(
     mut env: JNIEnv,
@@ -146,13 +147,17 @@ pub extern "system" fn Java_org_rustreader_app_Native_openComic(
         let owned = unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?;
-        let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", owned.as_raw_fd()));
-        let comic = Comic::open_as(&path, zip != 0)?;
+        let session = if zip != 0 {
+            (Comic::from_zip(owned.into())?, None)
+        } else {
+            let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", owned.as_raw_fd()));
+            (Comic::from_rar(&path)?, Some(owned))
+        };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         COMICS
             .lock()
             .map_err(|_| "Comic lock unavailable")?
-            .insert(id, (comic, owned));
+            .insert(id, session);
         Ok(id)
     })();
     deliver(&mut env, result)

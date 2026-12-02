@@ -2,7 +2,6 @@ package org.rustreader.app;
 
 import android.app.*;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -20,7 +19,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
   private String prefix;
   private int page, count;
   private volatile int ticket;
-  private boolean spread, ready;
+  private boolean spread, ready, fitPage;
   private float zoom = 1, x, y;
 
   @Override
@@ -57,7 +56,8 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
                 render();
               }
             });
-    button(top, "Fit width", () -> view.fit());
+    button(top, "Fit width", () -> view.fit(false));
+    button(top, "Fit page", () -> view.fit(true));
     button(
         top,
         "Details",
@@ -96,6 +96,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
                   prefix = opened.identity + "#";
                   page = Math.max(0, prefs.getInt(prefix + "page", 0));
                   spread = prefs.getBoolean(prefix + "spread", false);
+                  fitPage = prefs.getBoolean(prefix + "fitPage", false);
                   zoom = prefs.getFloat(prefix + "zoom", 1);
                   x = prefs.getFloat(prefix + "x", 0);
                   y = prefs.getFloat(prefix + "y", 0);
@@ -132,19 +133,32 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
 
   private void render() {
     ready = false;
+    renderViewport();
+  }
+
+  @Override
+  public void viewportChanged() {
+    renderViewport();
+  }
+
+  private void renderViewport() {
+    if (document == null || view.getWidth() == 0 || view.getHeight() == 0) return;
+    int width = view.getWidth(), height = view.getHeight();
+    float level = zoom;
+    boolean fit = fitPage;
     int id = ++ticket, first = start(), last = end();
     FixedDocument doc = document;
     toggle.setText(spread ? "Single page" : "Two pages");
-    status.setText("Loading " + (first + 1) + "…");
+    if (!ready) status.setText("Loading " + (first + 1) + "…");
     worker.execute(
         () -> {
           try {
             if (id != ticket) return;
-            Bitmap[] images = doc.render(first, last);
+            FixedDocument.PageImage[] images = doc.render(first, last, width, height, level, fit);
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
-                  view.show(images, zoom, x, y);
+                  view.show(images, zoom, x, y, fitPage);
                   ready = true;
                   status.setText(
                       (first + 1) + (last > first + 1 ? "–" + last : "") + " of " + count);
@@ -208,6 +222,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
   @Override
   public void moved() {
     if (!ready) return;
+    fitPage = view.fitsPage();
     zoom = view.zoom();
     x = view.x();
     y = view.y();
@@ -215,6 +230,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
         .edit()
         .putInt(prefix + "page", page)
         .putBoolean(prefix + "spread", spread)
+        .putBoolean(prefix + "fitPage", fitPage)
         .putFloat(prefix + "zoom", zoom)
         .putFloat(prefix + "x", x)
         .putFloat(prefix + "y", y)

@@ -3,21 +3,19 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::Mutex,
 };
 use unrar::Archive;
 use zip::ZipArchive;
 
-#[derive(Clone, Copy)]
-enum Format {
-    Zip,
-    Rar,
+enum Source {
+    Zip(Mutex<ZipArchive<File>>),
+    Rar(PathBuf),
 }
-#[derive(Clone)]
+
 pub struct Comic {
-    path: PathBuf,
-    format: Format,
-    pages: Arc<Vec<usize>>,
+    source: Source,
+    pages: Vec<usize>,
     pub fields: Fields,
 }
 fn error(e: impl std::fmt::Display) -> String {
@@ -25,14 +23,28 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 impl Comic {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_as(
-            path,
-            path.extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("cbz")),
-        )
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("cbz"))
+        {
+            Self::from_zip(File::open(path).map_err(error)?)
+        } else {
+            Self::from_rar(path)
+        }
     }
-    pub fn open_as(path: &Path, zip: bool) -> Result<Self> {
-        let format = if zip { Format::Zip } else { Format::Rar };
+
+    /// Keep the seekable file and its central directory for the reading session.
+    pub fn from_zip(file: File) -> Result<Self> {
+        Self::index(Source::Zip(Mutex::new(
+            ZipArchive::new(file).map_err(error)?,
+        )))
+    }
+
+    pub fn from_rar(path: &Path) -> Result<Self> {
+        Self::index(Source::Rar(path.to_owned()))
+    }
+
+    fn index(mut source: Source) -> Result<Self> {
         let mut pages = Vec::new();
         let mut info = None;
         let mut visit = |index: usize, name: &str| {
@@ -55,17 +67,13 @@ impl Comic {
                 }
             }
         };
-        match format {
-            Format::Zip => {
-                let mut z = ZipArchive::new(File::open(path).map_err(error)?).map_err(error)?;
-                for i in 0..z.len() {
-                    let entry = z.by_index_raw(i).map_err(error)?;
-                    if entry.is_file() {
-                        visit(i, entry.name())
-                    }
+        match &mut source {
+            Source::Zip(archive) => {
+                for (i, name) in archive.get_mut().map_err(error)?.file_names().enumerate() {
+                    visit(i, name);
                 }
             }
-            Format::Rar => {
+            Source::Rar(path) => {
                 for (i, entry) in Archive::new(path)
                     .open_for_listing()
                     .map_err(error)?
@@ -83,9 +91,8 @@ impl Comic {
         }
         pages.sort_by(|a, b| natord::compare_ignore_case(&a.0, &b.0));
         let mut comic = Self {
-            path: path.to_owned(),
-            format,
-            pages: Arc::new(pages.into_iter().map(|(_, i)| i).collect()),
+            source,
+            pages: pages.into_iter().map(|(_, i)| i).collect(),
             fields: vec![],
         };
         if let Some(index) = info {
@@ -115,10 +122,9 @@ impl Comic {
     }
     fn entry(&self, index: usize, limit: u64) -> Result<Vec<u8>> {
         let large = "Comic archive entry exceeds the reading limit";
-        match self.format {
-            Format::Zip => {
-                let mut z =
-                    ZipArchive::new(File::open(&self.path).map_err(error)?).map_err(error)?;
+        match &self.source {
+            Source::Zip(archive) => {
+                let mut z = archive.lock().map_err(error)?;
                 let f = z.by_index(index).map_err(error)?;
                 if f.size() > limit {
                     return Err(large.into());
@@ -130,10 +136,8 @@ impl Comic {
                 }
                 Ok(bytes)
             }
-            Format::Rar => {
-                let mut archive = Archive::new(&self.path)
-                    .open_for_processing()
-                    .map_err(error)?;
+            Source::Rar(path) => {
+                let mut archive = Archive::new(path).open_for_processing().map_err(error)?;
                 for i in 0..=index {
                     let header = archive
                         .read_header()

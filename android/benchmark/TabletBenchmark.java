@@ -40,7 +40,7 @@ public final class TabletBenchmark extends Instrumentation {
       for (int trial = 1; trial <= 3; trial++) {
         SharedPreferences.Editor reset =
             getTargetContext().getSharedPreferences("reader", 0).edit();
-        for (String key : new String[] {"page", "spread", "x", "y", "zoom"})
+        for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
           reset.remove(uri + "#" + key);
         reset.commit();
         long start = System.nanoTime();
