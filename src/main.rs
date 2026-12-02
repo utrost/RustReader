@@ -404,12 +404,14 @@ impl App {
         }
     }
 }
-impl eframe::App for App {
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+impl Drop for App {
+    fn drop(&mut self) {
         if let Some(r) = &mut self.reader {
             r.save()
         }
     }
+}
+impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         for path in macos::pending() {

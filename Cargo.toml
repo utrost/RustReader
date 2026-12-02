@@ -4,7 +4,6 @@ version = "0.2.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 reader-core = {path = "crates/reader-core"}
@@ -17,6 +16,14 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tinyfiledialogs = "3"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu"] }
+# Enable Direct3D, including the system software adapter on remote desktops.
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
 
 [workspace]
 members = ["crates/reader-core", "crates/reader-pdf"]

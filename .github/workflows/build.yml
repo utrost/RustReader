@@ -53,6 +53,8 @@ jobs:
       - name: Open books from the Linux package
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0
           mkdir -p "$RUNNER_TEMP/reader"
           tar -xf dist/RustReader-linux-x86_64.tar.gz -C "$RUNNER_TEMP/reader"
           xvfb-run -a python packaging/test-open.py "$RUNNER_TEMP/reader/rustreader"
