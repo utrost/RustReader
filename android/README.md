@@ -1,12 +1,20 @@
 # RustReader for Android
 
-The 0.2.0 Android beta runs on Android 8.0 and newer with an ARM64 or x86-64 ABI. Install the signed APK from the GitHub release. The reader works offline.
+Install the signed beta APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
-Use **Open** to choose a book or use **Open with RustReader** from a file manager. Tap the left or right side of the text, swipe horizontally, or use the arrow buttons. **Aa** adjusts the type size. **Contents** jumps between chapters. **More** opens metadata and text search.
+## Read on an e-ink device
 
-Reading positions stay on this device. PDF and comic pages support pinch zoom, panning, fit width, direct page jumps and cover-first two-page spreads. Book details shows the archive metadata for comics and the filename and page count for PDFs. The app retains access when the document provider grants persistent permission. If the provider revokes access, select the book again. Seekable documents open directly; a stream-only provider uses a temporary app-cache copy (up to 2 GiB).
+Open an EPUB from a file manager or use **Open** for Android’s document picker. Tap the left or right edge, swipe, or use the arrow buttons to turn. Tap the middle to hide or restore the controls. **Aa** adjusts type size. **Contents** includes subsections when the book provides them. Follow a footnote and use **Back** to return to its reference.
 
-The APK includes the shared EPUB and comic readers and uses Android PdfRenderer for PDFs. EPUB rendering supports text and image descriptions. CBZ and CBR pages display in natural filename order. Physical BOOX refresh and ghosting measurements and Android tablet benchmarks are tracked on the [roadmap](https://github.com/utrost/RustReader/issues/4).
+Under **More → Reading options**, enable high contrast or assign the volume buttons to page turns. RustReader enables high contrast by default for devices reporting BOOX or Onyx as their brand. Page, arrow and optional volume keys work on both reading surfaces. The reader uses static page transitions. The physical screen’s refresh speed and ghosting depend on the BOOX device and its settings.
+
+**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. EPUB displays raster and SVG illustrations on separate pages. Text size or orientation changes retain the reading location.
+
+## Read on a tablet
+
+PDFs and comics support pinch or double-tap zoom, panning, fit width, fit page, page jumps and optional cover-first two-page spreads. Book details displays PDF document information and XMP, or embedded ComicInfo.xml fields. PDFs with embedded text support progressive search and match highlighting. PDF bookmarks appear in Contents when available. Android’s PdfRenderer draws pages. Packaged PDFium supplies PDF text and navigation, and the same Rust parsers as desktop handle EPUB and comics.
+
+The app keeps the page or text anchor for every opened file in private local storage. Seekable documents open directly. For a provider that only supplies a stream, RustReader makes a temporary copy in app cache, limited to 2 GiB. Providers that grant persistent access can be reopened after a restart. If a provider revokes access, select the file again. The [roadmap](https://github.com/utrost/RustReader/issues/4) tracks physical BOOX and tablet testing.
 
 ## Build and sign
 
