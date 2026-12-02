@@ -106,7 +106,7 @@ struct Reader {
     warning: String,
 }
 impl Reader {
-    fn open(path: &Path, ctx: &egui::Context) -> reader_core::Result<Self> {
+    fn open(path: &Path) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
         let statefile = ProjectDirs::from("", "RustReader", "RustReader")
@@ -168,11 +168,14 @@ impl Reader {
                 r.pos.chapter = index
             }
         }
-        r.load(ctx);
+        r.load_position();
         Ok(r)
     }
     fn load(&mut self, ctx: &egui::Context) {
         ctx.request_repaint();
+        self.load_position();
+    }
+    fn load_position(&mut self) {
         self.warning.clear();
         self.highlight = None;
         match &mut self.doc {
@@ -367,8 +370,37 @@ impl Reader {
         self.changed()
     }
 }
+struct Opening {
+    path: PathBuf,
+    result: mpsc::Receiver<reader_core::Result<Reader>>,
+    context: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
+}
+impl Opening {
+    fn start(path: PathBuf) -> Self {
+        let (send, result) = mpsc::channel();
+        let context = std::sync::Arc::new(std::sync::OnceLock::<egui::Context>::new());
+        let wake = context.clone();
+        let file = path.clone();
+        std::thread::spawn(move || {
+            let opened = std::panic::catch_unwind(|| Reader::open(&file))
+                .unwrap_or_else(|_| Err("The document loader stopped".into()));
+            let _ = send.send(opened);
+            if let Some(ctx) = wake.get() {
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            path,
+            result,
+            context,
+        }
+    }
+}
+
 #[derive(Default)]
 struct App {
+    opening: Option<Opening>,
+    queued: Option<PathBuf>,
     reader: Option<Reader>,
     error: String,
     details: bool,
@@ -385,8 +417,35 @@ impl App {
         if let Some(r) = &mut self.reader {
             r.save()
         }
-        match Reader::open(path, ctx) {
+        if self.opening.is_some() {
+            self.queued = Some(path.to_owned());
+        } else {
+            self.opening = Some(Opening::start(path.to_owned()));
+        }
+        ctx.request_repaint();
+    }
+
+    fn finish_open(&mut self, ctx: &egui::Context) {
+        let Some(opening) = &self.opening else { return };
+        // Register before polling. A file can finish during graphics startup.
+        opening.context.get_or_init(|| ctx.clone());
+        let result = match opening.result.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The document loader stopped".into()),
+            Ok(result) => result,
+        };
+        let path = self.opening.take().unwrap().path;
+        if let Some(next) = self.queued.take() {
+            if path != next {
+                self.open(&next, ctx);
+                return;
+            }
+        }
+        match result {
             Ok(r) => {
+                if let Some(previous) = &mut self.reader {
+                    previous.save();
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
                     "{} — RustReader",
                     r.title
@@ -413,9 +472,10 @@ impl Drop for App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.finish_open(ctx);
         #[cfg(target_os = "macos")]
         for path in macos::pending() {
-            if self.reader.is_none() {
+            if self.reader.is_none() && self.opening.is_none() {
                 self.open(&path, ctx);
             } else if let Err(e) = std::env::current_exe().and_then(|exe| {
                 std::process::Command::new(exe)
@@ -517,6 +577,13 @@ impl eframe::App for App {
                     ui.label(&r.title);
                 }
             });
+            if let Some(opening) = &self.opening {
+                let path = self.queued.as_ref().unwrap_or(&opening.path);
+                ui.label(format!(
+                    "Opening {}…",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
             if !self.error.is_empty() {
                 ui.colored_label(Color32::DARK_RED, &self.error);
             }
@@ -526,7 +593,11 @@ impl eframe::App for App {
         }
         let Some(r) = &mut self.reader else {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.heading("Open or drop an EPUB, PDF, CBZ or CBR"));
+                if self.opening.is_none() {
+                    ui.centered_and_justified(|ui| {
+                        ui.heading("Open or drop an EPUB, PDF, CBZ or CBR")
+                    });
+                }
             });
             return;
         };
@@ -1022,7 +1093,10 @@ fn install_reading_font(ctx: &egui::Context) {
 fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     macos::listen();
-    let input = std::env::args_os().nth(1).map(PathBuf::from);
+    let opening = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .map(Opening::start);
     eframe::run_native(
         "RustReader",
         eframe::NativeOptions {
@@ -1039,9 +1113,8 @@ fn main() -> eframe::Result {
             style.spacing.button_padding = egui::vec2(9., 6.);
             cc.egui_ctx.set_style(style);
             let mut app = App::default();
-            if let Some(path) = input {
-                app.open(&path, &cc.egui_ctx)
-            }
+            app.opening = opening;
+            app.finish_open(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
