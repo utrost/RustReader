@@ -21,7 +21,7 @@ pub fn desktop_library() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if directory.ends_with("Contents/MacOS") {
         return Ok(Pdfium::pdfium_platform_library_name_at_path(
-            directory.with_file_name("Frameworks"),
+            &directory.with_file_name("Frameworks"),
         ));
     }
     Ok(Pdfium::pdfium_platform_library_name_at_path(directory))
