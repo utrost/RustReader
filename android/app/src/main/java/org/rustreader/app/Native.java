@@ -25,7 +25,7 @@ final class Native {
 
   static native String chapter(long book, int chapter) throws IOException;
 
-  static native String readChapter(long book, int chapter) throws IOException;
+  static native String readChapter(long book, int chapter, String fragment) throws IOException;
 
   static native String figures(long book) throws IOException;
 

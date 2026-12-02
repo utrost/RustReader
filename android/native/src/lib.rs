@@ -64,7 +64,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_outline(
     id: jlong,
 ) -> jstring {
     let result = with_book(id, |e| {
-        Ok(serde_json::json!({"chapters":e.chapters,"fields":e.fields}).to_string())
+        let contents: Vec<_> = e
+            .contents
+            .iter()
+            .map(|n| (n.chapter, &n.fragment, &n.label, n.depth))
+            .collect();
+        Ok(
+            serde_json::json!({"chapters":e.chapters,"fields":e.fields,"contents":contents})
+                .to_string(),
+        )
     })
     .and_then(|s| {
         env.new_string(s)
@@ -288,6 +296,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
     _: JClass,
     id: jlong,
     index: jint,
+    fragment: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
         let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
@@ -303,8 +312,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
             bytes = figure.offset;
             entries.push((utf16, &figure.label));
         }
+        let target: String = env.get_string(&fragment).map_err(|e| e.to_string())?.into();
+        let anchor = chapter
+            .anchors
+            .get(&target)
+            .map(|&b| chapter.text[..b].encode_utf16().count())
+            .unwrap_or(0);
         let info =
-            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only}).to_string();
+            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only,"anchor":anchor})
+                .to_string();
         book.view = Some((index as usize, chapter.figures, info));
         env.new_string(chapter.text)
             .map(|s| s.into_raw())

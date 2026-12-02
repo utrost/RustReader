@@ -92,8 +92,8 @@ final class ReadingWindow {
       default:
         return false;
     }
-    if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
-      listener.turn(forward);
+    // Android may consume the first navigation key-down when leaving touch mode.
+    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) listener.turn(forward);
     return true;
   }
 }

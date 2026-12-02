@@ -27,7 +27,7 @@ public final class ReaderActivity extends Activity
   private Uri uri;
   private String identity;
   private long book;
-  private JSONArray chapters, fields;
+  private JSONArray chapters, fields, contents;
   private int chapter, font;
   private volatile int generation, figureRequest;
   private boolean loading;
@@ -208,6 +208,7 @@ public final class ReaderActivity extends Activity
                   identity = key;
                   prefs.edit().putString("last", selected.toString()).apply();
                   chapters = outline.optJSONArray("chapters");
+                  contents = outline.optJSONArray("contents");
                   fields = outline.optJSONArray("fields");
                   String spine = prefs.getString(key("spine"), "");
                   int target = 0;
@@ -250,6 +251,10 @@ public final class ReaderActivity extends Activity
   }
 
   private void load(int target, int anchor, int figure, int direction) {
+    load(target, anchor, figure, direction, "");
+  }
+
+  private void load(int target, int anchor, int figure, int direction, String fragment) {
     if (target < 0 || target >= chapters.length()) return;
     int token = ++generation;
     final long handle = book;
@@ -259,12 +264,14 @@ public final class ReaderActivity extends Activity
     worker.execute(
         () -> {
           String text;
+          int targetOffset = anchor;
           int[] positions = {};
           String[] captions = {};
           boolean only = false;
           try {
-            text = Native.readChapter(handle, target);
+            text = Native.readChapter(handle, target, fragment);
             JSONObject metadata = new JSONObject(Native.figures(handle));
+            if (!fragment.isEmpty()) targetOffset = metadata.optInt("anchor", 0);
             JSONArray entries = metadata.getJSONArray("figures");
             positions = new int[entries.length()];
             captions = new String[entries.length()];
@@ -281,6 +288,7 @@ public final class ReaderActivity extends Activity
             only = false;
           }
           final String result = text;
+          final int destination = targetOffset;
           final int[] offsets = positions;
           final String[] labels = captions;
           final boolean imageOnly = only;
@@ -290,7 +298,7 @@ public final class ReaderActivity extends Activity
                   chapter = target;
                   loading = false;
                   setReady(true);
-                  page.show(result, anchor, figure, direction, offsets, labels, imageOnly);
+                  page.show(result, destination, figure, direction, offsets, labels, imageOnly);
                   save();
                 }
               });
@@ -350,9 +358,23 @@ public final class ReaderActivity extends Activity
   }
 
   private void contents() {
-    String[] names = new String[chapters.length()];
-    for (int i = 0; i < names.length; i++) names[i] = chapters.optJSONArray(i).optString(1);
-    new AlertDialog.Builder(this).setTitle("Contents").setItems(names, (d, i) -> load(i, 0)).show();
+    String[] names = new String[contents.length()];
+    for (int i = 0; i < names.length; i++) {
+      JSONArray entry = contents.optJSONArray(i);
+      StringBuilder label = new StringBuilder();
+      for (int d = 0; d < Math.min(6, entry.optInt(3)); d++) label.append("    ");
+      names[i] = label.append(entry.optString(2)).toString();
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Contents")
+        .setItems(
+            names,
+            (dialog, i) -> {
+              JSONArray entry = contents.optJSONArray(i);
+              String fragment = entry.optString(1);
+              load(entry.optInt(0), 0, -1, fragment.isEmpty() ? 1 : 0, fragment);
+            })
+        .show();
   }
 
   private void typeSize() {

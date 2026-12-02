@@ -14,6 +14,13 @@ fn raster_cover_embedded_vector_and_image_spine_are_readable_offline() {
         .starts_with(b"\x89PNG"));
     let orchard = book.chapter(1).unwrap();
     assert!(!orchard.image_only);
+    let branch = book
+        .contents
+        .iter()
+        .find(|e| e.label == "Der Zweig")
+        .unwrap();
+    assert_eq!((branch.chapter, branch.depth), (1, 1));
+    assert!(orchard.text[orchard.anchors[&branch.fragment]..].starts_with("Ein Zweig"));
     let figure = &orchard.figures[0];
     assert_eq!(figure.label, "Apple diagram");
     assert!(orchard.text[figure.offset..].starts_with("Apple diagram"));

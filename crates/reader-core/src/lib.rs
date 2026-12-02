@@ -1,4 +1,7 @@
+mod chapter_text;
 pub mod comic;
+mod navigation;
+pub use navigation::TocEntry;
 mod illustration;
 pub use illustration::{page_items, Figure, Resources};
 use percent_encoding::percent_decode_str;
@@ -53,6 +56,7 @@ fn relative(base: &str, href: &str) -> Result<String> {
 pub struct Epub {
     pub resources: Resources,
     pub chapters: Vec<(String, String)>,
+    pub contents: Vec<TocEntry>,
     pub fields: Fields,
 }
 impl Epub {
@@ -87,69 +91,78 @@ impl Epub {
             }
         }
         let mut items = HashMap::new();
-        let mut navigation = None;
+        let mut nav = None;
+        let mut ncx = None;
         for n in doc.descendants().filter(|n| n.has_tag_name("item")) {
             if let (Some(id), Some(href)) = (n.attribute("id"), n.attribute("href")) {
-                let resolved = relative(package, href)?;
+                let Ok(resolved) = relative(package, href) else {
+                    continue;
+                };
                 if n.attribute("properties")
                     .unwrap_or("")
                     .split_whitespace()
                     .any(|p| p == "nav")
-                    || n.attribute("media-type") == Some("application/x-dtbncx+xml")
                 {
-                    navigation = Some(resolved.clone())
+                    nav = Some(resolved.clone());
+                } else if n.attribute("media-type") == Some("application/x-dtbncx+xml") {
+                    ncx = Some(resolved.clone());
                 }
                 items.insert(id, resolved);
             }
         }
-        let mut labels = HashMap::new();
-        if let Some(nav) = navigation {
-            if let Ok(text) = entry(&mut archive, &nav) {
-                if let Ok(tree) = text.parse() {
-                    for n in tree.descendants().filter(Node::is_element) {
-                        let link = if n.has_tag_name("a") {
-                            n.attribute("href").map(|href| (href, content(n)))
-                        } else if n.has_tag_name("navPoint") {
-                            n.children()
-                                .find(|x| x.has_tag_name("content"))
-                                .and_then(|x| x.attribute("src"))
-                                .zip(
-                                    n.children()
-                                        .find(|x| x.has_tag_name("navLabel"))
-                                        .map(content),
-                                )
-                        } else {
-                            None
-                        };
-                        if let Some((href, label)) = link {
-                            if let Ok(path) = relative(&nav, href) {
-                                labels.entry(path).or_insert(label);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let chapters: Vec<_> = doc
+        let mut chapters: Vec<_> = doc
             .descendants()
             .filter(|n| n.has_tag_name("itemref"))
             .filter_map(|n| items.get(n.attribute("idref")?))
             .map(|path| {
                 (
                     path.clone(),
-                    labels
-                        .get(path)
-                        .cloned()
-                        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_owned()),
+                    path.rsplit('/').next().unwrap_or(path).to_owned(),
                 )
             })
             .collect();
+        let mut contents = [nav, ncx]
+            .into_iter()
+            .flatten()
+            .map(|path| navigation::read(&mut archive, &path, &chapters))
+            .find(|entries| !entries.is_empty())
+            .unwrap_or_default();
+        if contents.is_empty() {
+            contents = chapters
+                .iter()
+                .enumerate()
+                .map(|(chapter, (_, label))| TocEntry {
+                    chapter,
+                    label: label.clone(),
+                    fragment: String::new(),
+                    depth: 0,
+                })
+                .collect();
+        } else {
+            // Prefer a whole-chapter label over a subsection in the same spine item.
+            let mut labels = HashMap::new();
+            for entry in &contents {
+                let replace = labels
+                    .get(&entry.chapter)
+                    .is_none_or(|(has_fragment, _)| *has_fragment && entry.fragment.is_empty());
+                if replace {
+                    labels.insert(
+                        entry.chapter,
+                        (!entry.fragment.is_empty(), entry.label.clone()),
+                    );
+                }
+            }
+            for (i, (_, label)) in labels {
+                chapters[i].1 = label;
+            }
+        }
         if chapters.is_empty() {
             return Err("EPUB has no readable spine entries".into());
         }
         Ok(Self {
             resources: Resources(std::sync::Arc::new(std::sync::Mutex::new(archive))),
             chapters,
+            contents,
             fields,
         })
     }
@@ -174,147 +187,7 @@ impl Epub {
             .descendants()
             .find(|n| n.has_tag_name("body"))
             .ok_or("Chapter has no body")?;
-        let mut paragraphs = Vec::new();
-        let mut paragraph = String::new();
-        let mut figures = Vec::new();
-        let mut prose = false;
-        fn walk(
-            n: Node<'_, '_>,
-            out: &mut Vec<String>,
-            buf: &mut String,
-            path: &str,
-            figures: &mut Vec<Figure>,
-            prose: &mut bool,
-        ) {
-            if n.is_text() {
-                let text = n.text().unwrap_or("");
-                if !text.trim().is_empty()
-                    && !*prose
-                    && !n.ancestors().any(|a| a.has_tag_name("svg"))
-                {
-                    *prose = true;
-                }
-                buf.push_str(text);
-                return;
-            }
-            let tag = n.tag_name().name();
-            if matches!(tag, "script" | "style") {
-                return;
-            }
-            let block = matches!(
-                tag,
-                "p" | "div"
-                    | "section"
-                    | "br"
-                    | "li"
-                    | "tr"
-                    | "blockquote"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-            );
-            fn flush(out: &mut Vec<String>, buf: &mut String) {
-                let line = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !line.is_empty() {
-                    out.push(line)
-                }
-                buf.clear()
-            }
-            if block {
-                flush(out, buf)
-            }
-            let href = match tag {
-                "img" => n.attribute("src"),
-                "image" => n
-                    .attribute("href")
-                    .or_else(|| n.attribute(("http://www.w3.org/1999/xlink", "href"))),
-                "object" if n.attribute("type").is_some_and(|t| t.starts_with("image/")) => {
-                    n.attribute("data")
-                }
-                _ => None,
-            };
-            if let Some(resource) = href.and_then(|h| illustration::image_path(path, h)) {
-                let caption = n
-                    .attribute("alt")
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| n.attribute("title"))
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        n.ancestors()
-                            .find(|p| p.has_tag_name("figure"))
-                            .and_then(|p| p.children().find(|p| p.has_tag_name("figcaption")))
-                            .map(content)
-                    })
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("Illustration {}", figures.len() + 1));
-                // Save the paragraph index until legacy-compatible whitespace has been assembled.
-                figures.push(Figure {
-                    path: resource,
-                    label: caption,
-                    offset: out.len(),
-                });
-            }
-            if tag == "img" {
-                if let Some(alt) = n.attribute("alt") {
-                    buf.push_str(alt)
-                }
-            }
-            for child in n.children() {
-                walk(child, out, buf, path, figures, prose)
-            }
-            if block {
-                flush(out, buf)
-            }
-        }
-        walk(
-            body,
-            &mut paragraphs,
-            &mut paragraph,
-            path,
-            &mut figures,
-            &mut prose,
-        );
-        if !paragraph.trim().is_empty() {
-            paragraphs.push(paragraph)
-        }
-        let mut pages = Vec::new();
-        let mut page = String::new();
-        for para in paragraphs {
-            for word in para.split_whitespace() {
-                if page.len() + word.len() > 1150 && !page.is_empty() {
-                    pages.push(std::mem::take(&mut page))
-                }
-                if !page.is_empty() && !page.ends_with('\n') {
-                    page.push(' ')
-                }
-                page.push_str(word);
-            }
-            page.push_str("\n\n");
-        }
-        if !page.trim().is_empty() {
-            pages.push(page)
-        }
-        if pages.is_empty() {
-            pages.push("[This chapter contains no readable text.]".into())
-        }
-        let mut chapter = Chapter::from_legacy(pages);
-        if !figures.is_empty() {
-            let starts: Vec<_> = std::iter::once(0)
-                .chain(chapter.text.match_indices("\n\n").map(|(i, _)| i + 2))
-                .collect();
-            for figure in &mut figures {
-                figure.offset = starts
-                    .get(figure.offset)
-                    .copied()
-                    .unwrap_or(chapter.text.len());
-            }
-            chapter.image_only = !prose;
-            chapter.figures = figures;
-        }
-        Ok(chapter)
+        Ok(chapter_text::parse(body, path))
     }
 }
 #[cfg(test)]
@@ -353,6 +226,7 @@ pub struct Chapter {
     pub legacy_starts: Vec<usize>,
     pub figures: Vec<Figure>,
     pub image_only: bool,
+    pub anchors: HashMap<String, usize>,
 }
 impl Chapter {
     pub fn from_legacy(parts: Vec<String>) -> Self {
