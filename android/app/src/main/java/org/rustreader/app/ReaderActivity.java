@@ -21,6 +21,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
   private TextView status;
   private SharedPreferences prefs;
   private Uri uri;
+  private String identity;
   private long book;
   private JSONArray chapters, fields;
   private int chapter, font;
@@ -109,7 +110,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
   }
 
   private String key(String field) {
-    return uri.toString() + "#" + field;
+    return identity + "#" + field;
   }
 
   private void save() {
@@ -169,7 +170,9 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
                   });
               return;
             }
+            final String key;
             try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected, false)) {
+              key = DocumentAccess.positionKey(this, selected, fd);
               handle = Native.open(fd.getFd());
             }
             JSONObject outline = new JSONObject(Native.outline(handle));
@@ -183,6 +186,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
                   release(book);
                   book = opened;
                   uri = selected;
+                  identity = key;
                   prefs.edit().putString("last", selected.toString()).apply();
                   chapters = outline.optJSONArray("chapters");
                   fields = outline.optJSONArray("fields");

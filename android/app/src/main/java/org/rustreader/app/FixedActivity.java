@@ -31,13 +31,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
       finish();
       return;
     }
-    prefix = uri + "#";
     prefs = getSharedPreferences("reader", MODE_PRIVATE);
-    page = Math.max(0, prefs.getInt(prefix + "page", 0));
-    spread = prefs.getBoolean(prefix + "spread", false);
-    zoom = prefs.getFloat(prefix + "zoom", 1);
-    x = prefs.getFloat(prefix + "x", 0);
-    y = prefs.getFloat(prefix + "y", 0);
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setOnApplyWindowInsetsListener(
@@ -99,6 +93,13 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
                     return;
                   }
                   document = opened;
+                  prefix = opened.identity + "#";
+                  page = Math.max(0, prefs.getInt(prefix + "page", 0));
+                  spread = prefs.getBoolean(prefix + "spread", false);
+                  zoom = prefs.getFloat(prefix + "zoom", 1);
+                  x = prefs.getFloat(prefix + "x", 0);
+                  y = prefs.getFloat(prefix + "y", 0);
+
                   count = opened.count;
                   page = Math.min(page, count - 1);
                   render();

@@ -25,6 +25,26 @@ final class DocumentAccess {
     if (stale != null) for (File file : stale) file.delete();
   }
 
+  // Files and the picker can grant distinct URIs for the same local file.
+  // Keep the URI as the permission handle; alias only regular, linked files.
+  static synchronized String positionKey(Context context, Uri uri, ParcelFileDescriptor fd) {
+    String handle = uri.toString();
+    android.content.SharedPreferences ids =
+        context.getSharedPreferences("document-identities", Context.MODE_PRIVATE);
+    String known = ids.getString(handle, handle);
+    if (!"content".equals(uri.getScheme())) return known;
+    try {
+      android.system.StructStat st = Os.fstat(fd.getFileDescriptor());
+      if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink == 0 || st.st_ino == 0) return known;
+      String file = "local:" + st.st_dev + ":" + st.st_ino + ":" + st.st_size + ":" + st.st_mtime;
+      String key = ids.getString(file, known);
+      ids.edit().putString(file, key).putString(handle, key).apply();
+      return key;
+    } catch (ErrnoException e) {
+      return known;
+    }
+  }
+
   static String name(Context context, Uri uri) {
     try (Cursor cursor =
         context

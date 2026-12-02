@@ -16,10 +16,12 @@ final class FixedDocument implements Closeable {
   private final Map<Integer, Bitmap> visible = new HashMap<>();
   final int count;
   final String details;
+  final String identity;
 
   FixedDocument(Context context, Uri uri, String kind) throws Exception {
     StringBuilder metadata = new StringBuilder(DocumentAccess.name(context, uri));
     try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri, false)) {
+      identity = DocumentAccess.positionKey(context, uri, fd);
       if ("pdf".equals(kind)) {
         ParcelFileDescriptor owned = ParcelFileDescriptor.dup(fd.getFileDescriptor());
         try {
