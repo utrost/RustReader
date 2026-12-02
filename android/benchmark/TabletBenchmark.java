@@ -84,7 +84,14 @@ public final class TabletBenchmark extends Instrumentation {
 
   private void close() {
     runOnMainSync(() -> activity.finish());
-    waitForIdleSync();
+    long timeout = SystemClock.uptimeMillis() + 10000;
+    AtomicBoolean closed = new AtomicBoolean();
+    do {
+      runOnMainSync(() -> closed.set(activity.isDestroyed()));
+      if (closed.get()) return;
+      SystemClock.sleep(10);
+    } while (SystemClock.uptimeMillis() < timeout);
+    throw new AssertionError("Previous activity has not closed");
   }
 
   private void record(int trial, String operation, long start) {
@@ -131,6 +138,12 @@ public final class TabletBenchmark extends Instrumentation {
       if (ok.get()) return;
       SystemClock.sleep(5);
     }
-    throw new AssertionError("Timed out waiting for " + pages);
+    StringBuilder actual = new StringBuilder();
+    runOnMainSync(
+        () -> {
+          for (View v : views())
+            if (v instanceof TextView) actual.append(((TextView) v).getText()).append(" ");
+        });
+    throw new AssertionError("Timed out waiting for " + pages + ". Visible controls: " + actual);
   }
 }
