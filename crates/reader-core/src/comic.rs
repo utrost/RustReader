@@ -1,3 +1,9 @@
+// The bundled UnRAR C++ decoder calls the Windows registry and CryptoAPI.
+// Link these when reader-core is used independently of the desktop windowing crate.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {}
+
 use super::{Fields, Result};
 use std::{
     fs::File,
