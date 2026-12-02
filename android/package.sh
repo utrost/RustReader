@@ -13,8 +13,14 @@ jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$sdk" --output "$work/dex" "$work/classes.jar"
 mkdir -p "$work/assets/notices"
 cp ../packaging/notices/*.txt "$work/assets/notices/"
-"$tools/aapt2" link -A "$work/assets" -I "$sdk" --manifest app/src/main/AndroidManifest.xml -o "$work/base.apk"
 cp -R app/build/native-libs/. "$work/lib/"
+for pair in 'android-arm64 arm64-v8a' 'android-x64 x86_64'; do
+    read -r target abi <<< "$pair"
+    python3 ../packaging/pdfium.py "$target" "build/pdfium/$abi" --cache ../target/pdfium-downloads
+    cp "build/pdfium/$abi/libpdfium.so" "$work/lib/$abi/"
+done
+cp -R build/pdfium/arm64-v8a/pdfium-notices "$work/assets/"
+"$tools/aapt2" link -A "$work/assets" -I "$sdk" --manifest app/src/main/AndroidManifest.xml -o "$work/base.apk"
 cp "$work/dex/classes.dex" "$work/"
 (cd "$work"; zip -q -0 -r base.apk classes.dex lib)
 "$tools/zipalign" -f -P 16 4 "$work/base.apk" build/RustReader-unsigned.apk

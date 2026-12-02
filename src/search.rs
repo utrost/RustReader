@@ -19,6 +19,11 @@ struct Cancellation {
     pdf: Mutex<Option<Child>>,
 }
 
+pub enum Source {
+    Epub,
+    Pdf(Option<Arc<Mutex<reader_pdf::Document>>>),
+}
+
 pub struct Search {
     pub results: mpsc::Receiver<Result<Hits>>,
     cancellation: Arc<Cancellation>,
@@ -34,7 +39,7 @@ impl Drop for Search {
 }
 
 impl Search {
-    pub fn start(path: PathBuf, pdf: bool, pattern: Regex, ctx: egui::Context) -> Self {
+    pub fn start(path: PathBuf, source: Source, pattern: Regex, ctx: egui::Context) -> Self {
         let (send, results) = mpsc::channel();
         let cancellation = Arc::new(Cancellation::default());
         let task = Arc::clone(&cancellation);
@@ -47,10 +52,10 @@ impl Search {
                 ctx.request_repaint();
                 delivered
             };
-            let result = if pdf {
-                search_pdf(&path, &pattern, &task, &emit)
-            } else {
-                search_epub(&path, &pattern, &emit)
+            let result = match source {
+                Source::Pdf(Some(engine)) => search_native_pdf(&engine, &pattern, &emit),
+                Source::Pdf(None) => search_pdf(&path, &pattern, &task, &emit),
+                Source::Epub => search_epub(&path, &pattern, &emit),
             };
             if let Err(e) = result {
                 emit(Err(e));
@@ -84,6 +89,22 @@ fn search_epub(path: &Path, pattern: &Regex, emit: &impl Fn(Result<Hits>) -> boo
         let hits = book
             .chapter(index)
             .map(|chapter| lines(&chapter.text, index, &book.chapters[index].1, pattern));
+        if !emit(hits) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn search_native_pdf(
+    engine: &Mutex<reader_pdf::Document>,
+    pattern: &Regex,
+    emit: &impl Fn(Result<Hits>) -> bool,
+) -> Result<()> {
+    let count = engine.lock().map_err(|e| e.to_string())?.count;
+    for index in 0..count {
+        let text = engine.lock().map_err(|e| e.to_string())?.text(index);
+        let hits = text.map(|s| lines(&s, index, &format!("Page {}", index + 1), pattern));
         if !emit(hits) {
             break;
         }

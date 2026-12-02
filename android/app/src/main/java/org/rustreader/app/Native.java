@@ -7,6 +7,12 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
+  static native long openPdf(int fd, String library) throws IOException;
+
+  static native String pdfInfo(long book, boolean contents) throws IOException;
+
+  static native String pdfText(long book, int page) throws IOException;
+
   static native long openComic(int fd, boolean zip) throws IOException;
 
   static native String comicInfo(long book) throws IOException;

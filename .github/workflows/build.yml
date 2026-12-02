@@ -12,26 +12,34 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: linux-x86_64
+            pdfium: linux-x64
           - os: windows-2022
             platform: windows-x86_64
+            pdfium: win-x64
           - os: macos-15
             platform: macos-arm64
+            pdfium: mac-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - run: python packaging/pdfium.py ${{ matrix.pdfium }} target/release
       - run: cargo +stable test --workspace --locked --release
+      - run: cargo +stable test --locked --release -p reader-pdf --test document -- --ignored
       - run: cargo +stable build --locked --release
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/notices
+          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/notices
       - name: Package Windows
         if: runner.os == 'Windows'
         run: |
           mkdir dist
-          Compress-Archive -Path target/release/rustreader.exe,README.md,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
+          Compress-Archive -Path target/release/rustreader.exe,target/release/pdfium.dll,target/release/pdfium-notices,README.md,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:

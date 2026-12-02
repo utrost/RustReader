@@ -94,6 +94,9 @@ pub extern "system" fn Java_org_rustreader_app_Native_close(_: JNIEnv, _: JClass
     if let Ok(mut books) = BOOKS.lock() {
         books.remove(&id);
     }
+    if let Ok(mut pdfs) = PDFS.lock() {
+        pdfs.remove(&id);
+    }
     if let Ok(mut comics) = COMICS.lock() {
         comics.remove(&id);
     }
@@ -194,5 +197,83 @@ pub extern "system" fn Java_org_rustreader_app_Native_comicPage(
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     });
+    deliver(&mut env, result)
+}
+
+static PDFS: LazyLock<Mutex<HashMap<i64, std::sync::Arc<reader_pdf::Document>>>> =
+    LazyLock::new(Default::default);
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_openPdf(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    library: jni::objects::JString,
+) -> jlong {
+    let result = (|| {
+        if fd < 0 {
+            return Err("Invalid PDF descriptor".into());
+        }
+        let library: String = env.get_string(&library).map_err(|e| e.to_string())?.into();
+        // Java holds the descriptor through this call; retain our own for later pages.
+        let owned = unsafe { BorrowedFd::borrow_raw(fd) }
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?;
+        let document =
+            reader_pdf::Document::from_file(owned.into(), std::path::Path::new(&library))?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        PDFS.lock()
+            .map_err(|_| "PDF lock unavailable")?
+            .insert(id, std::sync::Arc::new(document));
+        Ok(id)
+    })();
+    deliver(&mut env, result)
+}
+
+fn pdf(id: i64) -> Result<std::sync::Arc<reader_pdf::Document>, String> {
+    PDFS.lock()
+        .map_err(|_| "PDF lock unavailable")?
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "PDF closed".into())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfInfo(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    contents: jni::sys::jboolean,
+) -> jstring {
+    let result = pdf(id)
+        .map(|book| {
+            if contents != 0 {
+                serde_json::json!(book.contents()).to_string()
+            } else {
+                serde_json::json!(book.details()).to_string()
+            }
+        })
+        .and_then(|s| {
+            env.new_string(s)
+                .map(|s| s.into_raw())
+                .map_err(|e| e.to_string())
+        });
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfText(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jstring {
+    let result = pdf(id)
+        .and_then(|book| book.text(index as usize))
+        .and_then(|s| {
+            env.new_string(s)
+                .map(|s| s.into_raw())
+                .map_err(|e| e.to_string())
+        });
     deliver(&mut env, result)
 }

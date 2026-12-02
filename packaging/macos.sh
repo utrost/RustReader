@@ -17,6 +17,11 @@ on run
 end run
 APPLESCRIPT
 cp target/release/rustreader "$app/Contents/Resources/rustreader"
+if [ -f target/release/libpdfium.dylib ]; then
+    cp target/release/libpdfium.dylib "$app/Contents/Resources/"
+    codesign --force --sign - "$app/Contents/Resources/libpdfium.dylib"
+    cp -R target/release/pdfium-notices "$app/Contents/Resources/"
+fi
 cp -R packaging/notices "$app/Contents/Resources/"
 plist="$app/Contents/Info.plist"
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)

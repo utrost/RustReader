@@ -200,6 +200,11 @@ impl Reader {
                 } else {
                     None
                 };
+                let pdf = if let Document::Pdf(p) = &self.doc {
+                    p.engine.clone()
+                } else {
+                    None
+                };
                 let ctx = ctx.clone();
                 let (tx, rx) = mpsc::channel();
                 self.image = Some(rx);
@@ -209,7 +214,19 @@ impl Reader {
                         .map(|page| {
                             match &comic {
                                 Some(c) => comic::render(c, page),
-                                None => Pdf::render(&path, page),
+                                None => match &pdf {
+                                    Some(engine) => engine
+                                        .lock()
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|doc| doc.render(page, 2000))
+                                        .map(|r| {
+                                            egui::ColorImage::from_rgba_unmultiplied(
+                                                [r.width, r.height],
+                                                &r.rgba,
+                                            )
+                                        }),
+                                    None => Pdf::render(&path, page),
+                                },
                             }
                             .map(|image| (page, image))
                         })
@@ -375,6 +392,14 @@ impl eframe::App for App {
                             }
                         });
                     } else {
+                        if let Document::Pdf(p) = &mut r.doc {
+                            if p.engine.is_some()
+                                && ui.toggle_value(&mut self.contents, "Contents").changed()
+                                && self.contents
+                            {
+                                p.load_contents();
+                            }
+                        }
                         if ui
                             .toggle_value(&mut r.pos.spread, "Two-page spread")
                             .changed()
@@ -464,7 +489,12 @@ impl eframe::App for App {
                                         Ok(pattern) => {
                                             self.search = Some(Search::start(
                                                 r.path.clone(),
-                                                matches!(r.doc, Document::Pdf(_)),
+                                                match &r.doc {
+                                                    Document::Pdf(p) => {
+                                                        search::Source::Pdf(p.engine.clone())
+                                                    }
+                                                    _ => search::Source::Epub,
+                                                },
                                                 pattern,
                                                 ctx.clone(),
                                             ))
@@ -535,6 +565,28 @@ impl eframe::App for App {
                                             }
                                         }
                                     });
+                            }
+                        }
+                        if let Document::Pdf(p) = &r.doc {
+                            if self.contents {
+                                ui.heading("Contents");
+                                let outline = p.contents.as_deref().unwrap_or_default();
+                                if outline.is_empty() {
+                                    ui.label("This PDF has no bookmarks.");
+                                }
+                                egui::ScrollArea::vertical().id_salt("pdf-contents").show(
+                                    ui,
+                                    |ui| {
+                                        for (page, label) in outline {
+                                            if ui
+                                                .selectable_label(*page == r.pos.page, label)
+                                                .clicked()
+                                            {
+                                                to = Some((*page, 0));
+                                            }
+                                        }
+                                    },
+                                );
                             }
                         }
                     });

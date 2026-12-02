@@ -12,6 +12,7 @@ import java.util.concurrent.*;
 public final class FixedActivity extends Activity implements SpreadView.Listener {
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private FixedDocument document;
+  private PdfTools tools;
   private SpreadView view;
   private TextView status;
   private Button toggle;
@@ -57,17 +58,37 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
               }
             });
     button(top, "Fit width", () -> view.fit(false));
-    button(top, "Fit page", () -> view.fit(true));
+
     button(
         top,
         "Details",
         () -> {
-          if (document != null)
+          if (tools != null) tools.inspect(false, document.name);
+          else if (document != null)
             new AlertDialog.Builder(this)
                 .setTitle("Book details")
                 .setMessage(document.details)
                 .setPositiveButton("Close", null)
                 .show();
+        });
+    button(
+        top,
+        "More",
+        () -> {
+          if (document == null) return;
+          String[] choices =
+              tools == null
+                  ? new String[] {"Fit page"}
+                  : new String[] {"Fit page", "Contents", "Find in PDF"};
+          new AlertDialog.Builder(this)
+              .setItems(
+                  choices,
+                  (dialog, i) -> {
+                    if (i == 0) view.fit(true);
+                    else if (i == 1) tools.inspect(true, document.name);
+                    else tools.find(count);
+                  })
+              .show();
         });
     view = new SpreadView(this, this);
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -93,6 +114,8 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
                     return;
                   }
                   document = opened;
+                  android.os.ParcelFileDescriptor textFd = opened.takeTextDescriptor();
+                  if (textFd != null) tools = new PdfTools(this, textFd);
                   prefix = opened.identity + "#";
                   page = Math.max(0, prefs.getInt(prefix + "page", 0));
                   spread = prefs.getBoolean(prefix + "spread", false);
@@ -256,6 +279,7 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
   @Override
   protected void onDestroy() {
     ++ticket;
+    if (tools != null) tools.close();
     FixedDocument old = document;
     if (old != null) worker.execute(old::close);
     worker.shutdown();

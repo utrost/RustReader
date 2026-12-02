@@ -1,0 +1,9 @@
+[package]
+name = "reader-pdf"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
+otf-pdf-syntax = "=0.2.0"
+roxmltree = "0.20"

@@ -9,6 +9,8 @@ pub struct Pdf {
     pub fields: Fields,
     pub count: usize,
     details_loaded: bool,
+    pub engine: Option<std::sync::Arc<std::sync::Mutex<reader_pdf::Document>>>,
+    pub contents: Option<Vec<(usize, String)>>,
 }
 fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     let output = Command::new(tool)
@@ -25,6 +27,19 @@ fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
 }
 impl Pdf {
     pub fn open(path: &Path) -> Result<Self> {
+        let library = reader_pdf::desktop_library()?;
+        if library.is_file() {
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let document = reader_pdf::Document::from_file(file, &library)?;
+            return Ok(Self {
+                path: path.into(),
+                count: document.count,
+                fields: document.fields.clone(),
+                engine: Some(std::sync::Arc::new(std::sync::Mutex::new(document))),
+                details_loaded: false,
+                contents: None,
+            });
+        }
         let info = run("pdfinfo", &["-enc", "UTF-8"], path)?;
         let fields: Fields = String::from_utf8_lossy(&info)
             .lines()
@@ -42,13 +57,33 @@ impl Pdf {
             fields,
             count,
             details_loaded: false,
+            engine: None,
+            contents: None,
         })
     }
+    pub fn load_contents(&mut self) {
+        if self.contents.is_none() {
+            self.contents = Some(
+                self.engine
+                    .as_ref()
+                    .and_then(|e| e.lock().ok())
+                    .map(|doc| doc.contents())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+
     pub fn load_details(&mut self) {
         if self.details_loaded {
             return;
         }
         self.details_loaded = true;
+        if let Some(session) = &self.engine {
+            if let Ok(doc) = session.lock() {
+                self.fields = doc.details().to_vec();
+            }
+            return;
+        }
         if let Ok(extra) = run("pdfinfo", &["-custom", "-enc", "UTF-8"], &self.path) {
             for line in String::from_utf8_lossy(&extra).lines() {
                 if let Some((key, value)) = line.split_once(':') {

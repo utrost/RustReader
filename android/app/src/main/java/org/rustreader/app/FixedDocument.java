@@ -13,6 +13,7 @@ import org.json.*;
 // All access, including closing, runs on the activity's one rendering worker.
 final class FixedDocument implements Closeable {
   private PdfRenderer pdf;
+  private ParcelFileDescriptor textDescriptor;
   private long comic;
 
   // Logical page dimensions stay independent of the current raster resolution.
@@ -30,11 +31,12 @@ final class FixedDocument implements Closeable {
   private final Map<Integer, PageImage> visible = new HashMap<>();
   private final Map<Integer, Size> dimensions = new HashMap<>();
   final int count;
-  final String details;
+  final String details, name;
   final String identity;
 
   FixedDocument(Context context, Uri uri, String kind) throws Exception {
-    StringBuilder metadata = new StringBuilder(DocumentAccess.name(context, uri));
+    name = DocumentAccess.name(context, uri);
+    StringBuilder metadata = new StringBuilder(name);
     try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri, false)) {
       identity = DocumentAccess.positionKey(context, uri, fd);
       if ("pdf".equals(kind)) {
@@ -46,6 +48,7 @@ final class FixedDocument implements Closeable {
           throw e;
         }
         count = pdf.getPageCount();
+        textDescriptor = ParcelFileDescriptor.dup(fd.getFileDescriptor());
       } else {
         // Some document providers grant reads on the descriptor but block
         // reopening /proc/self/fd for the path-based archive decoder.
@@ -149,8 +152,21 @@ final class FixedDocument implements Closeable {
     return new PageImage(bitmap, 1000f * bitmap.getWidth() / bitmap.getHeight(), 1000);
   }
 
+  ParcelFileDescriptor takeTextDescriptor() {
+    ParcelFileDescriptor result = textDescriptor;
+    textDescriptor = null;
+    return result;
+  }
+
   @Override
   public void close() {
+    if (textDescriptor != null) {
+      try {
+        textDescriptor.close();
+      } catch (IOException ignored) {
+      }
+      textDescriptor = null;
+    }
     visible.clear();
     if (pdf != null) {
       pdf.close();
