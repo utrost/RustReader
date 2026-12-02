@@ -16,7 +16,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+        with:
+          packages: 'platforms;android-35 build-tools;36.0.0 ndk;28.2.13676358'
+          log-accepted-android-sdk-licenses: false
       - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" android/build-native.sh && android/package.sh
       - uses: actions/upload-artifact@v4
         with:
