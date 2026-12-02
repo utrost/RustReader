@@ -29,16 +29,15 @@ final class DocumentAccess {
   // Keep the URI as the permission handle; alias only regular, linked files.
   static synchronized String positionKey(Context context, Uri uri, ParcelFileDescriptor fd) {
     String handle = uri.toString();
-    android.content.SharedPreferences ids =
-        context.getSharedPreferences("document-identities", Context.MODE_PRIVATE);
-    String known = ids.getString(handle, handle);
+    String known = Positions.alias(context, handle, handle);
     if (!"content".equals(uri.getScheme())) return known;
     try {
       android.system.StructStat st = Os.fstat(fd.getFileDescriptor());
       if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink == 0 || st.st_ino == 0) return known;
       String file = "local:" + st.st_dev + ":" + st.st_ino + ":" + st.st_size + ":" + st.st_mtime;
-      String key = ids.getString(file, known);
-      ids.edit().putString(file, key).putString(handle, key).apply();
+      String key = Positions.alias(context, file, known);
+      Positions.aliases(context, file).edit().putString(file, key).apply();
+      Positions.aliases(context, handle).edit().putString(handle, key).apply();
       return key;
     } catch (ErrnoException e) {
       return known;
@@ -55,14 +54,12 @@ final class DocumentAccess {
                 android.os.Process.myUid(),
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             == android.content.pm.PackageManager.PERMISSION_GRANTED) return uri;
-    android.content.SharedPreferences ids =
-        context.getSharedPreferences("document-identities", Context.MODE_PRIVATE);
-    String key = ids.getString(uri.toString(), uri.toString());
+    String key = Positions.alias(context, uri.toString(), uri.toString());
     for (android.content.UriPermission grant :
         context.getContentResolver().getPersistedUriPermissions()) {
       Uri candidate = grant.getUri();
       if (grant.isReadPermission()
-          && key.equals(ids.getString(candidate.toString(), candidate.toString())))
+          && key.equals(Positions.alias(context, candidate.toString(), candidate.toString())))
         return candidate;
     }
     return null;

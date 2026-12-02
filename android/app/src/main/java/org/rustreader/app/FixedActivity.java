@@ -2,7 +2,6 @@ package org.rustreader.app;
 
 import android.app.*;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -19,12 +18,12 @@ public final class FixedActivity extends Activity
   private SpreadView view;
   private TextView status;
   private Button toggle;
-  private SharedPreferences prefs;
-  private String prefix;
-  private int page, count;
+  private FixedPosition position;
   private volatile int ticket;
-  private boolean spread, ready, fitPage;
-  private float zoom = 1, x, y;
+  private boolean ready;
+  private volatile android.util.Size viewport;
+  private FixedDocument.PageImage[] openingImages;
+  private android.util.Size openingSize;
 
   @Override
   public void onCreate(Bundle state) {
@@ -34,13 +33,12 @@ public final class FixedActivity extends Activity
       finish();
       return;
     }
-    DocumentAccess.cleanStaleCopies(this);
-    prefs = getSharedPreferences("reader", MODE_PRIVATE);
     boolean fileManager = Intent.ACTION_VIEW.equals(getIntent().getAction());
-    if (fileManager) {
-      DocumentAccess.retain(this, uri);
-      prefs.edit().putString("last", uri.toString()).apply();
-    }
+    android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+    viewport = new android.util.Size(metrics.widthPixels, metrics.heightPixels);
+    // Opening the descriptor and drawing the saved spread can overlap
+    // Android's creation of the window and its first surface.
+    worker.execute(() -> open(uri, fileManager));
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setOnApplyWindowInsetsListener(
@@ -62,8 +60,8 @@ public final class FixedActivity extends Activity
             "Spread",
             () -> {
               if (document != null) {
-                spread = !spread;
-                x = y = 0;
+                position.spread = !position.spread;
+                position.resetPan();
                 render();
               }
             });
@@ -74,12 +72,7 @@ public final class FixedActivity extends Activity
         "Details",
         () -> {
           if (tools != null) tools.inspect(false, document.name);
-          else if (document != null)
-            new AlertDialog.Builder(this)
-                .setTitle("Book details")
-                .setMessage(document.details)
-                .setPositiveButton("Close", null)
-                .show();
+          else if (document != null) BookDetails.show(this, document.name, document.fields);
         });
     button(
         top,
@@ -110,7 +103,7 @@ public final class FixedActivity extends Activity
                         tools.inspect(true, document.name);
                         break;
                       case 4:
-                        tools.find(count);
+                        tools.find(position.count);
                         break;
                     }
                   })
@@ -132,35 +125,57 @@ public final class FixedActivity extends Activity
     contrast(window.highContrast());
     if (state != null && state.getBoolean("focus")) window.toggle();
     status.setText("Opening…");
-    worker.execute(
-        () -> {
-          try {
-            FixedDocument opened = new FixedDocument(this, uri);
-            runOnUiThread(
-                () -> {
-                  if (isDestroyed()) {
-                    opened.close();
-                    return;
-                  }
-                  document = opened;
-                  android.os.ParcelFileDescriptor textFd = opened.takeTextDescriptor();
-                  if (textFd != null) tools = new PdfTools(this, textFd);
-                  prefix = opened.identity + "#";
-                  page = Math.max(0, prefs.getInt(prefix + "page", 0));
-                  spread = prefs.getBoolean(prefix + "spread", false);
-                  fitPage = prefs.getBoolean(prefix + "fitPage", false);
-                  zoom = prefs.getFloat(prefix + "zoom", 1);
-                  x = prefs.getFloat(prefix + "x", 0);
-                  y = prefs.getFloat(prefix + "y", 0);
+  }
 
-                  count = opened.count;
-                  page = Math.min(page, count - 1);
-                  render();
-                });
-          } catch (Exception e) {
-            runOnUiThread(() -> error(e));
-          }
-        });
+  private void open(Uri uri, boolean fileManager) {
+    FixedDocument opened = null;
+    try {
+      DocumentAccess.cleanStaleCopies(this);
+      if (fileManager) {
+        DocumentAccess.retain(this, uri);
+        Positions.app(this).edit().putString("last", uri.toString()).apply();
+      }
+      opened = new FixedDocument(this, uri);
+      FixedPosition restored =
+          new FixedPosition(Positions.book(this, opened.identity), opened.count);
+      android.util.Size size = viewport;
+      FixedDocument.PageImage[] images =
+          opened.render(
+              restored.start(),
+              restored.end(),
+              Math.max(1, size.getWidth()),
+              Math.max(1, size.getHeight()),
+              restored.zoom,
+              restored.fitPage);
+      final FixedDocument book = opened;
+      runOnUiThread(
+          () -> {
+            if (isDestroyed() || isFinishing()) {
+              book.close();
+              return;
+            }
+            document = book;
+            position = restored;
+            android.os.ParcelFileDescriptor textFd = book.takeTextDescriptor();
+            if (textFd != null) tools = new PdfTools(this, textFd);
+            openingImages = images;
+            openingSize = size;
+            showOpening();
+          });
+    } catch (Exception e) {
+      if (opened != null) opened.close();
+      runOnUiThread(() -> error(e));
+    }
+  }
+
+  private void showOpening() {
+    if (openingImages == null || view.getWidth() <= 0 || view.getHeight() <= 0) return;
+    FixedDocument.PageImage[] images = openingImages;
+    openingImages = null;
+    showPages(position.start(), position.end(), images);
+    // Only refine if the actual viewport differs from our startup estimate.
+    if (openingSize.getWidth() != view.getWidth()
+        || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
   }
 
   private void pick() {
@@ -197,15 +212,6 @@ public final class FixedActivity extends Activity
     return b;
   }
 
-  private int start() {
-    return !spread || page == 0 ? page : 1 + 2 * ((page - 1) / 2);
-  }
-
-  private int end() {
-    int s = start();
-    return Math.min(count, s + ((spread && s != 0) ? 2 : 1));
-  }
-
   private void render() {
     ready = false;
     renderViewport();
@@ -213,17 +219,20 @@ public final class FixedActivity extends Activity
 
   @Override
   public void viewportChanged() {
-    renderViewport();
+    if (view.getWidth() <= 0 || view.getHeight() <= 0) return;
+    viewport = new android.util.Size(view.getWidth(), view.getHeight());
+    if (openingImages != null) showOpening();
+    else renderViewport();
   }
 
   private void renderViewport() {
     if (document == null || view.getWidth() == 0 || view.getHeight() == 0) return;
     int width = view.getWidth(), height = view.getHeight();
-    float level = zoom;
-    boolean fit = fitPage;
-    int id = ++ticket, first = start(), last = end();
+    float level = position.zoom;
+    boolean fit = position.fitPage;
+    int id = ++ticket, first = position.start(), last = position.end();
     FixedDocument doc = document;
-    toggle.setText(spread ? "Single page" : "Two pages");
+    toggle.setText(position.spread ? "Single page" : "Two pages");
     if (!ready)
       status.postDelayed(
           () -> {
@@ -239,12 +248,7 @@ public final class FixedActivity extends Activity
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
-                  view.show(first, images, zoom, x, y, fitPage);
-                  ready = true;
-                  status.setText(
-                      (first + 1) + (last > first + 1 ? "–" + last : "") + " of " + count);
-                  view.setContentDescription("Page " + status.getText());
-                  moved();
+                  showPages(first, last, images);
                 });
           } catch (Exception e) {
             runOnUiThread(
@@ -253,6 +257,16 @@ public final class FixedActivity extends Activity
                 });
           }
         });
+  }
+
+  private void showPages(int first, int last, FixedDocument.PageImage[] images) {
+    toggle.setText(position.spread ? "Single page" : "Two pages");
+    if (ready) view.show(first, images, view.zoom(), view.x(), view.y(), view.fitsPage());
+    else view.show(first, images, position.zoom, position.x, position.y, position.fitPage);
+    ready = true;
+    status.setText((first + 1) + (last > first + 1 ? "–" + last : "") + " of " + position.count);
+    view.setContentDescription("Page " + status.getText());
+    moved();
   }
 
   @Override
@@ -281,36 +295,36 @@ public final class FixedActivity extends Activity
   public void turn(boolean forward) {
     if (document == null) return;
     if (forward) {
-      if (end() >= count) return;
-      page = end();
+      if (position.end() >= position.count) return;
+      position.page = position.end();
     } else {
-      if (start() == 0) return;
-      page = start() - 1;
-      page = start();
+      if (position.start() == 0) return;
+      position.page = position.start() - 1;
+      position.page = position.start();
     }
-    x = y = 0;
+    position.resetPan();
     render();
   }
 
   void goToPage(int number) {
-    if (number < 1 || number > count) throw new IllegalArgumentException("Invalid page");
-    page = number - 1;
-    x = y = 0;
+    if (number < 1 || number > position.count) throw new IllegalArgumentException("Invalid page");
+    position.page = number - 1;
+    position.resetPan();
     render();
   }
 
   void highlight(int target, float[] bounds) {
-    if (target >= start() && target < end()) view.highlight(target, bounds);
+    if (target >= position.start() && target < position.end()) view.highlight(target, bounds);
   }
 
   private void jump() {
     if (document == null) return;
     EditText input = new EditText(this);
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
-    input.setText(Integer.toString(page + 1));
+    input.setText(Integer.toString(position.page + 1));
     input.selectAll();
     new AlertDialog.Builder(this)
-        .setTitle("Page (1–" + count + ")")
+        .setTitle("Page (1–" + position.count + ")")
         .setView(input)
         .setPositiveButton(
             "Go",
@@ -319,7 +333,8 @@ public final class FixedActivity extends Activity
                 int n = Integer.parseInt(input.getText().toString());
                 goToPage(n);
               } catch (IllegalArgumentException e) {
-                Toast.makeText(this, "Enter a page from 1 to " + count, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Enter a page from 1 to " + position.count, Toast.LENGTH_SHORT)
+                    .show();
               }
             })
         .setNegativeButton("Cancel", null)
@@ -329,19 +344,7 @@ public final class FixedActivity extends Activity
   @Override
   public void moved() {
     if (!ready) return;
-    fitPage = view.fitsPage();
-    zoom = view.zoom();
-    x = view.x();
-    y = view.y();
-    prefs
-        .edit()
-        .putInt(prefix + "page", page)
-        .putBoolean(prefix + "spread", spread)
-        .putBoolean(prefix + "fitPage", fitPage)
-        .putFloat(prefix + "zoom", zoom)
-        .putFloat(prefix + "x", x)
-        .putFloat(prefix + "y", y)
-        .apply();
+    position.save(view);
   }
 
   private void error(Exception e) {

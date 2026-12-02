@@ -59,16 +59,8 @@ final class PdfTools implements Closeable {
                           titles,
                           (d, i) -> activity.goToPage(fields.optJSONArray(i).optInt(0) + 1));
                   } else {
-                    StringBuilder details = new StringBuilder(file);
-                    for (int i = 0; i < fields.length(); i++) {
-                      JSONArray field = fields.optJSONArray(i);
-                      details
-                          .append("\n\n")
-                          .append(field.optString(0))
-                          .append("\n")
-                          .append(field.optString(1));
-                    }
-                    dialog.setTitle("Book details").setMessage(details);
+                    BookDetails.show(activity, file, fields);
+                    return;
                   }
                   dialog.setNegativeButton("Close", null).show();
                 });

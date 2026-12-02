@@ -22,9 +22,9 @@ public final class ReaderActivity extends Activity
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private ReadingPage page;
   private TextView status;
-  private SharedPreferences prefs;
+  private SharedPreferences prefs, position;
   private Uri uri;
-  private String identity;
+  private String identity, displayName;
   private long book;
   private JSONArray chapters, fields, contents;
   private int chapter, font;
@@ -37,7 +37,7 @@ public final class ReaderActivity extends Activity
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
     DocumentAccess.cleanStaleCopies(this);
-    prefs = getSharedPreferences("reader", MODE_PRIVATE);
+    prefs = Positions.app(this);
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setOnApplyWindowInsetsListener(
@@ -127,18 +127,14 @@ public final class ReaderActivity extends Activity
       open(data.getData());
   }
 
-  private String key(String field) {
-    return identity + "#" + field;
-  }
-
   private void save() {
     if (book != 0 && !loading && uri != null) {
-      prefs
+      position
           .edit()
-          .putString(key("spine"), chapters.optJSONArray(chapter).optString(0))
-          .putInt(key("offset"), page.anchor())
-          .putInt(key("figure"), page.figure())
-          .putInt(key("font"), font)
+          .putString("spine", chapters.optJSONArray(chapter).optString(0))
+          .putInt("offset", page.anchor())
+          .putInt("figure", page.figure())
+          .putInt("font", font)
           .apply();
     }
   }
@@ -178,8 +174,8 @@ public final class ReaderActivity extends Activity
         () -> {
           long handle = 0;
           try {
-            if (!"epub"
-                .equals(DocumentAccess.kind(this, selected, DocumentAccess.name(this, selected)))) {
+            String name = DocumentAccess.name(this, selected);
+            if (!"epub".equals(DocumentAccess.kind(this, selected, name))) {
               runOnUiThread(
                   () -> {
                     if (token != generation) return;
@@ -199,6 +195,7 @@ public final class ReaderActivity extends Activity
               key = DocumentAccess.positionKey(this, selected, fd);
               handle = Native.open(fd.getFd());
             }
+            final SharedPreferences restored = Positions.book(this, key);
             JSONObject outline = new JSONObject(Native.outline(handle));
             final long opened = handle;
             runOnUiThread(
@@ -212,24 +209,26 @@ public final class ReaderActivity extends Activity
                   book = opened;
                   uri = selected;
                   identity = key;
+                  displayName = name;
+                  position = restored;
                   prefs.edit().putString("last", selected.toString()).apply();
                   chapters = outline.optJSONArray("chapters");
                   contents = outline.optJSONArray("contents");
                   fields = outline.optJSONArray("fields");
-                  String spine = prefs.getString(key("spine"), "");
+                  String spine = position.getString("spine", "");
                   int target = 0;
                   for (int i = 0; i < chapters.length(); i++)
                     if (chapters.optJSONArray(i).optString(0).equals(spine)) {
                       target = i;
                       break;
                     }
-                  font = prefs.getInt(key("font"), 21);
+                  font = position.getInt("font", 21);
                   page.font(font);
                   load(
                       target,
-                      prefs.getInt(key("offset"), 0),
-                      prefs.getInt(key("figure"), -1),
-                      prefs.contains(key("offset")) ? 0 : 1);
+                      position.getInt("offset", 0),
+                      position.getInt("figure", -1),
+                      position.contains("offset") ? 0 : 1);
                 });
           } catch (Exception e) {
             release(handle);
@@ -430,16 +429,7 @@ public final class ReaderActivity extends Activity
                 return;
               }
               if (i == 0) {
-                StringBuilder text = new StringBuilder();
-                for (int j = 0; j < fields.length(); j++) {
-                  JSONArray f = fields.optJSONArray(j);
-                  text.append(f.optString(0)).append("\n").append(f.optString(1)).append("\n\n");
-                }
-                new AlertDialog.Builder(this)
-                    .setTitle("Book details")
-                    .setMessage(text)
-                    .setPositiveButton("Close", null)
-                    .show();
+                BookDetails.show(this, displayName, fields);
               } else {
                 long handle = book;
                 int token = generation;

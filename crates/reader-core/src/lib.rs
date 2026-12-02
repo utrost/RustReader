@@ -1,5 +1,6 @@
 mod chapter_text;
 pub mod comic;
+mod metadata;
 mod navigation;
 pub use chapter_text::{Span, TextStyle};
 pub use navigation::{Link, TocEntry};
@@ -76,22 +77,7 @@ impl Epub {
             .ok_or("Missing EPUB package")?;
         let opf = entry(&mut archive, package)?;
         let doc = opf.parse()?;
-        let mut fields = Vec::new();
-        if let Some(meta) = doc.descendants().find(|n| n.has_tag_name("metadata")) {
-            for n in meta.children().filter(Node::is_element) {
-                let key = n
-                    .attribute("property")
-                    .or(n.attribute("name"))
-                    .unwrap_or(n.tag_name().name());
-                let value = n
-                    .attribute("content")
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| content(n));
-                if !value.is_empty() {
-                    fields.push((key.into(), value))
-                }
-            }
-        }
+        let fields = metadata::read(doc.root_element());
         let mut items = HashMap::new();
         let mut nav = None;
         let mut ncx = None;

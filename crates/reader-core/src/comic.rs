@@ -135,7 +135,7 @@ impl Comic {
                 if f.size() > limit {
                     return Err(large.into());
                 }
-                let mut bytes = Vec::new();
+                let mut bytes = Vec::with_capacity(f.size() as usize);
                 f.take(limit + 1).read_to_end(&mut bytes).map_err(error)?;
                 if bytes.len() as u64 > limit {
                     return Err(large.into());

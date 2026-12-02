@@ -31,13 +31,14 @@ final class FixedDocument implements Closeable {
   private final Map<Integer, PageImage> visible = new HashMap<>();
   private final Map<Integer, Size> dimensions = new HashMap<>();
   final int count;
-  final String details, name;
+  final String name;
+  final JSONArray fields;
   final String identity;
 
   FixedDocument(Context context, Uri uri) throws Exception {
     name = DocumentAccess.name(context, uri);
     String kind = DocumentAccess.kind(context, uri, name);
-    StringBuilder metadata = new StringBuilder(name);
+    JSONArray metadata = new JSONArray();
     try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri, false)) {
       identity = DocumentAccess.positionKey(context, uri, fd);
       if ("pdf".equals(kind)) {
@@ -66,91 +67,121 @@ final class FixedDocument implements Closeable {
         }
         JSONObject info = new JSONObject(Native.comicInfo(comic));
         count = info.getInt("count");
-        JSONArray fields = info.getJSONArray("fields");
-        for (int i = 0; i < fields.length(); i++) {
-          JSONArray f = fields.getJSONArray(i);
-          metadata.append("\n\n").append(f.getString(0)).append("\n").append(f.getString(1));
-        }
+        metadata = info.getJSONArray("fields");
       }
       if (count < 1) throw new IOException("No pages in this document");
     } catch (Exception e) {
       close();
       throw e;
     }
-    details = metadata.append("\n\nPages\n").append(count).toString();
+    fields = metadata;
   }
 
   PageImage[] render(int first, int end, int width, int height, float zoom, boolean fitPage)
       throws IOException {
     visible.keySet().removeIf(p -> p < first || p >= end);
     PageImage[] result = new PageImage[end - first];
-    float scale = 1;
-    if (pdf != null) {
-      int totalWidth = 0, tallest = 0;
+    byte[][] sources = new byte[result.length][];
+    PdfRenderer.Page opened = null;
+    try {
+      float totalWidth = 0, tallest = 0;
       for (int p = first; p < end; p++) {
         Size size = dimensions.get(p);
         if (size == null) {
-          try (PdfRenderer.Page page = pdf.openPage(p)) {
-            size = new Size(page.getWidth(), page.getHeight());
-            dimensions.put(p, size);
+          if (pdf != null) {
+            opened = pdf.openPage(p);
+            size = new Size(opened.getWidth(), opened.getHeight());
+            // Only one Android PDF page can be open at a time. For a single
+            // page, retain the handle and render directly after measuring it.
+            if (result.length > 1) {
+              opened.close();
+              opened = null;
+            }
+          } else {
+            byte[] data = Native.comicPage(comic, p);
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0)
+              throw new IOException("Unsupported comic image on page " + (p + 1));
+            size = new Size(options.outWidth, options.outHeight);
+            if (result.length == 1 || data.length <= 4 * 1024 * 1024) sources[p - first] = data;
           }
+          dimensions.put(p, size);
         }
-        totalWidth += size.getWidth();
-        tallest = Math.max(tallest, size.getHeight());
+        totalWidth += logicalWidth(size);
+        tallest = Math.max(tallest, logicalHeight(size));
       }
-      scale = (float) width / totalWidth;
-      if (fitPage) scale = Math.min(scale, (float) height / tallest);
+      float scale = (float) width / totalWidth;
+      if (fitPage) scale = Math.min(scale, height / tallest);
       scale *= zoom;
-    }
-    for (int p = first; p < end; p++) {
-      PageImage prior = visible.get(p);
-      PageImage page =
-          pdf == null
-              ? (prior != null ? prior : comicPage(p))
-              : pdfPage(p, scale, result.length, prior);
-      visible.put(p, page);
-      result[p - first] = page;
+      long pixels = Math.min(8_000_000L, Runtime.getRuntime().maxMemory() / 20) / result.length;
+      for (int p = first; p < end; p++) {
+        Size size = dimensions.get(p);
+        float sourceScale = scale * logicalHeight(size) / size.getHeight();
+        sourceScale =
+            Math.min(
+                sourceScale,
+                (float) Math.sqrt(pixels / ((double) size.getWidth() * size.getHeight())));
+        sourceScale = Math.min(sourceScale, 4096f / Math.max(size.getWidth(), size.getHeight()));
+        int w = Math.max(1, Math.round(size.getWidth() * sourceScale));
+        int h = Math.max(1, Math.round(size.getHeight() * sourceScale));
+        PageImage prior = visible.get(p);
+        PageImage page;
+        if (pdf == null) page = comicPage(p, size, w, h, pixels, sources[p - first], prior);
+        else if (prior != null
+            && prior.bitmap.getWidth() >= w
+            && prior.bitmap.getHeight() >= h
+            && fits(prior.bitmap, pixels)) page = prior;
+        else {
+          if (opened == null) opened = pdf.openPage(p);
+          Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+          bitmap.eraseColor(Color.WHITE);
+          opened.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+          opened.close();
+          opened = null;
+          bitmap.prepareToDraw();
+          page = new PageImage(bitmap, size.getWidth(), size.getHeight());
+        }
+        visible.put(p, page);
+        result[p - first] = page;
+      }
+    } finally {
+      if (opened != null) opened.close();
     }
     return result;
   }
 
-  private PageImage pdfPage(int index, float scale, int pageCount, PageImage prior) {
-    Size size = dimensions.get(index);
-    int pw = size.getWidth(), ph = size.getHeight();
-    // Bound a visible spread to 20% of the heap and at most eight megapixels.
-    long pixels = Math.min(8_000_000L, Runtime.getRuntime().maxMemory() / 20) / pageCount;
-    scale = Math.min(scale, (float) Math.sqrt(pixels / ((double) pw * ph)));
-    scale = Math.min(scale, 4096f / Math.max(pw, ph));
-    int width = Math.max(1, Math.round(pw * scale));
-    int height = Math.max(1, Math.round(ph * scale));
-    if (prior != null
-        && prior.bitmap.getWidth() >= width
-        && prior.bitmap.getHeight() >= height
-        && (long) prior.bitmap.getWidth() * prior.bitmap.getHeight() <= pixels) return prior;
-    try (PdfRenderer.Page page = pdf.openPage(index)) {
-      Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-      bitmap.eraseColor(Color.WHITE);
-      page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-      return new PageImage(bitmap, pw, ph);
-    }
+  private float logicalWidth(Size size) {
+    return pdf != null ? size.getWidth() : 1000f * size.getWidth() / size.getHeight();
   }
 
-  private PageImage comicPage(int index) throws IOException {
-    byte[] bytes = Native.comicPage(comic, index);
+  private float logicalHeight(Size size) {
+    return pdf != null ? size.getHeight() : 1000f;
+  }
+
+  private static boolean fits(Bitmap bitmap, long pixels) {
+    return (long) bitmap.getWidth() * bitmap.getHeight() <= pixels;
+  }
+
+  private PageImage comicPage(
+      int index, Size size, int targetW, int targetH, long pixels, byte[] data, PageImage prior)
+      throws IOException {
+    int w = size.getWidth(), h = size.getHeight(), sample = 1;
+    while (w / (2L * sample) >= targetW && h / (2L * sample) >= targetH) sample *= 2;
+    while (((w + (long) sample - 1) / sample) * ((h + (long) sample - 1) / sample) > pixels
+        || Math.max(w, h) / (long) sample > 4096) sample *= 2;
+    if (prior != null
+        && prior.bitmap.getWidth() >= Math.max(1, w / sample)
+        && prior.bitmap.getHeight() >= Math.max(1, h / sample)
+        && fits(prior.bitmap, pixels)) return prior;
+    if (data == null) data = Native.comicPage(comic, index);
     BitmapFactory.Options options = new BitmapFactory.Options();
-    options.inJustDecodeBounds = true;
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-    if (options.outWidth <= 0 || options.outHeight <= 0)
-      throw new IOException("Unsupported comic image on page " + (index + 1));
-    options.inJustDecodeBounds = false;
-    options.inSampleSize = 1;
-    while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 2560)
-      options.inSampleSize *= 2;
-    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+    options.inSampleSize = sample;
+    Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, options);
     if (bitmap == null) throw new IOException("Could not decode comic page " + (index + 1));
-    // Scans can have different resolutions on facing pages. Give them the
-    // same physical height while preserving each page's aspect ratio.
-    return new PageImage(bitmap, 1000f * bitmap.getWidth() / bitmap.getHeight(), 1000);
+    bitmap.prepareToDraw();
+    return new PageImage(bitmap, logicalWidth(size), logicalHeight(size));
   }
 
   ParcelFileDescriptor takeTextDescriptor() {

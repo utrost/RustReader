@@ -144,6 +144,7 @@ final class ReadingPage extends View {
   }
 
   private void reflow() {
+    if (!loaded) return;
     int width = getWidth() - 2 * margin, height = getHeight() - 2 * margin;
     if (width <= 0 || height <= 0) return;
     layout =

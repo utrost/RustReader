@@ -370,6 +370,7 @@ struct App {
     reader: Option<Reader>,
     error: String,
     details: bool,
+    details_filter: String,
     contents: bool,
     find: bool,
     query: String,
@@ -393,6 +394,7 @@ impl App {
                 self.hits.clear();
                 self.search = None;
                 self.query.clear();
+                self.details_filter.clear();
                 self.find = false;
                 self.contents = false
             }
@@ -519,14 +521,32 @@ impl eframe::App for App {
                     ui.heading("Book details");
                     ui.separator();
                     let fields = r.doc.fields();
+                    if fields.len() > 6 {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.details_filter)
+                                .hint_text("Filter fields"),
+                        );
+                    }
+                    let query = self.details_filter.trim().to_lowercase();
+                    let matches = |key: &str, value: &str| {
+                        query.is_empty()
+                            || key.to_lowercase().contains(&query)
+                            || value.to_lowercase().contains(&query)
+                    };
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for (k, v) in fields {
+                            if !matches(k, v) {
+                                continue;
+                            }
                             ui.small(k);
                             ui.label(v);
                             ui.add_space(8.)
                         }
-                        ui.small("File");
-                        ui.label(r.path.display().to_string());
+                        let file = r.path.display().to_string();
+                        if matches("File", &file) {
+                            ui.small("File");
+                            ui.label(file);
+                        }
                     });
                 });
         }

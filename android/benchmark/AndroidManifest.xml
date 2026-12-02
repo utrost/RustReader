@@ -6,4 +6,5 @@
     </application>
     <instrumentation android:name="org.rustreader.app.TabletBenchmark" android:targetPackage="org.rustreader.app"/>
     <instrumentation android:name="org.rustreader.app.EpubBenchmark" android:targetPackage="org.rustreader.app"/>
+    <instrumentation android:name="org.rustreader.app.PositionBenchmark" android:targetPackage="org.rustreader.app"/>
 </manifest>

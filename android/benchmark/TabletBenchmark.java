@@ -55,9 +55,13 @@ public final class TabletBenchmark extends Instrumentation {
   }
 
   private void reset() {
-    SharedPreferences.Editor reset = getTargetContext().getSharedPreferences("reader", 0).edit();
+    SharedPreferences.Editor legacy = getTargetContext().getSharedPreferences("reader", 0).edit();
     for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
-      reset.remove(uri + "#" + key);
+      legacy.remove(uri + "#" + key);
+    legacy.commit();
+    SharedPreferences.Editor reset = Positions.book(getTargetContext(), uri.toString()).edit();
+    for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
+      reset.remove(key);
     reset.commit();
   }
 

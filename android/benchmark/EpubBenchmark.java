@@ -36,14 +36,19 @@ public final class EpubBenchmark extends Instrumentation {
       if (!file.isFile())
         throw new IllegalStateException("Stage benchmark.epub in the app's external files");
       uri = Uri.fromFile(file);
-      SharedPreferences prefs =
-          getTargetContext().getSharedPreferences("reader", Activity.MODE_PRIVATE);
+      SharedPreferences prefs = Positions.app(getTargetContext());
       String previous = prefs.getString("last", null);
       try {
         for (int trial = 1; trial <= 3; trial++) {
-          SharedPreferences.Editor reset = prefs.edit();
+          SharedPreferences.Editor legacy =
+              getTargetContext().getSharedPreferences("reader", 0).edit();
           for (String field : new String[] {"spine", "offset", "figure", "font"})
-            reset.remove(uri + "#" + field);
+            legacy.remove(uri + "#" + field);
+          legacy.commit();
+          SharedPreferences.Editor reset =
+              Positions.book(getTargetContext(), uri.toString()).edit();
+          for (String field : new String[] {"spine", "offset", "figure", "font"})
+            reset.remove(field);
           reset.commit();
           trial(trial);
         }
@@ -108,12 +113,8 @@ public final class EpubBenchmark extends Instrumentation {
   }
 
   private String saved() {
-    SharedPreferences p = getTargetContext().getSharedPreferences("reader", Activity.MODE_PRIVATE);
-    return p.getString(uri + "#spine", "?")
-        + "/"
-        + p.getInt(uri + "#offset", -1)
-        + "/"
-        + p.getInt(uri + "#figure", -2);
+    SharedPreferences p = Positions.book(getTargetContext(), uri.toString());
+    return p.getString("spine", "?") + "/" + p.getInt("offset", -1) + "/" + p.getInt("figure", -2);
   }
 
   private String awaitChange(String previous) {

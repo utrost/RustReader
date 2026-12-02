@@ -1,0 +1,144 @@
+package org.rustreader.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.*;
+import java.util.ArrayList;
+import java.util.Locale;
+import org.json.JSONArray;
+
+final class BookDetails {
+  static void show(Activity activity, String file, JSONArray fields) {
+    ArrayList<String[]> values = new ArrayList<>();
+    for (int i = 0; i < fields.length(); i++) {
+      JSONArray pair = fields.optJSONArray(i);
+      if (pair != null) values.add(new String[] {pair.optString(0), pair.optString(1)});
+    }
+    values.add(new String[] {"File", file});
+    LinearLayout body = new LinearLayout(activity);
+    body.setOrientation(LinearLayout.VERTICAL);
+    body.setFocusableInTouchMode(true);
+    int margin = dp(activity, 16);
+    body.setPadding(margin, 0, margin, 0);
+    FieldList data = new FieldList(activity, values);
+    if (values.size() > 6) {
+      EditText filter = new EditText(activity);
+      filter.setSingleLine(true);
+      filter.setHint("Filter fields");
+      body.addView(filter);
+      filter.addTextChangedListener(
+          new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            public void afterTextChanged(Editable s) {}
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+              data.filter(s.toString());
+            }
+          });
+    }
+    ListView list = new ListView(activity);
+    list.setDivider(null);
+    list.setAdapter(data);
+    body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+    AlertDialog dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle("Book details")
+            .setView(body)
+            .setNegativeButton("Close", null)
+            .create();
+    dialog.show();
+    Window window = dialog.getWindow();
+    window.setSoftInputMode(
+        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    int width = activity.getResources().getDisplayMetrics().widthPixels;
+    if (activity.getResources().getConfiguration().screenWidthDp >= 600) {
+      window.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+      window.setDimAmount(.12f);
+      window.setLayout(
+          Math.min(dp(activity, 460), width / 2), WindowManager.LayoutParams.MATCH_PARENT);
+    } else {
+      window.setLayout(width - dp(activity, 24), WindowManager.LayoutParams.MATCH_PARENT);
+    }
+  }
+
+  private static int dp(Context context, int size) {
+    return Math.round(context.getResources().getDisplayMetrics().density * size);
+  }
+
+  private static final class FieldList extends BaseAdapter {
+    final Context context;
+    final ArrayList<String[]> all, visible = new ArrayList<>();
+
+    FieldList(Context context, ArrayList<String[]> all) {
+      this.context = context;
+      this.all = all;
+      visible.addAll(all);
+    }
+
+    void filter(String query) {
+      query = query.trim().toLowerCase(Locale.ROOT);
+      visible.clear();
+      for (String[] pair : all) {
+        if (pair[0].toLowerCase(Locale.ROOT).contains(query)
+            || pair[1].toLowerCase(Locale.ROOT).contains(query)) visible.add(pair);
+      }
+      notifyDataSetChanged();
+    }
+
+    @Override
+    public int getCount() {
+      return visible.size();
+    }
+
+    @Override
+    public String[] getItem(int i) {
+      return visible.get(i);
+    }
+
+    @Override
+    public long getItemId(int i) {
+      return i;
+    }
+
+    @Override
+    public boolean isEnabled(int i) {
+      return false;
+    }
+
+    @Override
+    public View getView(int i, View recycled, ViewGroup parent) {
+      LinearLayout row = (LinearLayout) recycled;
+      if (row == null) {
+        row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(context, 6), 0, dp(context, 6));
+        TextView label = new TextView(context);
+        label.setTextSize(13);
+        label.setTextColor(Color.DKGRAY);
+        row.addView(label);
+        TextView text = new TextView(context);
+        text.setTextColor(Color.BLACK);
+        text.setTextSize(17);
+        text.setTextIsSelectable(true);
+        row.addView(text);
+      }
+      String[] field = getItem(i);
+      ((TextView) row.getChildAt(0)).setText(field[0]);
+      ((TextView) row.getChildAt(1)).setText(field[1]);
+      return row;
+    }
+  }
+
+  private BookDetails() {}
+}
