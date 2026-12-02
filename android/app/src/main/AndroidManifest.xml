@@ -1,0 +1,22 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustreader.app" android:versionCode="200" android:versionName="0.2.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="RustReader" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".FixedActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".ReaderActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="application/epub+zip"/>
+                <data android:scheme="content" android:mimeType="application/pdf"/>
+                <data android:scheme="content" android:mimeType="application/vnd.comicbook+zip"/>
+                <data android:scheme="content" android:mimeType="application/vnd.comicbook-rar"/>
+                <data android:scheme="content" android:mimeType="application/x-cbz"/>
+                <data android:scheme="content" android:mimeType="application/x-cbr"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

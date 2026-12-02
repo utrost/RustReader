@@ -1,0 +1,136 @@
+package org.rustreader.app;
+
+import android.app.*;
+import android.content.*;
+import android.net.Uri;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+// Instrumentation runs inside the target process so all page rendering and native decoding
+// use the installed APK. The probe only operates on the dedicated benchmark document.
+public final class TabletBenchmark extends Instrumentation {
+  private Bundle args;
+  private FixedActivity activity;
+  private Uri uri;
+  private final StringBuilder rows = new StringBuilder();
+
+  @Override
+  public void onCreate(Bundle arguments) {
+    super.onCreate(arguments);
+    args = arguments;
+    start();
+  }
+
+  @Override
+  public void onStart() {
+    Bundle result = new Bundle();
+    try {
+      String name = args.getString("file", "");
+      if (!name.matches("benchmark\\.(pdf|cbz|cbr)"))
+        throw new IllegalArgumentException("Use benchmark.pdf, benchmark.cbz or benchmark.cbr");
+      File dir = getTargetContext().getExternalFilesDir(null);
+      File file = new File(dir, name);
+      if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
+      uri = Uri.fromFile(file);
+      for (int trial = 1; trial <= 3; trial++) {
+        SharedPreferences.Editor reset =
+            getTargetContext().getSharedPreferences("reader", 0).edit();
+        for (String key : new String[] {"page", "spread", "x", "y", "zoom"})
+          reset.remove(uri + "#" + key);
+        reset.commit();
+        long start = System.nanoTime();
+        launch();
+        await("1");
+        record(trial, "open", start);
+        start = System.nanoTime();
+        runOnMainSync(() -> activity.goToPage(20));
+        await("20");
+        record(trial, "to20", start);
+        start = System.nanoTime();
+        click("Two pages");
+        await("20–21");
+        record(trial, "spread", start);
+        start = System.nanoTime();
+        click("›");
+        await("22–23");
+        record(trial, "turn_spread", start);
+        close();
+        start = System.nanoTime();
+        launch();
+        await("22–23");
+        record(trial, "resume", start);
+        close();
+      }
+      result.putString("timings", rows.toString());
+      finish(Activity.RESULT_OK, result);
+    } catch (Throwable t) {
+      result.putString("error", android.util.Log.getStackTraceString(t));
+      finish(Activity.RESULT_CANCELED, result);
+    }
+  }
+
+  private void launch() {
+    Intent intent =
+        new Intent(getTargetContext(), FixedActivity.class)
+            .setData(uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    activity = (FixedActivity) startActivitySync(intent);
+  }
+
+  private void close() {
+    runOnMainSync(() -> activity.finish());
+    waitForIdleSync();
+  }
+
+  private void record(int trial, String operation, long start) {
+    rows.append(
+        String.format(
+            Locale.ROOT, "%d,%s,%.3f\n", trial, operation, (System.nanoTime() - start) / 1e6));
+  }
+
+  private ArrayList<View> views() {
+    ArrayList<View> list = new ArrayList<>();
+    list.add(activity.getWindow().getDecorView());
+    for (int i = 0; i < list.size(); i++)
+      if (list.get(i) instanceof ViewGroup) {
+        ViewGroup group = (ViewGroup) list.get(i);
+        for (int j = 0; j < group.getChildCount(); j++) list.add(group.getChildAt(j));
+      }
+    return list;
+  }
+
+  private void click(String label) {
+    runOnMainSync(
+        () -> {
+          for (View v : views())
+            if (v instanceof Button && ((Button) v).getText().toString().equals(label)) {
+              v.performClick();
+              return;
+            }
+          throw new AssertionError("Missing " + label);
+        });
+  }
+
+  private void await(String pages) {
+    long timeout = SystemClock.uptimeMillis() + 30000;
+    while (SystemClock.uptimeMillis() < timeout) {
+      AtomicBoolean ok = new AtomicBoolean();
+      runOnMainSync(
+          () -> {
+            for (View v : views()) {
+              CharSequence desc = v.getContentDescription();
+              if (desc != null && desc.toString().startsWith("Page " + pages + " of "))
+                ok.set(true);
+            }
+          });
+      if (ok.get()) return;
+      SystemClock.sleep(5);
+    }
+    throw new AssertionError("Timed out waiting for " + pages);
+  }
+}

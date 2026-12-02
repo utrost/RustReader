@@ -11,7 +11,6 @@ Download the archive for your operating system from [GitHub Releases](https://gi
 | Linux x86-64 | `RustReader-linux-x86_64.tar.gz` | Run `./rustreader` in the extracted folder. Built on Ubuntu 24.04. |
 | Windows x86-64 | `RustReader-windows-x86_64.zip` | Open `rustreader.exe`. |
 | Mac with Apple silicon | `RustReader-macos-arm64.zip` | Move RustReader.app to Applications. |
-| Intel Mac | `RustReader-macos-x86_64.zip` | Move RustReader.app to Applications. |
 
 EPUB, CBZ and CBR work with the extracted reader. For PDF install the Poppler utilities described below. The Windows executable is unsigned and the macOS app is ad-hoc signed and unnotarized. Your operating system may ask you to approve the first launch.
 
@@ -38,6 +37,12 @@ RustReader reads CBZ (ZIP) and CBR (RAR) comics directly. Pages are ordered natu
 
 Comics and PDFs open in single-page mode by default. Select **Two-page spread** to keep the first page by itself, then display pages 2–3, 4–5 and so on from left to right. Arrow keys move one spread at a time. Entering a page number opens the spread containing it. The reader saves the layout separately for each file.
 
+## EPUB pagination in 0.2.0
+
+EPUB pages fit the available reading area. Changing the window size or type size, or opening Book details, keeps the current text location visible. Next begins at the first unread line. The reader measures the active chapter as needed and saves a spine entry and text offset. Earlier passage records are translated when opened; old scroll offsets are approximate because the original window dimensions were never saved.
+
+The release also includes a signed **Android beta** for ARM64 and x86-64. Open EPUB, PDF, CBZ or CBR files from the system picker. The Android app supports touch pagination, pinch zoom for fixed-layout pages, optional spreads and per-file resume. See [Android installation and build instructions](android/README.md).
+
 ## PDF performance in 0.1.1
 
 RustReader passes lossless RGB pixels directly from Poppler to the reader and reuses a visible page when switching to a spread. The raster resolution remains unchanged.
@@ -54,7 +59,7 @@ Measured on Linux with an Intel Core i5-9500, a virtual display and the OS file 
 
 ## Reading
 
-Left and right arrow keys move between EPUB passages or PDF pages. EPUB provides chapter navigation, text size, and text search across the open book. Book details shows package metadata including custom EPUB fields. PDF provides direct page selection, zoom, fit-to-width and document information. PDF pages render on demand. Search scans EPUB text when requested.
+Left and right arrow keys move between EPUB pages or PDF pages. EPUB provides chapter navigation, text size, and text search across the open book. Book details shows package metadata including custom EPUB fields. PDF provides direct page selection, zoom, fit-to-width and document information. PDF pages render on demand. Search scans EPUB text when requested.
 
 EPUB display currently supports text, paragraph boundaries and image alternative text. Publisher CSS, inline images, fixed-layout EPUB and DRM are unsupported. PDF pages are rendered images; PDF text selection and search are unavailable. Moving or renaming a file gives it a new reading-position record. Position records are JSON files in the OS local application-data directory under RustReader’s positions folder.
 

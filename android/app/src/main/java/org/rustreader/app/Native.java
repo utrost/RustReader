@@ -1,0 +1,27 @@
+package org.rustreader.app;
+
+import java.io.IOException;
+
+final class Native {
+  static {
+    System.loadLibrary("rustreader_android");
+  }
+
+  static native long openComic(int fd, boolean zip) throws IOException;
+
+  static native String comicInfo(long book) throws IOException;
+
+  static native byte[] comicPage(long book, int index) throws IOException;
+
+  static native long open(int fd) throws IOException;
+
+  static native String outline(long book) throws IOException;
+
+  static native String chapter(long book, int chapter) throws IOException;
+
+  static native int[] pages(int[] ends, int[] bottoms, int height);
+
+  static native void close(long book);
+
+  private Native() {}
+}

@@ -1,0 +1,247 @@
+package org.rustreader.app;
+
+import android.app.*;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.widget.*;
+import java.util.concurrent.*;
+
+public final class FixedActivity extends Activity implements SpreadView.Listener {
+  private final ExecutorService worker = Executors.newSingleThreadExecutor();
+  private FixedDocument document;
+  private SpreadView view;
+  private TextView status;
+  private Button toggle;
+  private SharedPreferences prefs;
+  private String prefix;
+  private int page, count;
+  private volatile int ticket;
+  private boolean spread, ready;
+  private float zoom = 1, x, y;
+
+  @Override
+  public void onCreate(Bundle state) {
+    super.onCreate(state);
+    Uri uri = getIntent().getData();
+    if (uri == null) {
+      finish();
+      return;
+    }
+    prefix = uri + "#";
+    prefs = getSharedPreferences("reader", MODE_PRIVATE);
+    page = Math.max(0, prefs.getInt(prefix + "page", 0));
+    spread = prefs.getBoolean(prefix + "spread", false);
+    zoom = prefs.getFloat(prefix + "zoom", 1);
+    x = prefs.getFloat(prefix + "x", 0);
+    y = prefs.getFloat(prefix + "y", 0);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setOnApplyWindowInsetsListener(
+        (v, i) -> {
+          v.setPadding(
+              i.getSystemWindowInsetLeft(),
+              i.getSystemWindowInsetTop(),
+              i.getSystemWindowInsetRight(),
+              i.getSystemWindowInsetBottom());
+          return i;
+        });
+    LinearLayout top = new LinearLayout(this);
+    root.addView(top);
+    button(top, "Books", () -> finish());
+    toggle =
+        button(
+            top,
+            "Spread",
+            () -> {
+              if (document != null) {
+                spread = !spread;
+                x = y = 0;
+                render();
+              }
+            });
+    button(top, "Fit width", () -> view.fit());
+    button(
+        top,
+        "Details",
+        () -> {
+          if (document != null)
+            new AlertDialog.Builder(this)
+                .setTitle("Book details")
+                .setMessage(document.details)
+                .setPositiveButton("Close", null)
+                .show();
+        });
+    view = new SpreadView(this, this);
+    root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout bottom = new LinearLayout(this);
+    root.addView(bottom);
+    button(bottom, "‹", () -> turn(false));
+    status = new TextView(this);
+    status.setGravity(Gravity.CENTER);
+    bottom.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+    status.setOnClickListener(v -> jump());
+    button(bottom, "Go to", this::jump);
+    button(bottom, "›", () -> turn(true));
+    setContentView(root);
+    status.setText("Opening…");
+    worker.execute(
+        () -> {
+          try {
+            FixedDocument opened = new FixedDocument(this, uri, DocumentAccess.kind(this, uri));
+            runOnUiThread(
+                () -> {
+                  if (isDestroyed()) {
+                    opened.close();
+                    return;
+                  }
+                  document = opened;
+                  count = opened.count;
+                  page = Math.min(page, count - 1);
+                  render();
+                });
+          } catch (Exception e) {
+            runOnUiThread(() -> error(e));
+          }
+        });
+  }
+
+  private Button button(LinearLayout row, String text, Runnable run) {
+    Button b = new Button(this);
+    b.setText(text);
+    b.setAllCaps(false);
+    b.setMinWidth(0);
+    b.setMinimumWidth(0);
+    row.addView(b);
+    b.setOnClickListener(v -> run.run());
+    return b;
+  }
+
+  private int start() {
+    return !spread || page == 0 ? page : 1 + 2 * ((page - 1) / 2);
+  }
+
+  private int end() {
+    int s = start();
+    return Math.min(count, s + ((spread && s != 0) ? 2 : 1));
+  }
+
+  private void render() {
+    ready = false;
+    int id = ++ticket, first = start(), last = end();
+    FixedDocument doc = document;
+    toggle.setText(spread ? "Single page" : "Two pages");
+    status.setText("Loading " + (first + 1) + "…");
+    worker.execute(
+        () -> {
+          try {
+            if (id != ticket) return;
+            Bitmap[] images = doc.render(first, last);
+            runOnUiThread(
+                () -> {
+                  if (id != ticket || isDestroyed()) return;
+                  view.show(images, zoom, x, y);
+                  ready = true;
+                  status.setText(
+                      (first + 1) + (last > first + 1 ? "–" + last : "") + " of " + count);
+                  view.setContentDescription("Page " + status.getText());
+                  moved();
+                });
+          } catch (Exception e) {
+            runOnUiThread(
+                () -> {
+                  if (id == ticket) error(e);
+                });
+          }
+        });
+  }
+
+  @Override
+  public void turn(boolean forward) {
+    if (document == null) return;
+    if (forward) {
+      if (end() >= count) return;
+      page = end();
+    } else {
+      if (start() == 0) return;
+      page = start() - 1;
+      page = start();
+    }
+    x = y = 0;
+    render();
+  }
+
+  void goToPage(int number) {
+    if (number < 1 || number > count) throw new IllegalArgumentException("Invalid page");
+    page = number - 1;
+    x = y = 0;
+    render();
+  }
+
+  private void jump() {
+    if (document == null) return;
+    EditText input = new EditText(this);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setText(Integer.toString(page + 1));
+    input.selectAll();
+    new AlertDialog.Builder(this)
+        .setTitle("Page (1–" + count + ")")
+        .setView(input)
+        .setPositiveButton(
+            "Go",
+            (d, w) -> {
+              try {
+                int n = Integer.parseInt(input.getText().toString());
+                goToPage(n);
+              } catch (IllegalArgumentException e) {
+                Toast.makeText(this, "Enter a page from 1 to " + count, Toast.LENGTH_SHORT).show();
+              }
+            })
+        .setNegativeButton("Cancel", null)
+        .show();
+  }
+
+  @Override
+  public void moved() {
+    if (!ready) return;
+    zoom = view.zoom();
+    x = view.x();
+    y = view.y();
+    prefs
+        .edit()
+        .putInt(prefix + "page", page)
+        .putBoolean(prefix + "spread", spread)
+        .putFloat(prefix + "zoom", zoom)
+        .putFloat(prefix + "x", x)
+        .putFloat(prefix + "y", y)
+        .apply();
+  }
+
+  private void error(Exception e) {
+    if (isDestroyed()) return;
+    status.setText("Page unavailable");
+    new AlertDialog.Builder(this)
+        .setTitle("Reading error")
+        .setMessage(e.getMessage())
+        .setPositiveButton("Close", null)
+        .show();
+  }
+
+  @Override
+  protected void onPause() {
+    moved();
+    super.onPause();
+  }
+
+  @Override
+  protected void onDestroy() {
+    ++ticket;
+    FixedDocument old = document;
+    if (old != null) worker.execute(old::close);
+    worker.shutdown();
+    super.onDestroy();
+  }
+}

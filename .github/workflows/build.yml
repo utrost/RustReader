@@ -16,13 +16,11 @@ jobs:
             platform: windows-x86_64
           - os: macos-15
             platform: macos-arm64
-          - os: macos-15-intel
-            platform: macos-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --locked --release
+      - run: cargo +stable test --workspace --locked --release
       - run: cargo +stable build --locked --release
       - name: Package Linux
         if: runner.os == 'Linux'

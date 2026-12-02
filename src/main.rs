@@ -1,10 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod book;
 mod comic;
-use book::{Epub, Pdf};
-use comic::Comic;
+mod pagination;
+use book::Pdf;
 use directories::ProjectDirs;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32};
+use pagination::Pages;
+use reader_core::comic::Comic;
+use reader_core::{Chapter, Epub};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, ops::Range};
@@ -19,6 +22,8 @@ use std::{
 #[serde(default)]
 struct Position {
     chapter: usize,
+    spine: Option<String>,
+    offset: Option<usize>,
     page: usize,
     font: f32,
     zoom: f32,
@@ -30,6 +35,8 @@ impl Default for Position {
     fn default() -> Self {
         Self {
             chapter: 0,
+            spine: None,
+            offset: None,
             page: 0,
             font: 22.,
             zoom: 1.,
@@ -52,7 +59,7 @@ impl Document {
             Self::Epub(e) => e.chapters.len(),
         }
     }
-    fn fields(&self) -> &book::Fields {
+    fn fields(&self) -> &reader_core::Fields {
         match self {
             Self::Pdf(p) => &p.fields,
             Self::Comic(c) => &c.fields,
@@ -68,14 +75,19 @@ fn visible_pages(page: usize, count: usize, spread: bool) -> Range<usize> {
     let start = 1 + (page - 1) / 2 * 2;
     start..(start + 2).min(count)
 }
-type RenderResult = (Range<usize>, book::Result<Vec<(usize, egui::ColorImage)>>);
+type RenderResult = (
+    Range<usize>,
+    reader_core::Result<Vec<(usize, egui::ColorImage)>>,
+);
 struct Reader {
     path: PathBuf,
     doc: Document,
     title: String,
     statefile: PathBuf,
     pos: Position,
-    passages: Vec<String>,
+    chapter: Chapter,
+    pages: Pages,
+    legacy_scroll: f32,
     textures: BTreeMap<usize, egui::TextureHandle>,
     image: Option<Receiver<RenderResult>>,
     restore: bool,
@@ -83,7 +95,7 @@ struct Reader {
     warning: String,
 }
 impl Reader {
-    fn open(path: &Path, ctx: &egui::Context) -> book::Result<Self> {
+    fn open(path: &Path, ctx: &egui::Context) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
         let statefile = ProjectDirs::from("", "RustReader", "RustReader")
@@ -126,13 +138,20 @@ impl Reader {
             title,
             statefile,
             pos,
-            passages: vec![],
+            chapter: Chapter::default(),
+            pages: Pages::default(),
+            legacy_scroll: 0.,
             textures: BTreeMap::new(),
             image: None,
             restore: true,
             dirty: None,
             warning: String::new(),
         };
+        if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
+            if let Some(index) = e.chapters.iter().position(|(id, _)| id == spine) {
+                r.pos.chapter = index
+            }
+        }
         r.load(ctx);
         Ok(r)
     }
@@ -141,10 +160,21 @@ impl Reader {
         match &mut self.doc {
             Document::Epub(e) => {
                 self.pos.chapter = self.pos.chapter.min(e.chapters.len() - 1);
-                self.passages = e
-                    .passages(self.pos.chapter)
-                    .unwrap_or_else(|e| vec![format!("Could not display this chapter: {e}")]);
-                self.pos.page = self.pos.page.min(self.passages.len() - 1);
+                self.chapter = e.chapter(self.pos.chapter).unwrap_or_else(|err| {
+                    Chapter::from_legacy(vec![format!("Could not display this chapter: {err}")])
+                });
+                self.pages = Pages::default();
+                if self.pos.offset.is_none() {
+                    self.pos.page = self
+                        .pos
+                        .page
+                        .min(self.chapter.legacy_starts.len().saturating_sub(1));
+                    self.legacy_scroll = self.pos.scroll[1];
+                    self.pos.offset = Some(self.chapter.legacy_offset(self.pos.page));
+                    self.dirty = Some(Instant::now());
+                }
+                self.pos.spine = Some(e.chapters[self.pos.chapter].0.clone());
+                self.pos.scroll = [0.; 2];
             }
             Document::Pdf(_) | Document::Comic(_) => {
                 let count = self.doc.page_count();
@@ -176,7 +206,7 @@ impl Reader {
                         .into_iter()
                         .map(|page| {
                             match &comic {
-                                Some(c) => c.render(page),
+                                Some(c) => comic::render(c, page),
                                 None => Pdf::render(&path, page),
                             }
                             .map(|image| (page, image))
@@ -229,18 +259,36 @@ impl Reader {
                 self.load(ctx)
             }
             Document::Epub(e) => {
-                if forward && self.pos.page + 1 < self.passages.len() {
-                    self.pos.page += 1
-                } else if !forward && self.pos.page > 0 {
-                    self.pos.page -= 1
+                let current = self.pos.page;
+                let local = if forward {
+                    self.pages
+                        .starts
+                        .get(current + 1)
+                        .copied()
+                        .filter(|n| *n < self.chapter.text.len())
+                } else {
+                    current
+                        .checked_sub(1)
+                        .and_then(|i| self.pages.starts.get(i).copied())
+                };
+                if let Some(offset) = local {
+                    self.pos.offset = Some(offset);
+                    self.pos.page = if forward { current + 1 } else { current - 1 };
                 } else if forward && self.pos.chapter + 1 < e.chapters.len() {
                     self.pos.chapter += 1;
-                    self.pos.page = 0;
-                    self.load(ctx)
+                    self.pos.offset = Some(0);
+                    self.load(ctx);
                 } else if !forward && self.pos.chapter > 0 {
                     self.pos.chapter -= 1;
-                    self.pos.page = usize::MAX;
-                    self.load(ctx)
+                    self.pos.offset = Some(usize::MAX);
+                    self.load(ctx);
+                    self.pos.offset = Some(
+                        self.chapter
+                            .text
+                            .char_indices()
+                            .last()
+                            .map_or(0, |(i, _)| i),
+                    );
                 } else {
                     return;
                 }
@@ -251,6 +299,54 @@ impl Reader {
         self.changed()
     }
 }
+type SearchHits = Vec<(usize, usize, String)>;
+
+fn search_book(
+    path: PathBuf,
+    pattern: regex::Regex,
+    ctx: egui::Context,
+) -> Receiver<reader_core::Result<SearchHits>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut book = match Epub::open(&path) {
+            Ok(book) => book,
+            Err(err) => {
+                let _ = sender.send(Err(err));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        for index in 0..book.chapters.len() {
+            let matches = book.chapter(index).map(|chapter| {
+                let mut hits = Vec::new();
+                let mut start = 0;
+                for line in chapter.text.split_inclusive('\n') {
+                    if let Some(found) = pattern.find(line) {
+                        let snippet = line[found.start()..]
+                            .trim_end()
+                            .chars()
+                            .take(40)
+                            .collect::<String>();
+                        hits.push((
+                            index,
+                            start + found.start(),
+                            format!("{} · {snippet}", book.chapters[index].1),
+                        ));
+                    }
+                    start += line.len();
+                }
+                hits
+            });
+            if sender.send(matches).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
+        drop(sender);
+        ctx.request_repaint();
+    });
+    receiver
+}
 #[derive(Default)]
 struct App {
     reader: Option<Reader>,
@@ -259,7 +355,7 @@ struct App {
     contents: bool,
     find: bool,
     query: String,
-    search: Option<(usize, String)>,
+    search: Option<Receiver<reader_core::Result<SearchHits>>>,
     hits: Vec<(usize, usize, String)>,
 }
 impl App {
@@ -390,60 +486,93 @@ impl eframe::App for App {
                 egui::SidePanel::left("navigate")
                     .default_width(230.)
                     .show(ctx, |ui| {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            if self.find {
-                                ui.heading("Find in book");
-                                let response = ui.text_edit_singleline(&mut self.query);
-                                if ui.button("Search").clicked()
-                                    || response.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    self.hits.clear();
-                                    let needle = self.query.trim().to_lowercase();
-                                    self.search = (!needle.is_empty()).then_some((0, needle));
+                        if self.find {
+                            ui.heading("Find in book");
+                            let input = ui.text_edit_singleline(&mut self.query);
+                            if ui.button("Search").clicked()
+                                || (input.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                self.hits.clear();
+                                self.search = None;
+                                let term = self.query.trim();
+                                if !term.is_empty() {
+                                    match regex::RegexBuilder::new(&regex::escape(term))
+                                        .case_insensitive(true)
+                                        .build()
+                                    {
+                                        Ok(pattern) => {
+                                            self.search = Some(search_book(
+                                                r.path.clone(),
+                                                pattern,
+                                                ctx.clone(),
+                                            ))
+                                        }
+                                        Err(err) => r.warning = err.to_string(),
+                                    }
                                 }
-                                if let Some((chapter, needle)) = &mut self.search {
-                                    let c = *chapter;
-                                    if let Ok(pages) = e.passages(c) {
-                                        for (p, text) in pages.iter().enumerate() {
-                                            if text.to_lowercase().contains(needle.as_str()) {
-                                                self.hits.push((
-                                                    c,
-                                                    p,
-                                                    format!("{} · {}", e.chapters[c].1, p + 1),
-                                                ));
+                            }
+                            if let Some(rx) = &self.search {
+                                loop {
+                                    match rx.try_recv() {
+                                        Ok(Ok(hits)) => self.hits.extend(hits),
+                                        Ok(Err(err)) => r.warning = err,
+                                        Err(mpsc::TryRecvError::Disconnected) => {
+                                            self.search = None;
+                                            break;
+                                        }
+                                        Err(mpsc::TryRecvError::Empty) => break,
+                                    }
+                                }
+                            }
+                            if self.search.is_some() {
+                                ui.spinner();
+                            }
+                            ui.label(format!("{} matching paragraphs", self.hits.len()));
+                            let max_height = if self.contents {
+                                ui.available_height() * 0.5
+                            } else {
+                                ui.available_height()
+                            };
+                            egui::ScrollArea::vertical()
+                                .id_salt("matches")
+                                .max_height(max_height)
+                                .show_rows(
+                                    ui,
+                                    ui.spacing().interact_size.y,
+                                    self.hits.len(),
+                                    |ui, range| {
+                                        for (c, p, name) in &self.hits[range] {
+                                            if ui
+                                                .add(egui::Button::new(name).truncate())
+                                                .on_hover_text(name)
+                                                .clicked()
+                                            {
+                                                to = Some((*c, *p))
                                             }
                                         }
+                                    },
+                                );
+                        }
+                        if self.contents {
+                            ui.heading("Contents");
+                            egui::ScrollArea::vertical()
+                                .id_salt("chapters")
+                                .show(ui, |ui| {
+                                    for (i, (_, label)) in e.chapters.iter().enumerate() {
+                                        if ui.selectable_label(i == r.pos.chapter, label).clicked()
+                                        {
+                                            to = Some((i, 0))
+                                        }
                                     }
-                                    *chapter += 1;
-                                    if *chapter == e.chapters.len() {
-                                        self.search = None
-                                    } else {
-                                        ui.spinner();
-                                    }
-                                    ctx.request_repaint();
-                                }
-                                ui.label(format!("{} matches", self.hits.len()));
-                                for (c, p, name) in &self.hits {
-                                    if ui.button(name).clicked() {
-                                        to = Some((*c, *p))
-                                    }
-                                }
-                            }
-                            if self.contents {
-                                ui.heading("Contents");
-                                for (i, (_, label)) in e.chapters.iter().enumerate() {
-                                    if ui.selectable_label(i == r.pos.chapter, label).clicked() {
-                                        to = Some((i, 0))
-                                    }
-                                }
-                            }
-                        });
+                                });
+                        }
                     });
             }
             if let Some((c, p)) = to {
                 r.pos.chapter = c;
-                r.pos.page = p;
+                r.pos.offset = Some(p);
+                r.pos.page = 0;
                 r.pos.scroll = [0.; 2];
                 r.load(ctx);
                 r.changed()
@@ -457,11 +586,10 @@ impl eframe::App for App {
                 match &r.doc {
                     Document::Epub(e) => {
                         ui.label(format!(
-                            "Chapter {} of {}   ·   Passage {} of {}",
+                            "Chapter {} of {}   ·   Page {}",
                             r.pos.chapter + 1,
                             e.chapters.len(),
-                            r.pos.page + 1,
-                            r.passages.len()
+                            r.pos.page + 1
                         ));
                     }
                     Document::Pdf(_) | Document::Comic(_) => {
@@ -528,48 +656,86 @@ impl eframe::App for App {
                 ui.spinner();
                 return;
             }
+            if let Document::Epub(e) = &r.doc {
+                let column = (width - 32.).clamp(1., 670.);
+                ui.add_space(12.);
+                let x = ui.min_rect().left() + (width - column) / 2.;
+                ui.small(&e.chapters[r.pos.chapter].1);
+                ui.add_space(10.);
+                let origin = egui::pos2(x, ui.cursor().top());
+                let height = (ui.available_height() - 6.).max(1.);
+                let font = egui::FontId::new(r.pos.font, egui::FontFamily::Name("Reading".into()));
+                let mut anchor = r.pos.offset.unwrap_or(0).min(r.chapter.text.len());
+                if r.legacy_scroll > 0. {
+                    let end = r
+                        .chapter
+                        .legacy_starts
+                        .get(r.pos.page + 1)
+                        .copied()
+                        .unwrap_or(r.chapter.text.len());
+                    let old = &r.chapter.text[anchor..end.max(anchor)];
+                    let layout = ui.painter().layout(
+                        old.into(),
+                        font.clone(),
+                        ui.visuals().text_color(),
+                        column,
+                    );
+                    let skipped: usize = layout
+                        .rows
+                        .iter()
+                        .take_while(|row| row.rect.bottom() + 64. <= r.legacy_scroll)
+                        .map(|row| row.glyphs.len() + usize::from(row.ends_with_newline))
+                        .sum();
+                    anchor += old
+                        .char_indices()
+                        .nth(skipped)
+                        .map_or(old.len(), |(i, _)| i);
+                    r.legacy_scroll = 0.;
+                    r.pos.offset = Some(anchor);
+                }
+                let page = r
+                    .pages
+                    .locate(ctx, &r.chapter.text, &font, column, height, anchor);
+                if r.pos.page != page {
+                    r.pos.page = page;
+                    ctx.request_repaint();
+                }
+                let start = r.pages.starts[page];
+                let end = r
+                    .pages
+                    .starts
+                    .get(page + 1)
+                    .copied()
+                    .unwrap_or(r.chapter.text.len());
+                let galley = ui.painter().layout(
+                    r.chapter.text[start..end].trim_end_matches('\n').into(),
+                    font,
+                    ui.visuals().text_color(),
+                    column,
+                );
+                ui.painter()
+                    .galley(origin, galley, ui.visuals().text_color());
+                return;
+            }
             let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
             if r.restore {
                 scroll = scroll.scroll_offset(r.pos.scroll.into());
                 r.restore = false
             }
-            let area = scroll.show(ui, |ui| match &r.doc {
-                Document::Epub(e) => {
-                    let column = (width - 32.).clamp(120., 670.);
+            let area = scroll.show(ui, |ui| {
+                let total: f32 = r.textures.values().map(|tex| tex.size_vec2().x).sum();
+                if total > 0. {
+                    let factor = if r.pos.fit {
+                        width / total
+                    } else {
+                        r.pos.zoom * 0.65
+                    };
                     ui.horizontal_top(|ui| {
-                        ui.add_space(((width - column) / 2. - ui.spacing().item_spacing.x).max(0.));
-                        ui.vertical(|ui| {
-                            ui.set_width(column);
-                            ui.add_space(30.);
-                            ui.small(&e.chapters[r.pos.chapter].1);
-                            ui.add_space(16.);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(r.passages[r.pos.page].trim_end())
-                                        .family(egui::FontFamily::Name("Reading".into()))
-                                        .size(r.pos.font),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(24.);
-                        });
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        for tex in r.textures.values() {
+                            ui.image((tex.id(), tex.size_vec2() * factor));
+                        }
                     });
-                }
-                Document::Pdf(_) | Document::Comic(_) => {
-                    let total: f32 = r.textures.values().map(|tex| tex.size_vec2().x).sum();
-                    if total > 0. {
-                        let factor = if r.pos.fit {
-                            width / total
-                        } else {
-                            r.pos.zoom * 0.65
-                        };
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.;
-                            for tex in r.textures.values() {
-                                ui.image((tex.id(), tex.size_vec2() * factor));
-                            }
-                        });
-                    }
                 }
             });
             let offset = [area.state.offset.x, area.state.offset.y];

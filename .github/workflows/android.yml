@@ -1,0 +1,26 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'packaging/notices/**'
+      - 'crates/reader-core/**'
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+      - run: sdkmanager 'platforms;android-35' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - run: android/build-native.sh && android/package.sh
+        env:
+          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/28.2.13676358
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned
+          path: android/build/RustReader-unsigned.apk
+          if-no-files-found: error
