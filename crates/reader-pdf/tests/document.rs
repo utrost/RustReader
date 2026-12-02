@@ -50,5 +50,26 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     let image = pdf.render(0, 400).unwrap();
     assert_eq!((image.width, image.height), (300, 400));
     assert!(image.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+    let rotated = pdf.render(2, 600).unwrap();
+    let first = pdf.match_bounds(2, "comet", 0).unwrap();
+    let second = pdf.match_bounds(2, "comet", 1).unwrap();
+    assert_ne!(first, second);
+    for area in [first[0], second[0]] {
+        let [left, top, right, bottom] = area;
+        assert!(bottom - top > right - left, "{area:?}");
+        let mut ink = 0;
+        for y in (top * rotated.height as f32) as usize..(bottom * rotated.height as f32) as usize {
+            for x in (left * rotated.width as f32) as usize..(right * rotated.width as f32) as usize
+            {
+                if rotated.rgba[(y * rotated.width + x) * 4] < 100 {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(
+            ink > 30,
+            "The selected occurrence must cover visible glyphs: {area:?}"
+        );
+    }
     assert!(pdf.text(3).is_err());
 }
