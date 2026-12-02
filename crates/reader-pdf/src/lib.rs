@@ -1,6 +1,7 @@
 //! File-backed PDF text, rendering and navigation for the desktop and Android readers.
 mod input;
 mod metadata;
+mod outline;
 use pdfium_render::prelude::*;
 use std::sync::Arc;
 use std::{
@@ -23,6 +24,8 @@ pub fn desktop_library() -> Result<PathBuf> {
 pub struct Document {
     inner: PdfDocument<'static>,
     source: Arc<input::Input>,
+    syntax: OnceLock<Option<otf_pdf_syntax::File>>,
+    outline: OnceLock<Vec<(usize, String)>>,
     details: OnceLock<Vec<(String, String)>>,
     pub fields: Vec<(String, String)>,
     pub count: usize,
@@ -61,6 +64,8 @@ impl Document {
         fields.push(("File size".into(), format!("{} bytes", source.length)));
         Ok(Self {
             source,
+            syntax: OnceLock::new(),
+            outline: OnceLock::new(),
             details: OnceLock::new(),
             inner,
             count,
@@ -70,7 +75,7 @@ impl Document {
 
     pub fn details(&self) -> &[(String, String)] {
         self.details
-            .get_or_init(|| metadata::load(Arc::clone(&self.source), &self.fields))
+            .get_or_init(|| metadata::load(self.syntax(), &self.fields))
     }
 
     fn page(&self, index: usize) -> Result<PdfPage<'_>> {
@@ -81,6 +86,23 @@ impl Document {
             .pages()
             .get(index as i32)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn page_size(&self, index: usize) -> Result<[f32; 2]> {
+        if index >= self.count {
+            return Err("Invalid PDF page".into());
+        }
+        let rect = self
+            .inner
+            .pages()
+            .page_size(index as i32)
+            .map_err(|e| e.to_string())?;
+        let size = [rect.width().value, rect.height().value];
+        if size.iter().all(|n| n.is_finite() && *n > 0.) {
+            Ok(size)
+        } else {
+            Err("Invalid PDF page dimensions".into())
+        }
     }
 
     pub fn render(&self, index: usize, longest_edge: u16) -> Result<Raster> {
@@ -106,7 +128,21 @@ impl Document {
         Ok(self.page(index)?.text().map_err(|e| e.to_string())?.all())
     }
 
-    pub fn contents(&self) -> Vec<(usize, String)> {
+    fn syntax(&self) -> Option<&otf_pdf_syntax::File> {
+        self.syntax
+            .get_or_init(|| metadata::open(Arc::clone(&self.source)))
+            .as_ref()
+    }
+
+    pub fn contents(&self) -> &[(usize, String)] {
+        self.outline.get_or_init(|| {
+            self.syntax()
+                .and_then(outline::read)
+                .unwrap_or_else(|| self.pdfium_contents())
+        })
+    }
+
+    fn pdfium_contents(&self) -> Vec<(usize, String)> {
         self.inner
             .bookmarks()
             .iter()

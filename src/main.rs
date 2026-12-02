@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod book;
 mod comic;
+mod fixed;
 mod illustrations;
 mod pagination;
 mod search;
@@ -13,11 +14,11 @@ use reader_core::{Chapter, Epub};
 use search::Search;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -32,6 +33,7 @@ struct Position {
     font: f32,
     zoom: f32,
     fit: bool,
+    fit_page: bool,
     spread: bool,
     scroll: [f32; 2],
 }
@@ -46,6 +48,7 @@ impl Default for Position {
             font: 22.,
             zoom: 1.,
             fit: true,
+            fit_page: false,
             spread: false,
             scroll: [0.; 2],
         }
@@ -80,10 +83,6 @@ fn visible_pages(page: usize, count: usize, spread: bool) -> Range<usize> {
     let start = 1 + (page - 1) / 2 * 2;
     start..(start + 2).min(count)
 }
-type RenderResult = (
-    Range<usize>,
-    reader_core::Result<Vec<(usize, egui::ColorImage)>>,
-);
 struct Reader {
     path: PathBuf,
     doc: Document,
@@ -96,8 +95,7 @@ struct Reader {
     illustrations: illustrations::Illustrations,
     pages: Pages,
     legacy_scroll: f32,
-    textures: BTreeMap<usize, egui::TextureHandle>,
-    image: Option<Receiver<RenderResult>>,
+    fixed: fixed::FixedPages,
     restore: bool,
     dirty: Option<Instant>,
     warning: String,
@@ -153,8 +151,7 @@ impl Reader {
             landing: fresh.then_some(true),
             pages: Pages::default(),
             legacy_scroll: 0.,
-            textures: BTreeMap::new(),
-            image: None,
+            fixed: Default::default(),
             restore: true,
             dirty: None,
             warning: String::new(),
@@ -167,7 +164,7 @@ impl Reader {
         r.load(ctx);
         Ok(r)
     }
-    fn load(&mut self, ctx: &egui::Context) {
+    fn load(&mut self, _ctx: &egui::Context) {
         self.warning.clear();
         match &mut self.doc {
             Document::Epub(e) => {
@@ -193,59 +190,7 @@ impl Reader {
             Document::Pdf(_) | Document::Comic(_) => {
                 let count = self.doc.page_count();
                 self.pos.page = self.pos.page.min(count - 1);
-                self.restore = true;
-                if self.image.is_some() {
-                    return;
-                }
-                let range = visible_pages(self.pos.page, count, self.pos.spread);
-                self.textures.retain(|page, _| range.contains(page));
-                let missing: Vec<_> = range
-                    .clone()
-                    .filter(|page| !self.textures.contains_key(page))
-                    .collect();
-                if missing.is_empty() {
-                    return;
-                }
-                let path = self.path.clone();
-                let comic = if let Document::Comic(c) = &self.doc {
-                    Some(c.clone())
-                } else {
-                    None
-                };
-                let pdf = if let Document::Pdf(p) = &self.doc {
-                    p.engine.clone()
-                } else {
-                    None
-                };
-                let ctx = ctx.clone();
-                let (tx, rx) = mpsc::channel();
-                self.image = Some(rx);
-                std::thread::spawn(move || {
-                    let images = missing
-                        .into_iter()
-                        .map(|page| {
-                            match &comic {
-                                Some(c) => comic::render(c, page),
-                                None => match &pdf {
-                                    Some(engine) => engine
-                                        .lock()
-                                        .map_err(|e| e.to_string())
-                                        .and_then(|doc| doc.render(page, 2000))
-                                        .map(|r| {
-                                            egui::ColorImage::from_rgba_unmultiplied(
-                                                [r.width, r.height],
-                                                &r.rgba,
-                                            )
-                                        }),
-                                    None => Pdf::render(&path, page),
-                                },
-                            }
-                            .map(|image| (page, image))
-                        })
-                        .collect();
-                    let _ = tx.send((range, images));
-                    ctx.request_repaint()
-                });
+                self.fixed.retry();
             }
         }
         self.restore = true;
@@ -450,11 +395,8 @@ impl eframe::App for App {
                         });
                     } else {
                         if let Document::Pdf(p) = &mut r.doc {
-                            if p.engine.is_some()
-                                && ui.toggle_value(&mut self.contents, "Contents").changed()
-                                && self.contents
-                            {
-                                p.load_contents();
+                            if p.engine.is_some() {
+                                ui.toggle_value(&mut self.contents, "Contents");
                             }
                         }
                         if ui
@@ -465,8 +407,20 @@ impl eframe::App for App {
                             r.load(ctx);
                             r.changed()
                         }
-                        if ui.selectable_label(r.pos.fit, "Fit width").clicked() {
+                        if ui
+                            .selectable_label(r.pos.fit && !r.pos.fit_page, "Fit width")
+                            .clicked()
+                        {
                             r.pos.fit = true;
+                            r.pos.fit_page = false;
+                            r.changed()
+                        }
+                        if ui
+                            .selectable_label(r.pos.fit && r.pos.fit_page, "Fit page")
+                            .clicked()
+                        {
+                            r.pos.fit = true;
+                            r.pos.fit_page = true;
                             r.changed()
                         }
                         if ui
@@ -503,7 +457,7 @@ impl eframe::App for App {
         };
         if self.details {
             if let Document::Pdf(p) = &mut r.doc {
-                p.load_details()
+                p.load_details(ctx)
             }
             egui::SidePanel::right("details")
                 .default_width(260.)
@@ -522,8 +476,14 @@ impl eframe::App for App {
                     });
                 });
         }
+        if self.contents {
+            if let Document::Pdf(p) = &mut r.doc {
+                p.load_contents(ctx);
+            }
+        }
         if self.contents || self.find {
             let mut to = None;
+            let mut fragment = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
                     .default_width(230.)
@@ -610,25 +570,37 @@ impl eframe::App for App {
                         if let Document::Epub(e) = &r.doc {
                             if self.contents {
                                 ui.heading("Contents");
-                                egui::ScrollArea::vertical()
-                                    .id_salt("chapters")
-                                    .show(ui, |ui| {
-                                        for (i, (_, label)) in e.chapters.iter().enumerate() {
-                                            if ui
-                                                .selectable_label(i == r.pos.chapter, label)
-                                                .clicked()
-                                            {
-                                                to = Some((i, 0))
-                                            }
+                                egui::ScrollArea::vertical().id_salt("chapters").show_rows(
+                                    ui,
+                                    ui.spacing().interact_size.y,
+                                    e.contents.len(),
+                                    |ui, range| {
+                                        for entry in &e.contents[range] {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(entry.depth.min(6) as f32 * 10.);
+                                                let button = egui::Button::new(&entry.label)
+                                                    .selected(entry.chapter == r.pos.chapter);
+                                                if ui
+                                                    .add(button.truncate())
+                                                    .on_hover_text(&entry.label)
+                                                    .clicked()
+                                                {
+                                                    to = Some((entry.chapter, 0));
+                                                    fragment = Some(entry.fragment.clone());
+                                                }
+                                            });
                                         }
-                                    });
+                                    },
+                                );
                             }
                         }
                         if let Document::Pdf(p) = &r.doc {
                             if self.contents {
                                 ui.heading("Contents");
                                 let outline = p.contents.as_deref().unwrap_or_default();
-                                if outline.is_empty() {
+                                if p.contents.is_none() {
+                                    ui.spinner();
+                                } else if outline.is_empty() {
                                     ui.label("This PDF has no bookmarks.");
                                 }
                                 egui::ScrollArea::vertical().id_salt("pdf-contents").show(
@@ -660,6 +632,13 @@ impl eframe::App for App {
                 }
                 r.pos.scroll = [0.; 2];
                 r.load(ctx);
+                if let Some(id) = fragment {
+                    if id.is_empty() {
+                        r.landing = Some(true);
+                    } else {
+                        r.pos.offset = Some(r.chapter.anchors.get(&id).copied().unwrap_or(0));
+                    }
+                }
                 r.changed()
             }
         }
@@ -721,33 +700,8 @@ impl eframe::App for App {
                 r.turn(false, ctx)
             }
         }
-        if let Some((page, result)) = r.image.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            r.image = None;
-            if page != visible_pages(r.pos.page, r.doc.page_count(), r.pos.spread) {
-                r.load(ctx)
-            } else {
-                match result {
-                    Ok(images) => {
-                        for (page, image) in images {
-                            r.textures.insert(
-                                page,
-                                ctx.load_texture("page", image, egui::TextureOptions::LINEAR),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        r.textures.clear();
-                        r.warning = e;
-                    }
-                }
-            }
-        }
         egui::CentralPanel::default().show(ctx, |ui| {
             let width = ui.available_width();
-            if r.image.is_some() {
-                ui.spinner();
-                return;
-            }
             if let Document::Epub(e) = &r.doc {
                 let column = (width - 32.).clamp(1., 670.);
                 ui.add_space(12.);
@@ -832,31 +786,14 @@ impl eframe::App for App {
                     .galley(origin, galley, ui.visuals().text_color());
                 return;
             }
-            let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
-            if r.restore {
-                scroll = scroll.scroll_offset(r.pos.scroll.into());
-                r.restore = false
-            }
-            let area = scroll.show(ui, |ui| {
-                let total: f32 = r.textures.values().map(|tex| tex.size_vec2().x).sum();
-                if total > 0. {
-                    let factor = if r.pos.fit {
-                        width / total
-                    } else {
-                        r.pos.zoom * 0.65
-                    };
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.;
-                        for tex in r.textures.values() {
-                            ui.image((tex.id(), tex.size_vec2() * factor));
-                        }
-                    });
-                }
-            });
-            let offset = [area.state.offset.x, area.state.offset.y];
-            if offset != r.pos.scroll {
-                r.pos.scroll = offset;
-                r.changed()
+            let visible = visible_pages(r.pos.page, r.doc.page_count(), r.pos.spread);
+            match r
+                .fixed
+                .show(ui, &r.doc, &r.path, visible, &mut r.pos, &mut r.restore)
+            {
+                Ok(true) => r.changed(),
+                Ok(false) => (),
+                Err(error) => r.warning = error,
             }
         });
         if let Some(t) = r.dirty {

@@ -34,6 +34,9 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
         .contains(&("Title".into(), "Atlas of the Night Sky".into())));
     assert_eq!(pdf.contents(), vec![(1, "Aurora chapter".into())]);
     assert!(pdf.text(1).unwrap().contains("Nordlicht"));
+    let [width, height] = pdf.page_size(0).unwrap();
+    assert_eq!(width / height, 0.75);
+    assert!(pdf.page_size(pdf.count).is_err());
     let image = pdf.render(0, 400).unwrap();
     assert_eq!((image.width, image.height), (300, 400));
     assert!(image.rgba.chunks_exact(4).any(|p| p == [255, 0, 0, 255]));

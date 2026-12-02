@@ -1,5 +1,9 @@
+use eframe::egui;
 use reader_core::{Fields, Result};
 use roxmltree::Node;
+use std::sync::{mpsc, Arc, Mutex};
+
+pub type Engine = Arc<Mutex<reader_pdf::Document>>;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -9,7 +13,9 @@ pub struct Pdf {
     pub fields: Fields,
     pub count: usize,
     details_loaded: bool,
-    pub engine: Option<std::sync::Arc<std::sync::Mutex<reader_pdf::Document>>>,
+    details_job: Option<mpsc::Receiver<Fields>>,
+    contents_job: Option<mpsc::Receiver<Vec<(usize, String)>>>,
+    pub engine: Option<Engine>,
     pub contents: Option<Vec<(usize, String)>>,
 }
 fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
@@ -37,6 +43,8 @@ impl Pdf {
                 fields: document.fields.clone(),
                 engine: Some(std::sync::Arc::new(std::sync::Mutex::new(document))),
                 details_loaded: false,
+                details_job: None,
+                contents_job: None,
                 contents: None,
             });
         }
@@ -57,48 +65,89 @@ impl Pdf {
             fields,
             count,
             details_loaded: false,
+            details_job: None,
+            contents_job: None,
             engine: None,
             contents: None,
         })
     }
-    pub fn load_contents(&mut self) {
-        if self.contents.is_none() {
-            self.contents = Some(
-                self.engine
+    pub fn load_contents(&mut self, ctx: &egui::Context) {
+        if self.contents.is_some() {
+            return;
+        }
+        if let Some(job) = &self.contents_job {
+            match job.try_recv() {
+                Ok(items) => self.contents = Some(items),
+                Err(mpsc::TryRecvError::Disconnected) => self.contents = Some(Vec::new()),
+                Err(mpsc::TryRecvError::Empty) => return,
+            }
+            self.contents_job = None;
+        } else {
+            let engine = self.engine.clone();
+            let ctx = ctx.clone();
+            let (send, recv) = mpsc::channel();
+            self.contents_job = Some(recv);
+            std::thread::spawn(move || {
+                let list = engine
                     .as_ref()
                     .and_then(|e| e.lock().ok())
-                    .map(|doc| doc.contents())
-                    .unwrap_or_default(),
-            );
+                    .map(|doc| doc.contents().to_vec())
+                    .unwrap_or_default();
+                let _ = send.send(list);
+                ctx.request_repaint();
+            });
         }
     }
 
-    pub fn load_details(&mut self) {
+    pub fn load_details(&mut self, ctx: &egui::Context) {
         if self.details_loaded {
             return;
         }
-        self.details_loaded = true;
-        if let Some(session) = &self.engine {
-            if let Ok(doc) = session.lock() {
-                self.fields = doc.details().to_vec();
+        if let Some(job) = &self.details_job {
+            match job.try_recv() {
+                Ok(fields) => self.fields = fields,
+                Err(mpsc::TryRecvError::Disconnected) => (),
+                Err(mpsc::TryRecvError::Empty) => return,
             }
-            return;
+            self.details_loaded = true;
+            self.details_job = None;
+        } else {
+            let engine = self.engine.clone();
+            let path = self.path.clone();
+            let mut fields = self.fields.clone();
+            let ctx = ctx.clone();
+            let (send, recv) = mpsc::channel();
+            self.details_job = Some(recv);
+            std::thread::spawn(move || {
+                if let Some(engine) = engine {
+                    if let Ok(doc) = engine.lock() {
+                        fields = doc.details().to_vec();
+                    }
+                } else {
+                    Self::poppler_details(&path, &mut fields);
+                }
+                let _ = send.send(fields);
+                ctx.request_repaint();
+            });
         }
-        if let Ok(extra) = run("pdfinfo", &["-custom", "-enc", "UTF-8"], &self.path) {
+    }
+
+    fn poppler_details(path: &Path, fields: &mut Fields) {
+        if let Ok(extra) = run("pdfinfo", &["-custom", "-enc", "UTF-8"], path) {
             for line in String::from_utf8_lossy(&extra).lines() {
                 if let Some((key, value)) = line.split_once(':') {
                     let pair = (key.into(), value.trim().into());
-                    if !self.fields.contains(&pair) {
-                        self.fields.push(pair)
+                    if !fields.contains(&pair) {
+                        fields.push(pair)
                     }
                 }
             }
         }
-        if let Ok(bytes) = run("pdfinfo", &["-meta"], &self.path) {
+        if let Ok(bytes) = run("pdfinfo", &["-meta"], path) {
             if let Ok(tree) = roxmltree::Document::parse(&String::from_utf8_lossy(&bytes)) {
                 for node in tree.descendants().filter(|n| n.has_tag_name("Description")) {
                     for attr in node.attributes().filter(|a| a.name() != "about") {
-                        self.fields.push((attr.name().into(), attr.value().into()));
+                        fields.push((attr.name().into(), attr.value().into()));
                     }
                     for field in node.children().filter(Node::is_element) {
                         let values: Vec<_> = field
@@ -109,8 +158,7 @@ impl Pdf {
                             .filter(|s| !s.is_empty())
                             .collect();
                         if !values.is_empty() {
-                            self.fields
-                                .push((field.tag_name().name().into(), values.join(" · ")))
+                            fields.push((field.tag_name().name().into(), values.join(" · ")))
                         }
                     }
                 }

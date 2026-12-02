@@ -16,7 +16,7 @@ fn add(fields: &mut Fields, name: &str, value: &str) {
 }
 
 // PDF text strings can carry UTF-16, UTF-8 (PDF 2.0), or PDFDocEncoding.
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
         let little = bytes[0] == 0xff;
         let words = bytes[2..].chunks_exact(2).map(|p| {
@@ -59,8 +59,7 @@ fn info_value(object: &Object) -> Option<String> {
     }
 }
 
-pub(crate) fn load(source: Arc<Input>, common: &[(String, String)]) -> Fields {
-    let mut fields = common.to_vec();
+pub(crate) fn open(source: Arc<Input>) -> Option<File> {
     let options = OpenOptions {
         strictness: Strictness::Strict,
         limits: Limits {
@@ -70,9 +69,12 @@ pub(crate) fn load(source: Arc<Input>, common: &[(String, String)]) -> Fields {
         },
         ..Default::default()
     };
-    let Ok(file) = File::open(source, options) else {
-        return fields;
-    };
+    File::open(source, options).ok()
+}
+
+pub(crate) fn load(file: Option<&File>, common: &[(String, String)]) -> Fields {
+    let mut fields = common.to_vec();
+    let Some(file) = file else { return fields };
     if let Some(header) = file.header() {
         add(&mut fields, "PDF version", &header.version.to_string());
     }
