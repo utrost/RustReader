@@ -8,6 +8,8 @@ unrar = "0.5.8"
 natord = "1"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 percent-encoding = "2"
+html-escape = "0.3.1"
+xmlparser = "0.13.6"
 roxmltree = "0.20"
 
 [dev-dependencies]

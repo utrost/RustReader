@@ -1,22 +1,15 @@
 pub mod comic;
 use percent_encoding::percent_decode_str;
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 use zip::ZipArchive;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub type Fields = Vec<(String, String)>;
 
-fn xml(text: &str) -> Result<Document<'_>> {
-    Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())
-}
+mod xhtml;
+use xhtml::Xml;
+
 fn content(node: Node<'_, '_>) -> String {
     node.descendants()
         .filter(Node::is_text)
@@ -26,7 +19,7 @@ fn content(node: Node<'_, '_>) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn entry(zip: &mut ZipArchive<File>, path: &str) -> Result<String> {
+fn entry(zip: &mut ZipArchive<File>, path: &str) -> Result<Xml> {
     let file = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
     let mut text = String::new();
     const LIMIT: u64 = 64 * 1024 * 1024;
@@ -36,7 +29,7 @@ fn entry(zip: &mut ZipArchive<File>, path: &str) -> Result<String> {
     if text.len() as u64 > LIMIT {
         return Err(format!("Chapter exceeds 64 MiB: {path}"));
     }
-    Ok(text)
+    Ok(Xml::new(text))
 }
 fn relative(base: &str, href: &str) -> Result<String> {
     let decoded = percent_decode_str(href.split('#').next().unwrap_or(""))
@@ -67,14 +60,14 @@ impl Epub {
     pub fn from_file(file: File) -> Result<Self> {
         let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
         let container = entry(&mut archive, "META-INF/container.xml")?;
-        let container = xml(&container)?;
+        let container = container.parse()?;
         let package = container
             .descendants()
             .find(|n| n.has_tag_name("rootfile"))
             .and_then(|n| n.attribute("full-path"))
             .ok_or("Missing EPUB package")?;
         let opf = entry(&mut archive, package)?;
-        let doc = xml(&opf)?;
+        let doc = opf.parse()?;
         let mut fields = Vec::new();
         if let Some(meta) = doc.descendants().find(|n| n.has_tag_name("metadata")) {
             for n in meta.children().filter(Node::is_element) {
@@ -110,7 +103,7 @@ impl Epub {
         let mut labels = HashMap::new();
         if let Some(nav) = navigation {
             if let Ok(text) = entry(&mut archive, &nav) {
-                if let Ok(tree) = xml(&text) {
+                if let Ok(tree) = text.parse() {
                     for n in tree.descendants().filter(Node::is_element) {
                         let link = if n.has_tag_name("a") {
                             n.attribute("href").map(|href| (href, content(n)))
@@ -160,7 +153,7 @@ impl Epub {
     }
     pub fn chapter(&mut self, chapter: usize) -> Result<Chapter> {
         let text = entry(&mut self.archive, &self.chapters[chapter].0)?;
-        let doc = xml(&text)?;
+        let doc = text.parse()?;
         let body = doc
             .descendants()
             .find(|n| n.has_tag_name("body"))
