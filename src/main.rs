@@ -3,6 +3,8 @@ mod book;
 mod comic;
 mod fixed;
 mod illustrations;
+#[cfg(target_os = "macos")]
+mod macos;
 mod pagination;
 mod passage;
 mod search;
@@ -409,6 +411,21 @@ impl eframe::App for App {
         }
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        for path in macos::pending() {
+            if self.reader.is_none() {
+                self.open(&path, ctx);
+            } else if let Err(e) = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(&path)
+                    .spawn()
+                    .map(|mut child| {
+                        std::thread::spawn(move || child.wait().ok());
+                    })
+            }) {
+                self.error = format!("Could not open {}: {e}", path.display());
+            }
+        }
         let mut open = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1001,6 +1018,8 @@ fn install_reading_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts)
 }
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    macos::listen();
     let input = std::env::args_os().nth(1).map(PathBuf::from);
     eframe::run_native(
         "RustReader",
@@ -1009,6 +1028,8 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            macos::attach(&cc.egui_ctx);
             install_reading_font(&cc.egui_ctx);
             let mut style = (*cc.egui_ctx.style()).clone();
             style.visuals = egui::Visuals::light();

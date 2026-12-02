@@ -22,3 +22,6 @@ tinyfiledialogs = "3"
 members = ["crates/reader-core", "crates/reader-pdf"]
 exclude = ["android/native"]
 resolver = "2"
+
+[build-dependencies]
+cc = "1"

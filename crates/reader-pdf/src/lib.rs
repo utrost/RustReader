@@ -17,9 +17,14 @@ static ENGINE: OnceLock<Result<Pdfium>> = OnceLock::new();
 
 pub fn desktop_library() -> Result<PathBuf> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    Ok(Pdfium::pdfium_platform_library_name_at_path(
-        exe.parent().ok_or("Missing program directory")?,
-    ))
+    let directory = exe.parent().ok_or("Missing program directory")?;
+    #[cfg(target_os = "macos")]
+    if directory.ends_with("Contents/MacOS") {
+        return Ok(Pdfium::pdfium_platform_library_name_at_path(
+            directory.with_file_name("Frameworks"),
+        ));
+    }
+    Ok(Pdfium::pdfium_platform_library_name_at_path(directory))
 }
 
 // Keep the first part of very large documents resident: evicting earlier

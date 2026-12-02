@@ -50,6 +50,22 @@ jobs:
           codesign --verify --deep --strict target/release/RustReader.app
           mkdir dist
           ditto -c -k --sequesterRsrc --keepParent target/release/RustReader.app "dist/RustReader-$PLATFORM.zip"
+      - name: Open books from the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/reader"
+          tar -xf dist/RustReader-linux-x86_64.tar.gz -C "$RUNNER_TEMP/reader"
+          xvfb-run -a python packaging/test-open.py "$RUNNER_TEMP/reader/rustreader"
+      - name: Open books from the Windows package
+        if: runner.os == 'Windows'
+        run: |
+          Expand-Archive dist/RustReader-windows-x86_64.zip "$env:RUNNER_TEMP/reader"
+          python packaging/test-open.py "$env:RUNNER_TEMP/reader/rustreader.exe"
+      - name: Open books through Finder's document handler
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k dist/RustReader-macos-arm64.zip "$RUNNER_TEMP/reader"
+          python packaging/test-open.py "$RUNNER_TEMP/reader/RustReader.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
