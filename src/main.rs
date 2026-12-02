@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod book;
 mod comic;
+mod illustrations;
 mod pagination;
 mod search;
 use book::Pdf;
@@ -26,6 +27,7 @@ struct Position {
     chapter: usize,
     spine: Option<String>,
     offset: Option<usize>,
+    figure: Option<usize>,
     page: usize,
     font: f32,
     zoom: f32,
@@ -39,6 +41,7 @@ impl Default for Position {
             chapter: 0,
             spine: None,
             offset: None,
+            figure: None,
             page: 0,
             font: 22.,
             zoom: 1.,
@@ -88,6 +91,9 @@ struct Reader {
     statefile: PathBuf,
     pos: Position,
     chapter: Chapter,
+    figure_offsets: Vec<usize>,
+    landing: Option<bool>,
+    illustrations: illustrations::Illustrations,
     pages: Pages,
     legacy_scroll: f32,
     textures: BTreeMap<usize, egui::TextureHandle>,
@@ -105,10 +111,11 @@ impl Reader {
             .data_local_dir()
             .join("positions")
             .join(format!("{hash:x}.json"));
-        let mut pos: Position = fs::read(&statefile)
+        let saved: Option<Position> = fs::read(&statefile)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let fresh = saved.is_none();
+        let mut pos = saved.unwrap_or_default();
         let doc = match path
             .extension()
             .and_then(|s| s.to_str())
@@ -141,6 +148,9 @@ impl Reader {
             statefile,
             pos,
             chapter: Chapter::default(),
+            figure_offsets: Vec::new(),
+            illustrations: Default::default(),
+            landing: fresh.then_some(true),
             pages: Pages::default(),
             legacy_scroll: 0.,
             textures: BTreeMap::new(),
@@ -165,6 +175,8 @@ impl Reader {
                 self.chapter = e.chapter(self.pos.chapter).unwrap_or_else(|err| {
                     Chapter::from_legacy(vec![format!("Could not display this chapter: {err}")])
                 });
+                self.figure_offsets = self.chapter.figures.iter().map(|f| f.offset).collect();
+                self.pos.figure = self.pos.figure.filter(|&i| i < self.figure_offsets.len());
                 self.pages = Pages::default();
                 if self.pos.offset.is_none() {
                     self.pos.page = self
@@ -258,6 +270,32 @@ impl Reader {
         }
         self.dirty = None;
     }
+    fn page_items(&self, page: usize) -> Vec<Option<usize>> {
+        let start = self.pages.starts.get(page).copied().unwrap_or(0);
+        let end = self
+            .pages
+            .starts
+            .get(page + 1)
+            .copied()
+            .unwrap_or(self.chapter.text.len());
+        reader_core::page_items(
+            &self.figure_offsets,
+            start,
+            end,
+            end >= self.chapter.text.len(),
+            self.chapter.image_only,
+        )
+    }
+
+    fn show_item(&mut self, page: usize, figure: Option<usize>) {
+        self.pos.figure = figure;
+        self.pos.offset = figure
+            .and_then(|i| self.figure_offsets.get(i).copied())
+            .or_else(|| self.pages.starts.get(page).copied())
+            .or(Some(0));
+        self.changed();
+    }
+
     fn turn(&mut self, forward: bool, ctx: &egui::Context) {
         match &self.doc {
             Document::Pdf(_) | Document::Comic(_) => {
@@ -279,6 +317,18 @@ impl Reader {
             }
             Document::Epub(e) => {
                 let current = self.pos.page;
+                let items = self.page_items(current);
+                if let Some(slot) = items.iter().position(|v| *v == self.pos.figure) {
+                    let next = if forward {
+                        slot.checked_add(1)
+                    } else {
+                        slot.checked_sub(1)
+                    };
+                    if let Some(item) = next.and_then(|i| items.get(i)).copied() {
+                        self.show_item(current, item);
+                        return;
+                    }
+                }
                 let local = if forward {
                     self.pages
                         .starts
@@ -290,15 +340,22 @@ impl Reader {
                         .checked_sub(1)
                         .and_then(|i| self.pages.starts.get(i).copied())
                 };
+                let local = local.filter(|_| !self.chapter.image_only);
                 if let Some(offset) = local {
+                    self.landing = Some(forward);
+                    self.pos.figure = None;
                     self.pos.offset = Some(offset);
                     self.pos.page = if forward { current + 1 } else { current - 1 };
                 } else if forward && self.pos.chapter + 1 < e.chapters.len() {
                     self.pos.chapter += 1;
+                    self.pos.figure = None;
+                    self.landing = Some(true);
                     self.pos.offset = Some(0);
                     self.load(ctx);
                 } else if !forward && self.pos.chapter > 0 {
                     self.pos.chapter -= 1;
+                    self.pos.figure = None;
+                    self.landing = Some(false);
                     self.pos.offset = Some(usize::MAX);
                     self.load(ctx);
                     self.pos.offset = Some(
@@ -596,6 +653,8 @@ impl eframe::App for App {
                     r.pos.page = c;
                 } else {
                     r.pos.chapter = c;
+                    r.pos.figure = None;
+                    r.landing = None;
                     r.pos.offset = Some(p);
                     r.pos.page = 0;
                 }
@@ -611,6 +670,13 @@ impl eframe::App for App {
                 }
                 match &r.doc {
                     Document::Epub(e) => {
+                        if let Some(i) = r.pos.figure {
+                            ui.label(format!(
+                                "Illustration {} of {}",
+                                i + 1,
+                                r.chapter.figures.len()
+                            ));
+                        }
                         ui.label(format!(
                             "Chapter {} of {}   ·   Page {}",
                             r.pos.chapter + 1,
@@ -719,12 +785,35 @@ impl eframe::App for App {
                     r.legacy_scroll = 0.;
                     r.pos.offset = Some(anchor);
                 }
+                if r.chapter.image_only {
+                    anchor = 0;
+                }
                 let page = r
                     .pages
                     .locate(ctx, &r.chapter.text, &font, column, height, anchor);
                 if r.pos.page != page {
                     r.pos.page = page;
                     ctx.request_repaint();
+                }
+                let keys = r.page_items(page);
+                if let Some(first) = r.landing.take() {
+                    let choice = if first { keys.first() } else { keys.last() };
+                    // Preserve a restored text offset until the user actually turns.
+                    if let Some(item) = choice.copied() {
+                        r.pos.figure = item;
+                        if let Some(index) = item {
+                            r.pos.offset = Some(r.figure_offsets[index]);
+                        }
+                    }
+                } else if r.chapter.image_only && r.pos.figure.is_none() {
+                    r.pos.figure = Some(0);
+                }
+                if let Some(index) = r.pos.figure {
+                    if let Some(figure) = r.chapter.figures.get(index) {
+                        r.illustrations
+                            .show(ui, &e.resources, (r.pos.chapter, index), figure);
+                        return;
+                    }
                 }
                 let start = r.pages.starts[page];
                 let end = r

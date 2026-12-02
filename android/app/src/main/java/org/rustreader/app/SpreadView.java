@@ -20,6 +20,8 @@ final class SpreadView extends View {
     void moved();
 
     void viewportChanged();
+
+    void toggleControls();
   }
 
   private final Listener listener;
@@ -71,7 +73,11 @@ final class SpreadView extends View {
 
               @Override
               public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (!pinching) listener.turn(e.getX() >= getWidth() / 2f);
+                if (!pinching) {
+                  float x = e.getX() / Math.max(1, getWidth());
+                  if (x >= 0.4f && x <= 0.6f) listener.toggleControls();
+                  else listener.turn(x >= 0.5f);
+                }
                 return true;
               }
 

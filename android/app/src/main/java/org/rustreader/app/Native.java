@@ -25,6 +25,14 @@ final class Native {
 
   static native String chapter(long book, int chapter) throws IOException;
 
+  static native String readChapter(long book, int chapter) throws IOException;
+
+  static native String figures(long book) throws IOException;
+
+  static native byte[] figure(long book, int chapter, int index) throws IOException;
+
+  static native int[] pageItems(int[] starts, int[] figures, int length, boolean only);
+
   static native int[] pages(int[] ends, int[] bottoms, int height);
 
   static native void close(long book);

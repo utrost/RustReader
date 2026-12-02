@@ -6,14 +6,18 @@ fn error(e: impl std::fmt::Display) -> String {
 }
 pub fn render(comic: &Comic, page: usize) -> Result<ColorImage> {
     let bytes = comic.page_bytes(page)?;
-    let reader = image::ImageReader::new(Cursor::new(&bytes))
+    decode(&bytes)
+}
+
+pub fn decode(bytes: &[u8]) -> Result<ColorImage> {
+    let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(error)?;
     let (w, h) = reader.into_dimensions().map_err(error)?;
     if u64::from(w) * u64::from(h) > 80_000_000 {
-        return Err("Comic page exceeds 80 megapixels".into());
+        return Err("Image exceeds 80 megapixels".into());
     }
-    let image = image::load_from_memory(&bytes).map_err(error)?;
+    let image = image::load_from_memory(bytes).map_err(error)?;
     let image = if w.max(h) > 2048 {
         image.thumbnail(2048, 2048)
     } else {

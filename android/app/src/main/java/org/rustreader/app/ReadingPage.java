@@ -1,8 +1,10 @@
 package org.rustreader.app;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.text.Layout;
 import android.text.StaticLayout;
@@ -18,7 +20,16 @@ final class ReadingPage extends View {
   private StaticLayout layout;
   private int[] starts = {0};
   private int anchor;
-  private int page;
+  private int page, slot, activeFigure = -1;
+  private int[] items = {-1}, offsets = {};
+  private String[] labels = {};
+  private boolean only;
+  private int landing;
+  private int requested = Integer.MIN_VALUE;
+  private Bitmap image;
+  private String imageError;
+  private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+  private final RectF imageBox = new RectF();
   private float downX;
   private float downY;
 
@@ -26,6 +37,10 @@ final class ReadingPage extends View {
     void turn(boolean forward);
 
     void pageChanged(int number, int total);
+
+    void illustrationChanged(int index);
+
+    void toggleControls();
   }
 
   private final Listener listener;
@@ -40,12 +55,33 @@ final class ReadingPage extends View {
     setClickable(true);
   }
 
+  void contrast(boolean high) {
+    setBackgroundColor(high ? 0xffffffff : 0xfffaf9f4);
+    paint.setColor(high ? 0xff000000 : 0xff171717);
+    invalidate();
+  }
+
   void font(int sp) {
     paint.setTextSize(sp * getResources().getDisplayMetrics().scaledDensity);
     reflow();
   }
 
-  void show(String value, int offset) {
+  void show(
+      String value,
+      int offset,
+      int figure,
+      int direction,
+      int[] positions,
+      String[] captions,
+      boolean imageOnly) {
+    offsets = positions;
+    labels = captions;
+    only = imageOnly;
+    activeFigure = figure;
+    landing = direction;
+    requested = Integer.MIN_VALUE;
+    image = null;
+    imageError = null;
     text = value;
     anchor = Math.max(0, Math.min(value.length(), offset));
     reflow();
@@ -56,12 +92,39 @@ final class ReadingPage extends View {
   }
 
   boolean step(boolean forward) {
-    int next = page + (forward ? 1 : -1);
-    if (next < 0 || next >= starts.length) return false;
-    page = next;
-    anchor = starts[page];
+    int next = slot + (forward ? 1 : -1);
+    if (next < 0 || next >= items.length) return false;
+    select(next);
     update();
     return true;
+  }
+
+  int figure() {
+    return activeFigure;
+  }
+
+  private void select(int next) {
+    slot = next;
+    int item = items[slot];
+    activeFigure = item >= 0 ? item : -1;
+    if (item >= 0) {
+      anchor = offsets[item];
+      page = textPage(anchor);
+    } else {
+      page = ~item;
+      anchor = starts[page];
+    }
+  }
+
+  private int textPage(int offset) {
+    int index = Arrays.binarySearch(starts, offset);
+    return index >= 0 ? index : Math.max(0, -index - 2);
+  }
+
+  void imageResult(Bitmap value, String error) {
+    image = value;
+    imageError = error;
+    invalidate();
   }
 
   @Override
@@ -84,25 +147,72 @@ final class ReadingPage extends View {
       bottoms[i] = layout.getLineBottom(i);
     }
     starts = Native.pages(ends, bottoms, height);
-    page = Arrays.binarySearch(starts, anchor);
-    if (page < 0) page = Math.max(0, -page - 2);
+    items = Native.pageItems(starts, offsets, text.length(), only);
+    page = textPage(anchor);
+    int target = activeFigure >= 0 && activeFigure < offsets.length ? activeFigure : ~page;
+    slot = 0;
+    for (int i = 0; i < items.length; i++)
+      if (items[i] == target) {
+        slot = i;
+        break;
+      }
+    if (landing != 0 || only) {
+      if (landing != 0) slot = landing > 0 ? 0 : items.length - 1;
+      select(slot);
+    } else {
+      // Hold the original passage offset when a resize moves its page start.
+      activeFigure = items[slot] >= 0 ? items[slot] : -1;
+    }
+    landing = 0;
     update();
   }
 
   void refreshStatus() {
-    listener.pageChanged(page + 1, starts.length);
+    listener.pageChanged(slot + 1, items.length);
   }
 
   private void update() {
-    listener.pageChanged(page + 1, starts.length);
+    listener.pageChanged(slot + 1, items.length);
+    if (requested != activeFigure) {
+      requested = activeFigure;
+      image = null;
+      imageError = null;
+      listener.illustrationChanged(activeFigure);
+    }
     int end = page + 1 < starts.length ? starts[page + 1] : text.length();
-    setContentDescription(text.substring(starts[page], end));
+    setContentDescription(
+        activeFigure >= 0 ? labels[activeFigure] : text.substring(starts[page], end));
     invalidate();
   }
 
   @Override
   protected void onDraw(Canvas canvas) {
     if (layout == null) return;
+    if (activeFigure >= 0) {
+      if (image != null) {
+        float w = getWidth() - 2f * margin, h = getHeight() - 2f * margin - paint.getTextSize() * 2;
+        float scale = Math.min(w / image.getWidth(), h / image.getHeight());
+        if (scale <= 0) return;
+        float iw = image.getWidth() * scale, ih = image.getHeight() * scale;
+        float left = margin + (w - iw) / 2, top = margin + (h - ih) / 2;
+        imageBox.set(left, top, left + iw, top + ih);
+        canvas.drawBitmap(image, null, imageBox, imagePaint);
+        canvas.drawText(
+            android.text.TextUtils.ellipsize(
+                    labels[activeFigure], paint, w, android.text.TextUtils.TruncateAt.END)
+                .toString(),
+            margin,
+            getHeight() - margin,
+            paint);
+      } else {
+        canvas.drawText(
+            imageError == null ? "Opening illustration…" : imageError,
+            margin,
+            margin + paint.getTextSize(),
+            paint);
+      }
+      return;
+    }
     int top = layout.getLineTop(layout.getLineForOffset(starts[page]));
     int bottom =
         page + 1 == starts.length
@@ -127,7 +237,9 @@ final class ReadingPage extends View {
       if (Math.abs(event.getY() - downY) < margin * 2) {
         performClick();
         float dx = event.getX() - downX;
-        listener.turn(Math.abs(dx) > margin ? dx < 0 : event.getX() >= getWidth() / 2f);
+        float x = event.getX() / Math.max(1, getWidth());
+        if (Math.abs(dx) <= margin && x >= 0.4f && x <= 0.6f) listener.toggleControls();
+        else listener.turn(Math.abs(dx) > margin ? dx < 0 : x >= 0.5f);
       }
       return true;
     }

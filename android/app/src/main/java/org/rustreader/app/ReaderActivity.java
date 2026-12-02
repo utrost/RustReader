@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -15,7 +17,9 @@ import java.util.concurrent.*;
 import java.util.regex.*;
 import org.json.*;
 
-public final class ReaderActivity extends Activity implements ReadingPage.Listener {
+public final class ReaderActivity extends Activity
+    implements ReadingPage.Listener, ReadingWindow.Listener {
+  private ReadingWindow window;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private ReadingPage page;
   private TextView status;
@@ -25,7 +29,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
   private long book;
   private JSONArray chapters, fields;
   private int chapter, font;
-  private volatile int generation;
+  private volatile int generation, figureRequest;
   private boolean loading;
   private final ArrayList<Button> controls = new ArrayList<>();
 
@@ -61,6 +65,8 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
     controls.add(button(footer, "›", v -> turn(true)));
     root.addView(footer);
     setContentView(root);
+    window = new ReadingWindow(this, bar, footer, this);
+    contrast(window.highContrast());
     setReady(false);
     status.setText("Open an EPUB, PDF or comic");
     Uri initial = getIntent().getData();
@@ -131,6 +137,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
           .edit()
           .putString(key("spine"), chapters.optJSONArray(chapter).optString(0))
           .putInt(key("offset"), page.anchor())
+          .putInt(key("figure"), page.figure())
           .putInt(key("font"), font)
           .apply();
     }
@@ -211,7 +218,11 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
                     }
                   font = prefs.getInt(key("font"), 21);
                   page.font(font);
-                  load(target, prefs.getInt(key("offset"), 0));
+                  load(
+                      target,
+                      prefs.getInt(key("offset"), 0),
+                      prefs.getInt(key("figure"), -1),
+                      prefs.contains(key("offset")) ? 0 : 1);
                 });
           } catch (Exception e) {
             release(handle);
@@ -235,6 +246,10 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
   }
 
   private void load(int target, int anchor) {
+    load(target, anchor, -1, anchor == 0 ? 1 : anchor == Integer.MAX_VALUE ? -1 : 0);
+  }
+
+  private void load(int target, int anchor, int figure, int direction) {
     if (target < 0 || target >= chapters.length()) return;
     int token = ++generation;
     final long handle = book;
@@ -244,22 +259,76 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
     worker.execute(
         () -> {
           String text;
+          int[] positions = {};
+          String[] captions = {};
+          boolean only = false;
           try {
-            text = Native.chapter(handle, target);
-          } catch (IOException e) {
+            text = Native.readChapter(handle, target);
+            JSONObject metadata = new JSONObject(Native.figures(handle));
+            JSONArray entries = metadata.getJSONArray("figures");
+            positions = new int[entries.length()];
+            captions = new String[entries.length()];
+            for (int i = 0; i < entries.length(); i++) {
+              JSONArray entry = entries.getJSONArray(i);
+              positions[i] = entry.getInt(0);
+              captions[i] = entry.getString(1);
+            }
+            only = metadata.getBoolean("imageOnly");
+          } catch (IOException | JSONException e) {
             text = "Could not display this chapter: " + e.getMessage();
+            positions = new int[0];
+            captions = new String[0];
+            only = false;
           }
           final String result = text;
+          final int[] offsets = positions;
+          final String[] labels = captions;
+          final boolean imageOnly = only;
           runOnUiThread(
               () -> {
                 if (token == generation) {
                   chapter = target;
                   loading = false;
                   setReady(true);
-                  page.show(result, anchor);
+                  page.show(result, anchor, figure, direction, offsets, labels, imageOnly);
                   save();
                 }
               });
+        });
+  }
+
+  @Override
+  public void illustrationChanged(int index) {
+    int token = ++figureRequest;
+    if (index < 0 || book == 0) return;
+    final int location = chapter;
+    final long handle = book;
+    worker.execute(
+        () -> {
+          if (token != figureRequest) return;
+          try {
+            byte[] bytes = Native.figure(handle, location, index);
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (options.outWidth <= 0 || options.outHeight <= 0)
+              throw new IOException("Unsupported illustration");
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 2560)
+              options.inSampleSize *= 2;
+            Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (image == null) throw new IOException("Could not decode illustration");
+            runOnUiThread(
+                () -> {
+                  if (token == figureRequest) page.imageResult(image, null);
+                });
+          } catch (IOException e) {
+            runOnUiThread(
+                () -> {
+                  if (token == figureRequest) page.imageResult(null, e.getMessage());
+                });
+          }
         });
   }
 
@@ -300,11 +369,41 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
         .show();
   }
 
+  @Override
+  public void contrast(boolean high) {
+    page.contrast(high);
+  }
+
+  @Override
+  public void toggleControls() {
+    if (book != 0 && !loading) window.toggle();
+  }
+
+  @Override
+  public boolean dispatchKeyEvent(KeyEvent event) {
+    if (window != null && book != 0 && window.key(event)) return true;
+    return super.dispatchKeyEvent(event);
+  }
+
+  @Override
+  public void onBackPressed() {
+    if (window != null && window.hidden()) window.toggle();
+    else super.onBackPressed();
+  }
+
   private void more() {
     new AlertDialog.Builder(this)
         .setItems(
-            new String[] {"Book details", "Find in book"},
+            new String[] {"Book details", "Find in book", "Hide controls", "Reading options"},
             (d, i) -> {
+              if (i == 2) {
+                toggleControls();
+                return;
+              }
+              if (i == 3) {
+                window.options();
+                return;
+              }
               if (i == 0) {
                 StringBuilder text = new StringBuilder();
                 for (int j = 0; j < fields.length(); j++) {
@@ -366,7 +465,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
                     .setTitle(labels.isEmpty() ? "No matches" : "Matches (up to 100)")
                     .setItems(
                         labels.toArray(new String[0]),
-                        (d, i) -> load(targets.get(i)[0], targets.get(i)[1]))
+                        (d, i) -> load(targets.get(i)[0], targets.get(i)[1], -1, 0))
                     .setNegativeButton("Close", null)
                     .show();
               });
@@ -376,6 +475,7 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
   @Override
   protected void onDestroy() {
     ++generation;
+    ++figureRequest;
     final long old = book;
     worker.execute(() -> release(old));
     worker.shutdown();

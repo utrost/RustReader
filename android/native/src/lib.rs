@@ -15,7 +15,11 @@ use std::{
     },
 };
 
-static BOOKS: LazyLock<Mutex<HashMap<i64, Epub>>> = LazyLock::new(Default::default);
+struct Book {
+    epub: Epub,
+    view: Option<(usize, Vec<reader_core::Figure>, String)>,
+}
+static BOOKS: LazyLock<Mutex<HashMap<i64, Book>>> = LazyLock::new(Default::default);
 static NEXT: AtomicI64 = AtomicI64::new(1);
 
 fn deliver<T: Default>(env: &mut JNIEnv, result: Result<T, String>) -> T {
@@ -44,14 +48,14 @@ pub extern "system" fn Java_org_rustreader_app_Native_open(
         BOOKS
             .lock()
             .map_err(|_| "Reader lock unavailable")?
-            .insert(id, epub);
+            .insert(id, Book { epub, view: None });
         Ok(id)
     })();
     deliver(&mut env, result)
 }
 fn with_book<T>(id: i64, f: impl FnOnce(&mut Epub) -> Result<T, String>) -> Result<T, String> {
     let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-    f(books.get_mut(&id).ok_or("Document is closed")?)
+    f(&mut books.get_mut(&id).ok_or("Document is closed")?.epub)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_outline(
@@ -275,5 +279,128 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfText(
                 .map(|s| s.into_raw())
                 .map_err(|e| e.to_string())
         });
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jstring {
+    let result = (|| {
+        let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+        let book = books.get_mut(&id).ok_or("Document is closed")?;
+        let chapter = book.epub.chapter(index as usize)?;
+        // Android text layout uses UTF-16 indices. Convert the ordered UTF-8
+        // anchors in a single pass so illustrated textbooks stay inexpensive.
+        let mut bytes = 0;
+        let mut utf16 = 0;
+        let mut entries = Vec::with_capacity(chapter.figures.len());
+        for figure in &chapter.figures {
+            utf16 += chapter.text[bytes..figure.offset].encode_utf16().count();
+            bytes = figure.offset;
+            entries.push((utf16, &figure.label));
+        }
+        let info =
+            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only}).to_string();
+        book.view = Some((index as usize, chapter.figures, info));
+        env.new_string(chapter.text)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_figures(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+) -> jstring {
+    let result = (|| {
+        let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+        let info = &books
+            .get(&id)
+            .and_then(|b| b.view.as_ref())
+            .ok_or("No chapter loaded")?
+            .2;
+        env.new_string(info)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_figure(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    chapter: jint,
+    index: jint,
+) -> jbyteArray {
+    let result = (|| {
+        let (resources, path) = {
+            let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+            let book = books.get(&id).ok_or("Document closed")?;
+            let (current, figures, _) = book.view.as_ref().ok_or("No chapter loaded")?;
+            if *current != chapter as usize {
+                return Err("Chapter has changed".into());
+            }
+            (
+                book.epub.resources.clone(),
+                figures
+                    .get(index as usize)
+                    .ok_or("Invalid illustration")?
+                    .path
+                    .clone(),
+            )
+        };
+        let bytes = resources.image(&path)?;
+        env.byte_array_from_slice(&bytes)
+            .map(|a| a.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pageItems(
+    mut env: JNIEnv,
+    _: JClass,
+    starts: JIntArray,
+    offsets: JIntArray,
+    length: jint,
+    only: jni::sys::jboolean,
+) -> jintArray {
+    let result = (|| -> jni::errors::Result<_> {
+        let mut pages = vec![0; env.get_array_length(&starts)? as usize];
+        let mut figures = vec![0; env.get_array_length(&offsets)? as usize];
+        env.get_int_array_region(&starts, 0, &mut pages)?;
+        env.get_int_array_region(&offsets, 0, &mut figures)?;
+        let offsets: Vec<_> = figures.into_iter().map(|n| n as usize).collect();
+        let mut sequence = Vec::new();
+        for (page, &start) in pages.iter().enumerate() {
+            let end = pages.get(page + 1);
+            let items = reader_core::page_items(
+                &offsets,
+                start as usize,
+                end.copied().unwrap_or(length) as usize,
+                end.is_none(),
+                only != 0,
+            );
+            sequence.extend(
+                items
+                    .into_iter()
+                    .map(|f| f.map_or(!(page as i32), |i| i as i32)),
+            );
+            if only != 0 {
+                break;
+            }
+        }
+        let a = env.new_int_array(sequence.len() as i32)?;
+        env.set_int_array_region(&a, 0, &sequence)?;
+        Ok(a.into_raw())
+    })()
+    .map_err(|e| e.to_string());
     deliver(&mut env, result)
 }

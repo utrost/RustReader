@@ -9,7 +9,9 @@ import android.view.Gravity;
 import android.widget.*;
 import java.util.concurrent.*;
 
-public final class FixedActivity extends Activity implements SpreadView.Listener {
+public final class FixedActivity extends Activity
+    implements SpreadView.Listener, ReadingWindow.Listener {
+  private ReadingWindow window;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private FixedDocument document;
   private PdfTools tools;
@@ -78,15 +80,31 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
           if (document == null) return;
           String[] choices =
               tools == null
-                  ? new String[] {"Fit page"}
-                  : new String[] {"Fit page", "Contents", "Find in PDF"};
+                  ? new String[] {"Fit page", "Hide controls", "Reading options"}
+                  : new String[] {
+                    "Fit page", "Hide controls", "Reading options", "Contents", "Find in PDF"
+                  };
           new AlertDialog.Builder(this)
               .setItems(
                   choices,
                   (dialog, i) -> {
-                    if (i == 0) view.fit(true);
-                    else if (i == 1) tools.inspect(true, document.name);
-                    else tools.find(count);
+                    switch (i) {
+                      case 0:
+                        view.fit(true);
+                        break;
+                      case 1:
+                        window.toggle();
+                        break;
+                      case 2:
+                        window.options();
+                        break;
+                      case 3:
+                        tools.inspect(true, document.name);
+                        break;
+                      case 4:
+                        tools.find(count);
+                        break;
+                    }
                   })
               .show();
         });
@@ -102,6 +120,8 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
     button(bottom, "Go to", this::jump);
     button(bottom, "›", () -> turn(true));
     setContentView(root);
+    window = new ReadingWindow(this, top, bottom, this);
+    contrast(window.highContrast());
     status.setText("Opening…");
     worker.execute(
         () -> {
@@ -172,7 +192,13 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
     int id = ++ticket, first = start(), last = end();
     FixedDocument doc = document;
     toggle.setText(spread ? "Single page" : "Two pages");
-    if (!ready) status.setText("Loading " + (first + 1) + "…");
+    if (!ready)
+      status.postDelayed(
+          () -> {
+            if (id == ticket && !ready && !isDestroyed())
+              status.setText("Loading " + (first + 1) + "…");
+          },
+          250);
     worker.execute(
         () -> {
           try {
@@ -195,6 +221,28 @@ public final class FixedActivity extends Activity implements SpreadView.Listener
                 });
           }
         });
+  }
+
+  @Override
+  public void contrast(boolean high) {
+    view.setBackgroundColor(high ? 0xffffffff : 0xffdeded8);
+  }
+
+  @Override
+  public void toggleControls() {
+    if (document != null) window.toggle();
+  }
+
+  @Override
+  public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+    if (window != null && document != null && window.key(event)) return true;
+    return super.dispatchKeyEvent(event);
+  }
+
+  @Override
+  public void onBackPressed() {
+    if (window != null && window.hidden()) window.toggle();
+    else super.onBackPressed();
   }
 
   @Override

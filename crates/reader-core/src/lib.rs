@@ -1,4 +1,6 @@
 pub mod comic;
+mod illustration;
+pub use illustration::{page_items, Figure, Resources};
 use percent_encoding::percent_decode_str;
 use roxmltree::Node;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
@@ -49,7 +51,7 @@ fn relative(base: &str, href: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 pub struct Epub {
-    archive: ZipArchive<File>,
+    pub resources: Resources,
     pub chapters: Vec<(String, String)>,
     pub fields: Fields,
 }
@@ -146,13 +148,27 @@ impl Epub {
             return Err("EPUB has no readable spine entries".into());
         }
         Ok(Self {
-            archive,
+            resources: Resources(std::sync::Arc::new(std::sync::Mutex::new(archive))),
             chapters,
             fields,
         })
     }
     pub fn chapter(&mut self, chapter: usize) -> Result<Chapter> {
-        let text = entry(&mut self.archive, &self.chapters[chapter].0)?;
+        let (path, title) = self.chapters.get(chapter).ok_or("Invalid EPUB chapter")?;
+        if illustration::is_image(path) {
+            let mut chapter = Chapter::from_legacy(vec![title.clone()]);
+            chapter.image_only = true;
+            chapter.figures.push(Figure {
+                path: path.clone(),
+                label: title.clone(),
+                offset: 0,
+            });
+            return Ok(chapter);
+        }
+        let text = entry(
+            &mut *self.resources.0.lock().map_err(|e| e.to_string())?,
+            path,
+        )?;
         let doc = text.parse()?;
         let body = doc
             .descendants()
@@ -160,9 +176,25 @@ impl Epub {
             .ok_or("Chapter has no body")?;
         let mut paragraphs = Vec::new();
         let mut paragraph = String::new();
-        fn walk(n: Node<'_, '_>, out: &mut Vec<String>, buf: &mut String) {
+        let mut figures = Vec::new();
+        let mut prose = false;
+        fn walk(
+            n: Node<'_, '_>,
+            out: &mut Vec<String>,
+            buf: &mut String,
+            path: &str,
+            figures: &mut Vec<Figure>,
+            prose: &mut bool,
+        ) {
             if n.is_text() {
-                buf.push_str(n.text().unwrap_or(""));
+                let text = n.text().unwrap_or("");
+                if !text.trim().is_empty()
+                    && !*prose
+                    && !n.ancestors().any(|a| a.has_tag_name("svg"))
+                {
+                    *prose = true;
+                }
+                buf.push_str(text);
                 return;
             }
             let tag = n.tag_name().name();
@@ -194,19 +226,57 @@ impl Epub {
             if block {
                 flush(out, buf)
             }
+            let href = match tag {
+                "img" => n.attribute("src"),
+                "image" => n
+                    .attribute("href")
+                    .or_else(|| n.attribute(("http://www.w3.org/1999/xlink", "href"))),
+                "object" if n.attribute("type").is_some_and(|t| t.starts_with("image/")) => {
+                    n.attribute("data")
+                }
+                _ => None,
+            };
+            if let Some(resource) = href.and_then(|h| illustration::image_path(path, h)) {
+                let caption = n
+                    .attribute("alt")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| n.attribute("title"))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        n.ancestors()
+                            .find(|p| p.has_tag_name("figure"))
+                            .and_then(|p| p.children().find(|p| p.has_tag_name("figcaption")))
+                            .map(content)
+                    })
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Illustration {}", figures.len() + 1));
+                // Save the paragraph index until legacy-compatible whitespace has been assembled.
+                figures.push(Figure {
+                    path: resource,
+                    label: caption,
+                    offset: out.len(),
+                });
+            }
             if tag == "img" {
                 if let Some(alt) = n.attribute("alt") {
                     buf.push_str(alt)
                 }
             }
             for child in n.children() {
-                walk(child, out, buf)
+                walk(child, out, buf, path, figures, prose)
             }
             if block {
                 flush(out, buf)
             }
         }
-        walk(body, &mut paragraphs, &mut paragraph);
+        walk(
+            body,
+            &mut paragraphs,
+            &mut paragraph,
+            path,
+            &mut figures,
+            &mut prose,
+        );
         if !paragraph.trim().is_empty() {
             paragraphs.push(paragraph)
         }
@@ -230,7 +300,21 @@ impl Epub {
         if pages.is_empty() {
             pages.push("[This chapter contains no readable text.]".into())
         }
-        Ok(Chapter::from_legacy(pages))
+        let mut chapter = Chapter::from_legacy(pages);
+        if !figures.is_empty() {
+            let starts: Vec<_> = std::iter::once(0)
+                .chain(chapter.text.match_indices("\n\n").map(|(i, _)| i + 2))
+                .collect();
+            for figure in &mut figures {
+                figure.offset = starts
+                    .get(figure.offset)
+                    .copied()
+                    .unwrap_or(chapter.text.len());
+            }
+            chapter.image_only = !prose;
+            chapter.figures = figures;
+        }
+        Ok(chapter)
     }
 }
 #[cfg(test)]
@@ -267,6 +351,8 @@ mod tests {
 pub struct Chapter {
     pub text: String,
     pub legacy_starts: Vec<usize>,
+    pub figures: Vec<Figure>,
+    pub image_only: bool,
 }
 impl Chapter {
     pub fn from_legacy(parts: Vec<String>) -> Self {
@@ -283,6 +369,7 @@ impl Chapter {
         Self {
             text,
             legacy_starts: starts,
+            ..Default::default()
         }
     }
     pub fn legacy_offset(&self, page: usize) -> usize {
