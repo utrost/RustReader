@@ -7,8 +7,8 @@ on launchReader(argument)
     set reader to POSIX path of (path to resource "rustreader")
     do shell script "PATH=/opt/homebrew/bin:/usr/local/bin:$PATH " & quoted form of reader & " " & argument & " </dev/null >/dev/null 2>&1 &"
 end launchReader
-on open documents
-    repeat with itemRef in documents
+on open openedBooks
+    repeat with itemRef in openedBooks
         my launchReader(quoted form of POSIX path of itemRef)
     end repeat
 end open
