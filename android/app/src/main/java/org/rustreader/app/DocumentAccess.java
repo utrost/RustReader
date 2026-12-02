@@ -45,6 +45,29 @@ final class DocumentAccess {
     }
   }
 
+  // An Open-with grant can expire when the file manager closes. A picker
+  // grant for the same document may still be available after process death.
+  static Uri readableHandle(Context context, Uri uri) {
+    if (!"content".equals(uri.getScheme())
+        || context.checkUriPermission(
+                uri,
+                android.os.Process.myPid(),
+                android.os.Process.myUid(),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED) return uri;
+    android.content.SharedPreferences ids =
+        context.getSharedPreferences("document-identities", Context.MODE_PRIVATE);
+    String key = ids.getString(uri.toString(), uri.toString());
+    for (android.content.UriPermission grant :
+        context.getContentResolver().getPersistedUriPermissions()) {
+      Uri candidate = grant.getUri();
+      if (grant.isReadPermission()
+          && key.equals(ids.getString(candidate.toString(), candidate.toString())))
+        return candidate;
+    }
+    return null;
+  }
+
   static String name(Context context, Uri uri) {
     try (Cursor cursor =
         context

@@ -66,7 +66,19 @@ public final class ReaderActivity extends Activity implements ReadingPage.Listen
     Uri initial = getIntent().getData();
     if (initial == null && saved != null) initial = saved.getParcelable("uri");
     if (initial == null && prefs.contains("last")) initial = Uri.parse(prefs.getString("last", ""));
-    if (initial != null) open(initial);
+    if (initial != null) {
+      Uri readable = DocumentAccess.readableHandle(this, initial);
+      if (readable != null) open(readable);
+      else {
+        status.setText("Select the book again to restore your place");
+        new AlertDialog.Builder(this)
+            .setTitle("File access expired")
+            .setMessage("Select the book again to return to your saved place.")
+            .setPositiveButton("Open", (dialog, which) -> pick())
+            .setNegativeButton("Cancel", null)
+            .show();
+      }
+    }
   }
 
   @Override
