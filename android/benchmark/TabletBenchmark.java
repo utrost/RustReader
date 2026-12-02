@@ -29,29 +29,59 @@ public final class TabletBenchmark extends Instrumentation {
   @Override
   public void onStart() {
     Bundle result = new Bundle();
+    SharedPreferences app = Positions.app(getTargetContext());
+    String previous = app.getString("last", null);
+    int status = Activity.RESULT_OK;
     try {
-      String name = args.getString("file", "");
-      if (!name.matches("benchmark\\.(pdf|cbz|cbr)"))
-        throw new IllegalArgumentException("Use benchmark.pdf, benchmark.cbz or benchmark.cbr");
-      File dir = getTargetContext().getExternalFilesDir(null);
-      File file = new File(dir, name);
-      if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
-      uri = Uri.fromFile(file);
-      if ("endurance".equals(args.getString("mode"))) {
-        endurance(result, dir);
-        finish(Activity.RESULT_OK, result);
-        return;
-      }
-      for (int trial = 1; trial <= 3; trial++) {
-        reset();
-        trial(trial);
-      }
-      result.putString("timings", rows.toString());
-      finish(Activity.RESULT_OK, result);
+      execute(result);
     } catch (Throwable t) {
       result.putString("error", android.util.Log.getStackTraceString(t));
-      finish(Activity.RESULT_CANCELED, result);
+      status = Activity.RESULT_CANCELED;
+    } finally {
+      if (previous == null) app.edit().remove("last").commit();
+      else app.edit().putString("last", previous).commit();
     }
+    finish(status, result);
+  }
+
+  private void execute(Bundle result) throws java.io.IOException {
+    if ("gestures".equals(args.getString("mode"))) {
+      for (boolean pdf : new boolean[] {false, true}) {
+        File file =
+            File.createTempFile(
+                "rustreader-spread-", pdf ? ".pdf" : ".cbz", getTargetContext().getCacheDir());
+        uri = Uri.fromFile(file);
+        try {
+          SpreadFixture.write(file, pdf);
+          verifyGestures();
+        } finally {
+          if (activity != null && !activity.isDestroyed()) close();
+          getTargetContext().deleteSharedPreferences("position-" + Positions.hash(uri.toString()));
+          file.delete();
+        }
+      }
+      result.putString(
+          "verified",
+          "CBZ and PDF: cover, page colors, natural order, two-finger pinch, rotation, final"
+              + " unpaired page, reopen");
+      return;
+    }
+    String name = args.getString("file", "");
+    if (!name.matches("benchmark\\.(pdf|cbz|cbr)"))
+      throw new IllegalArgumentException("Use benchmark.pdf, benchmark.cbz or benchmark.cbr");
+    File dir = getTargetContext().getExternalFilesDir(null);
+    File file = new File(dir, name);
+    if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
+    uri = Uri.fromFile(file);
+    if ("endurance".equals(args.getString("mode"))) {
+      endurance(result, dir);
+      return;
+    }
+    for (int trial = 1; trial <= 3; trial++) {
+      reset();
+      trial(trial);
+    }
+    result.putString("timings", rows.toString());
   }
 
   private void reset() {
@@ -164,6 +194,151 @@ public final class TabletBenchmark extends Instrumentation {
         throw new AssertionError("Lost zoom or pan on reopen");
     record(trial, "resume_zoom", start);
     close();
+  }
+
+  private void verifyGestures() {
+    launch();
+    await("1");
+    colors(0, 0);
+    click("Two pages");
+    click("›");
+    await("2–3");
+    colors(1, 2);
+    SpreadView view = surface();
+    float[] touch = new float[3];
+    runOnMainSync(
+        () -> {
+          int[] origin = new int[2];
+          view.getLocationOnScreen(origin);
+          touch[0] = origin[0] + view.getWidth() * .5f;
+          touch[1] = origin[1] + view.getHeight() * .5f;
+          touch[2] = view.getWidth() * .16f;
+        });
+    long down = SystemClock.uptimeMillis();
+    pointer(down, MotionEvent.ACTION_DOWN, touch[0] - touch[2], touch[1]);
+    twoFingers(
+        down,
+        MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+        touch,
+        1);
+    for (int i = 1; i <= 14; i++) {
+      twoFingers(down, MotionEvent.ACTION_MOVE, touch, 1 + .14f * i);
+      SystemClock.sleep(12);
+    }
+    twoFingers(
+        down,
+        MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+        touch,
+        2.96f);
+    pointer(down, MotionEvent.ACTION_UP, touch[0] - touch[2] * 2.96f, touch[1]);
+    float zoom = values(view)[0];
+    if (zoom < 1.4f)
+      throw new AssertionError("Two-finger pinch did not enlarge the spread: " + zoom);
+    int prior = activity.getResources().getConfiguration().orientation;
+    int next =
+        prior == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+    runOnMainSync(() -> activity.setRequestedOrientation(next));
+    long timeout = SystemClock.uptimeMillis() + 10000;
+    AtomicBoolean rotated = new AtomicBoolean();
+    do {
+      runOnMainSync(
+          () ->
+              rotated.set(
+                  view.isAttachedToWindow()
+                      && activity.getResources().getConfiguration().orientation != prior
+                      && (view.getWidth() > view.getHeight())
+                          == (next
+                              == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)));
+      if (rotated.get()) break;
+      SystemClock.sleep(30);
+    } while (SystemClock.uptimeMillis() < timeout);
+    if (!rotated.get()) throw new AssertionError("Viewport did not rotate");
+    // Coordinate input must follow the WindowManager rotation animation.
+    try {
+      getUiAutomation().waitForIdle(600, 5000);
+    } catch (java.util.concurrent.TimeoutException e) {
+      throw new AssertionError("Rotated window did not settle", e);
+    }
+    await("2–3");
+    if (Math.abs(values(surface())[0] - zoom) > .02f)
+      throw new AssertionError("Rotation moved zoom");
+    click("Fit width");
+    colors(1, 2);
+    // Tap the right edge through the Android touch dispatcher.
+    int[] origin = new int[2];
+    float[] point = new float[2];
+    runOnMainSync(
+        () -> {
+          view.getLocationOnScreen(origin);
+          point[0] = origin[0] + view.getWidth() * .85f;
+          point[1] = origin[1] + view.getHeight() * .5f;
+        });
+    down = SystemClock.uptimeMillis();
+    pointer(down, MotionEvent.ACTION_DOWN, point[0], point[1]);
+    pointer(down, MotionEvent.ACTION_UP, point[0], point[1]);
+    await("4");
+    colors(3, 3);
+    close();
+    launch();
+    await("4");
+    colors(3, 3);
+    close();
+  }
+
+  private void colors(int left, int right) {
+    SpreadView view = surface();
+    int[] sampled = new int[2];
+    runOnMainSync(
+        () -> {
+          android.graphics.Bitmap bitmap =
+              android.graphics.Bitmap.createBitmap(
+                  32, 32, android.graphics.Bitmap.Config.ARGB_8888);
+          android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+          canvas.scale(32f / view.getWidth(), 32f / view.getHeight());
+          view.draw(canvas);
+          sampled[0] = bitmap.getPixel(8, 16);
+          sampled[1] = bitmap.getPixel(24, 16);
+          bitmap.recycle();
+        });
+    if (sampled[0] != SpreadFixture.COLORS[left] || sampled[1] != SpreadFixture.COLORS[right])
+      throw new AssertionError("Unexpected printed pages: " + java.util.Arrays.toString(sampled));
+  }
+
+  private void twoFingers(long down, int action, float[] touch, float scale) {
+    MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[2];
+    MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[2];
+    for (int i = 0; i < 2; i++) {
+      props[i] = new MotionEvent.PointerProperties();
+      props[i].id = i;
+      props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+      coords[i] = new MotionEvent.PointerCoords();
+      coords[i].x = touch[0] + (i == 0 ? -1 : 1) * touch[2] * scale;
+      coords[i].y = touch[1];
+      coords[i].pressure = coords[i].size = 1;
+    }
+    MotionEvent event =
+        MotionEvent.obtain(
+            down,
+            SystemClock.uptimeMillis(),
+            action,
+            2,
+            props,
+            coords,
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0);
+    try {
+      sendPointerSync(event);
+    } finally {
+      event.recycle();
+    }
   }
 
   private void awaitZoom(SpreadView view, float wanted) {

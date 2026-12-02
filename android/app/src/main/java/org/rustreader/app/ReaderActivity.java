@@ -182,7 +182,6 @@ public final class ReaderActivity extends Activity
                     loading = false;
                     setReady(book != 0);
                     status.setText(book == 0 ? "Open a book" : "Return to your EPUB");
-                    prefs.edit().putString("last", selected.toString()).apply();
                     startActivity(
                         new Intent(this, FixedActivity.class)
                             .setData(selected)

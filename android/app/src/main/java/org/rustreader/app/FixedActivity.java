@@ -131,10 +131,7 @@ public final class FixedActivity extends Activity
     FixedDocument opened = null;
     try {
       DocumentAccess.cleanStaleCopies(this);
-      if (fileManager) {
-        DocumentAccess.retain(this, uri);
-        Positions.app(this).edit().putString("last", uri.toString()).apply();
-      }
+      if (fileManager) DocumentAccess.retain(this, uri);
       opened = new FixedDocument(this, uri);
       FixedPosition restored =
           new FixedPosition(Positions.book(this, opened.identity), opened.count);
@@ -154,6 +151,9 @@ public final class FixedActivity extends Activity
               book.close();
               return;
             }
+            // Only a successfully decoded document may replace the launcher’s
+            // last book. An expired grant or corrupt download is recoverable.
+            Positions.app(this).edit().putString("last", uri.toString()).apply();
             document = book;
             position = restored;
             android.os.ParcelFileDescriptor textFd = book.takeTextDescriptor();
