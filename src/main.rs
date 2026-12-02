@@ -1,10 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod book;
+mod comic;
 use book::{Epub, Pdf};
+use comic::Comic;
 use directories::ProjectDirs;
 use eframe::egui::{self, Color32, RichText};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, ops::Range};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -20,6 +23,7 @@ struct Position {
     font: f32,
     zoom: f32,
     fit: bool,
+    spread: bool,
     scroll: [f32; 2],
 }
 impl Default for Position {
@@ -30,6 +34,7 @@ impl Default for Position {
             font: 22.,
             zoom: 1.,
             fit: true,
+            spread: false,
             scroll: [0.; 2],
         }
     }
@@ -37,7 +42,33 @@ impl Default for Position {
 enum Document {
     Epub(Epub),
     Pdf(Pdf),
+    Comic(std::sync::Arc<Comic>),
 }
+impl Document {
+    fn page_count(&self) -> usize {
+        match self {
+            Self::Pdf(p) => p.count,
+            Self::Comic(c) => c.count(),
+            Self::Epub(e) => e.chapters.len(),
+        }
+    }
+    fn fields(&self) -> &book::Fields {
+        match self {
+            Self::Pdf(p) => &p.fields,
+            Self::Comic(c) => &c.fields,
+            Self::Epub(e) => &e.fields,
+        }
+    }
+}
+fn visible_pages(page: usize, count: usize, spread: bool) -> Range<usize> {
+    let page = page.min(count - 1);
+    if !spread || page == 0 {
+        return page..page + 1;
+    }
+    let start = 1 + (page - 1) / 2 * 2;
+    start..(start + 2).min(count)
+}
+type RenderResult = (Range<usize>, book::Result<Vec<(usize, egui::ColorImage)>>);
 struct Reader {
     path: PathBuf,
     doc: Document,
@@ -45,8 +76,8 @@ struct Reader {
     statefile: PathBuf,
     pos: Position,
     passages: Vec<String>,
-    texture: Option<egui::TextureHandle>,
-    image: Option<Receiver<(usize, book::Result<egui::ColorImage>)>>,
+    textures: BTreeMap<usize, egui::TextureHandle>,
+    image: Option<Receiver<RenderResult>>,
     restore: bool,
     dirty: Option<Instant>,
     warning: String,
@@ -73,12 +104,10 @@ impl Reader {
         {
             "epub" => Document::Epub(Epub::open(&path)?),
             "pdf" => Document::Pdf(Pdf::open(&path)?),
-            _ => return Err("Choose an EPUB or PDF file.".into()),
+            "cbr" | "cbz" => Document::Comic(std::sync::Arc::new(Comic::open(&path)?)),
+            _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),
         };
-        let fields = match &doc {
-            Document::Epub(e) => &e.fields,
-            Document::Pdf(p) => &p.fields,
-        };
+        let fields = doc.fields();
         let title = fields
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("title"))
@@ -98,7 +127,7 @@ impl Reader {
             statefile,
             pos,
             passages: vec![],
-            texture: None,
+            textures: BTreeMap::new(),
             image: None,
             restore: true,
             dirty: None,
@@ -117,20 +146,43 @@ impl Reader {
                     .unwrap_or_else(|e| vec![format!("Could not display this chapter: {e}")]);
                 self.pos.page = self.pos.page.min(self.passages.len() - 1);
             }
-            Document::Pdf(p) => {
-                self.pos.page = self.pos.page.min(p.count - 1);
+            Document::Pdf(_) | Document::Comic(_) => {
+                let count = self.doc.page_count();
+                self.pos.page = self.pos.page.min(count - 1);
+                self.restore = true;
                 if self.image.is_some() {
-                    self.restore = true;
                     return;
                 }
-                let path = p.path.clone();
-                let page = self.pos.page;
+                let range = visible_pages(self.pos.page, count, self.pos.spread);
+                self.textures.retain(|page, _| range.contains(page));
+                let missing: Vec<_> = range
+                    .clone()
+                    .filter(|page| !self.textures.contains_key(page))
+                    .collect();
+                if missing.is_empty() {
+                    return;
+                }
+                let path = self.path.clone();
+                let comic = if let Document::Comic(c) = &self.doc {
+                    Some(c.clone())
+                } else {
+                    None
+                };
                 let ctx = ctx.clone();
                 let (tx, rx) = mpsc::channel();
                 self.image = Some(rx);
-                self.texture = None;
                 std::thread::spawn(move || {
-                    let _ = tx.send((page, Pdf::render(&path, page)));
+                    let images = missing
+                        .into_iter()
+                        .map(|page| {
+                            match &comic {
+                                Some(c) => c.render(page),
+                                None => Pdf::render(&path, page),
+                            }
+                            .map(|image| (page, image))
+                        })
+                        .collect();
+                    let _ = tx.send((range, images));
                     ctx.request_repaint()
                 });
             }
@@ -159,11 +211,16 @@ impl Reader {
     }
     fn turn(&mut self, forward: bool, ctx: &egui::Context) {
         match &self.doc {
-            Document::Pdf(p) => {
+            Document::Pdf(_) | Document::Comic(_) => {
+                let count = self.doc.page_count();
+                let pages = visible_pages(self.pos.page, count, self.pos.spread);
+                if (forward && pages.end == count) || (!forward && pages.start == 0) {
+                    return;
+                }
                 let next = if forward {
-                    (self.pos.page + 1).min(p.count - 1)
+                    pages.end
                 } else {
-                    self.pos.page.saturating_sub(1)
+                    visible_pages(pages.start - 1, count, self.pos.spread).start
                 };
                 if next == self.pos.page {
                     return;
@@ -242,7 +299,13 @@ impl eframe::App for App {
                     open = tinyfiledialogs::open_file_dialog(
                         "Open book",
                         "",
-                        Some((&["*.epub", "*.pdf", "*.EPUB", "*.PDF"], "Books")),
+                        Some((
+                            &[
+                                "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR", "*.cbz",
+                                "*.CBZ",
+                            ],
+                            "Books",
+                        )),
                     )
                     .map(PathBuf::from)
                 }
@@ -262,6 +325,14 @@ impl eframe::App for App {
                             }
                         });
                     } else {
+                        if ui
+                            .toggle_value(&mut r.pos.spread, "Two-page spread")
+                            .changed()
+                        {
+                            r.pos.scroll = [0.; 2];
+                            r.load(ctx);
+                            r.changed()
+                        }
                         if ui.selectable_label(r.pos.fit, "Fit width").clicked() {
                             r.pos.fit = true;
                             r.changed()
@@ -288,7 +359,7 @@ impl eframe::App for App {
         }
         let Some(r) = &mut self.reader else {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.heading("Open or drop an EPUB or PDF"));
+                ui.centered_and_justified(|ui| ui.heading("Open or drop an EPUB, PDF, CBZ or CBR"));
             });
             return;
         };
@@ -301,10 +372,7 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     ui.heading("Book details");
                     ui.separator();
-                    let fields = match &r.doc {
-                        Document::Epub(e) => &e.fields,
-                        Document::Pdf(p) => &p.fields,
-                    };
+                    let fields = r.doc.fields();
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for (k, v) in fields {
                             ui.small(k);
@@ -396,11 +464,13 @@ impl eframe::App for App {
                             r.passages.len()
                         ));
                     }
-                    Document::Pdf(p) => {
+                    Document::Pdf(_) | Document::Comic(_) => {
+                        let count = r.doc.page_count();
+                        let pages = visible_pages(r.pos.page, count, r.pos.spread);
                         let mut n = r.pos.page + 1;
                         ui.label("Page");
                         if ui
-                            .add(egui::DragValue::new(&mut n).range(1..=p.count))
+                            .add(egui::DragValue::new(&mut n).range(1..=count))
                             .changed()
                         {
                             r.pos.page = n - 1;
@@ -408,6 +478,11 @@ impl eframe::App for App {
                             r.load(ctx);
                             r.changed()
                         }
+                        ui.label(if pages.len() == 2 {
+                            format!("({}–{} of {})", pages.start + 1, pages.end, count)
+                        } else {
+                            format!("of {count}")
+                        });
                     }
                 }
                 if ui.button("Next →").clicked() {
@@ -428,15 +503,22 @@ impl eframe::App for App {
         }
         if let Some((page, result)) = r.image.as_ref().and_then(|rx| rx.try_recv().ok()) {
             r.image = None;
-            if page != r.pos.page {
+            if page != visible_pages(r.pos.page, r.doc.page_count(), r.pos.spread) {
                 r.load(ctx)
             } else {
                 match result {
-                    Ok(img) => {
-                        r.texture =
-                            Some(ctx.load_texture("page", img, egui::TextureOptions::LINEAR))
+                    Ok(images) => {
+                        for (page, image) in images {
+                            r.textures.insert(
+                                page,
+                                ctx.load_texture("page", image, egui::TextureOptions::LINEAR),
+                            );
+                        }
                     }
-                    Err(e) => r.warning = e,
+                    Err(e) => {
+                        r.textures.clear();
+                        r.warning = e;
+                    }
                 }
             }
         }
@@ -473,15 +555,20 @@ impl eframe::App for App {
                         });
                     });
                 }
-                Document::Pdf(_) => {
-                    if let Some(tex) = &r.texture {
-                        let dims = tex.size_vec2();
+                Document::Pdf(_) | Document::Comic(_) => {
+                    let total: f32 = r.textures.values().map(|tex| tex.size_vec2().x).sum();
+                    if total > 0. {
                         let factor = if r.pos.fit {
-                            width / dims.x
+                            width / total
                         } else {
                             r.pos.zoom * 0.65
                         };
-                        ui.image((tex.id(), dims * factor));
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.;
+                            for tex in r.textures.values() {
+                                ui.image((tex.id(), tex.size_vec2() * factor));
+                            }
+                        });
                     }
                 }
             });
@@ -548,4 +635,21 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn spreads_keep_a_single_cover_and_include_the_requested_page() {
+        assert_eq!(visible_pages(0, 1, true), 0..1);
+        assert_eq!(visible_pages(0, 4, true), 0..1);
+        assert_eq!(visible_pages(1, 4, true), 1..3);
+        assert_eq!(visible_pages(2, 4, true), 1..3);
+        assert_eq!(visible_pages(3, 4, true), 3..4);
+        assert_eq!(visible_pages(4, 5, true), 3..5);
+        assert_eq!(visible_pages(2, 4, false), 2..3);
+        let old: Position = serde_json::from_str(r#"{"page":2}"#).unwrap();
+        assert!(!old.spread);
+    }
 }
