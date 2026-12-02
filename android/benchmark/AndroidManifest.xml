@@ -2,4 +2,5 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:label="RustReader benchmark"/>
     <instrumentation android:name="org.rustreader.app.TabletBenchmark" android:targetPackage="org.rustreader.app"/>
+    <instrumentation android:name="org.rustreader.app.EpubBenchmark" android:targetPackage="org.rustreader.app"/>
 </manifest>

@@ -91,9 +91,11 @@ public final class TabletBenchmark extends Instrumentation {
   private void endurance(Bundle result, File dir) {
     int minutes = Integer.parseInt(args.getString("minutes", "30"));
     if (minutes < 1 || minutes > 480) throw new IllegalArgumentException("minutes must be 1–480");
-    File[] documents = {new File(dir, "benchmark.pdf"), new File(dir, "benchmark.cbz")};
-    for (File file : documents)
-      if (!file.isFile()) throw new IllegalArgumentException("Missing " + file.getName());
+    File[] documents =
+        dir.listFiles((parent, name) -> name.matches("benchmark(?:-[1-5])?\\.(?:pdf|cbz|cbr)"));
+    if (documents == null || documents.length == 0)
+      throw new IllegalArgumentException("Missing benchmark files");
+    java.util.Arrays.sort(documents, (a, b) -> a.getName().compareTo(b.getName()));
     long until = SystemClock.elapsedRealtime() + minutes * 60_000L;
     int rounds = 0;
     while (SystemClock.elapsedRealtime() < until) {
@@ -102,6 +104,7 @@ public final class TabletBenchmark extends Instrumentation {
       reset();
       rows.setLength(0);
       trial(++rounds);
+      if (rounds % 5 == 0) checkZoomResume(rounds);
       Bundle sample = new Bundle();
       sample.putString("document", file.getName());
       sample.putString("timings", rows.toString());
@@ -112,6 +115,92 @@ public final class TabletBenchmark extends Instrumentation {
       SystemClock.sleep(1200);
     }
     result.putInt("completed_rounds", rounds);
+  }
+
+  // Exercise the same touch dispatcher used by a reader who double-taps a
+  // detail, pans over it, closes the file and reopens the saved spread.
+  private void checkZoomResume(int trial) {
+    launch();
+    await("22–23");
+    SpreadView surface = surface();
+    float[] location = new float[3];
+    runOnMainSync(
+        () -> {
+          int[] origin = new int[2];
+          surface.getLocationOnScreen(origin);
+          location[0] = origin[0] + surface.getWidth() * .63f;
+          location[1] = origin[1] + surface.getHeight() * .48f;
+          location[2] = surface.getWidth() * .16f;
+        });
+    long start = System.nanoTime();
+    for (int i = 0; i < 2; i++) {
+      long down = SystemClock.uptimeMillis();
+      pointer(down, MotionEvent.ACTION_DOWN, location[0], location[1]);
+      pointer(down, MotionEvent.ACTION_UP, location[0], location[1]);
+      SystemClock.sleep(55);
+    }
+    awaitZoom(surface, 2);
+    long down = SystemClock.uptimeMillis();
+    pointer(down, MotionEvent.ACTION_DOWN, location[0], location[1]);
+    for (int i = 1; i <= 5; i++) {
+      pointer(down, MotionEvent.ACTION_MOVE, location[0] - location[2] * i / 5f, location[1]);
+      SystemClock.sleep(12);
+    }
+    pointer(down, MotionEvent.ACTION_UP, location[0] - location[2], location[1]);
+    float[] before = values(surface);
+    if (before[1] <= 0) throw new AssertionError("Zoomed page did not pan");
+    record(trial, "zoom_pan", start);
+    close();
+    start = System.nanoTime();
+    launch();
+    await("22–23");
+    float[] after = values(surface());
+    for (int i = 0; i < before.length; i++)
+      if (Math.abs(after[i] - before[i]) > .01f)
+        throw new AssertionError("Lost zoom or pan on reopen");
+    record(trial, "resume_zoom", start);
+    close();
+  }
+
+  private void awaitZoom(SpreadView view, float wanted) {
+    long end = SystemClock.uptimeMillis() + 10000;
+    while (SystemClock.uptimeMillis() < end) {
+      if (Math.abs(values(view)[0] - wanted) < .01f) return;
+      SystemClock.sleep(10);
+    }
+    throw new AssertionError("Double tap did not zoom");
+  }
+
+  private void pointer(long down, int action, float x, float y) {
+    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+    event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+    try {
+      sendPointerSync(event);
+    } finally {
+      event.recycle();
+    }
+  }
+
+  private float[] values(SpreadView view) {
+    float[] result = new float[3];
+    runOnMainSync(
+        () -> {
+          result[0] = view.zoom();
+          result[1] = view.x();
+          result[2] = view.y();
+        });
+    return result;
+  }
+
+  private SpreadView surface() {
+    java.util.concurrent.atomic.AtomicReference<SpreadView> found =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    runOnMainSync(
+        () -> {
+          for (View v : views()) if (v instanceof SpreadView) found.set((SpreadView) v);
+        });
+    if (found.get() == null) throw new AssertionError("Missing reading surface");
+    return found.get();
   }
 
   private void launch() {
