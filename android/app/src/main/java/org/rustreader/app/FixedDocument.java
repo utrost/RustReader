@@ -34,8 +34,9 @@ final class FixedDocument implements Closeable {
   final String details, name;
   final String identity;
 
-  FixedDocument(Context context, Uri uri, String kind) throws Exception {
+  FixedDocument(Context context, Uri uri) throws Exception {
     name = DocumentAccess.name(context, uri);
+    String kind = DocumentAccess.kind(context, uri, name);
     StringBuilder metadata = new StringBuilder(name);
     try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri, false)) {
       identity = DocumentAccess.positionKey(context, uri, fd);

@@ -117,14 +117,7 @@ public final class ReaderActivity extends Activity
   }
 
   private void pick() {
-    startActivityForResult(
-        new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*")
-            .addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-        1);
+    startActivityForResult(DocumentAccess.picker(), 1);
   }
 
   @Override
@@ -180,16 +173,13 @@ public final class ReaderActivity extends Activity
     loading = true;
     setReady(false);
     status.setText("Opening…");
-    try {
-      getContentResolver()
-          .takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    } catch (SecurityException ignored) {
-    }
+    DocumentAccess.retain(this, selected);
     worker.execute(
         () -> {
           long handle = 0;
           try {
-            if (!"epub".equals(DocumentAccess.kind(this, selected))) {
+            if (!"epub"
+                .equals(DocumentAccess.kind(this, selected, DocumentAccess.name(this, selected)))) {
               runOnUiThread(
                   () -> {
                     if (token != generation) return;
@@ -461,7 +451,8 @@ public final class ReaderActivity extends Activity
                     chapters.length(),
                     () -> generation == token,
                     section -> Native.chapter(handle, section),
-                    (section, start, end) -> load(section, start, -1, 0, "", end));
+                    (section, start, end, term, occurrence) ->
+                        load(section, start, -1, 0, "", end));
               }
             })
         .show();

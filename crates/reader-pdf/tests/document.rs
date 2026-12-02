@@ -33,12 +33,22 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
         .fields
         .contains(&("Title".into(), "Atlas of the Night Sky".into())));
     assert_eq!(pdf.contents(), vec![(1, "Aurora chapter".into())]);
-    assert!(pdf.text(1).unwrap().contains("Nordlicht"));
+    let first = pdf.search_text(1).unwrap();
+    assert!(first.contains("Nordlicht"));
+    assert!(std::sync::Arc::ptr_eq(&first, &pdf.search_text(1).unwrap()));
     let [width, height] = pdf.page_size(0).unwrap();
     assert_eq!(width / height, 0.75);
     assert!(pdf.page_size(pdf.count).is_err());
+    let boxes = pdf.match_bounds(1, "nordlicht", 0).unwrap();
+    let [left, top, right, bottom] = boxes[0];
+    assert!(
+        (0.05..0.08).contains(&left) && (0.18..0.27).contains(&top),
+        "{boxes:?}"
+    );
+    assert!(left < right && top < bottom);
+    assert!(pdf.match_bounds(1, "nordlicht", 1).unwrap().is_empty());
     let image = pdf.render(0, 400).unwrap();
     assert_eq!((image.width, image.height), (300, 400));
-    assert!(image.rgba.chunks_exact(4).any(|p| p == [255, 0, 0, 255]));
+    assert!(image.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
     assert!(pdf.text(3).is_err());
 }

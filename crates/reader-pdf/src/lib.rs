@@ -3,7 +3,8 @@ mod input;
 mod metadata;
 mod outline;
 use pdfium_render::prelude::*;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::{
     fs::File,
     io::BufReader,
@@ -21,12 +22,21 @@ pub fn desktop_library() -> Result<PathBuf> {
     ))
 }
 
+// Keep the first part of very large documents resident: evicting earlier
+// pages during a sequential scan would miss every page on the next search.
+#[derive(Default)]
+struct TextCache {
+    pages: HashMap<usize, Arc<str>>,
+    bytes: usize,
+}
+
 pub struct Document {
     inner: PdfDocument<'static>,
     source: Arc<input::Input>,
     syntax: OnceLock<Option<otf_pdf_syntax::File>>,
     outline: OnceLock<Vec<(usize, String)>>,
     details: OnceLock<Vec<(String, String)>>,
+    text_cache: Mutex<TextCache>,
     pub fields: Vec<(String, String)>,
     pub count: usize,
 }
@@ -67,6 +77,7 @@ impl Document {
             syntax: OnceLock::new(),
             outline: OnceLock::new(),
             details: OnceLock::new(),
+            text_cache: Mutex::default(),
             inner,
             count,
             fields,
@@ -126,6 +137,77 @@ impl Document {
 
     pub fn text(&self, index: usize) -> Result<String> {
         Ok(self.page(index)?.text().map_err(|e| e.to_string())?.all())
+    }
+
+    pub fn search_text(&self, index: usize) -> Result<Arc<str>> {
+        if let Some(text) = self
+            .text_cache
+            .lock()
+            .map_err(|e| e.to_string())?
+            .pages
+            .get(&index)
+        {
+            return Ok(Arc::clone(text));
+        }
+        let text: Arc<str> = self.text(index)?.into();
+        let mut cache = self.text_cache.lock().map_err(|e| e.to_string())?;
+        if cache.bytes + text.len() <= 16 * 1024 * 1024
+            && cache.pages.len() < 16_384
+            && !cache.pages.contains_key(&index)
+        {
+            cache.bytes += text.len();
+            cache.pages.insert(index, Arc::clone(&text));
+        }
+        Ok(text)
+    }
+
+    /// Highlight a selected occurrence in bitmap coordinates, normalized to the
+    /// displayed page so the same rectangles work at every zoom and rotation.
+    pub fn match_bounds(
+        &self,
+        index: usize,
+        query: &str,
+        occurrence: usize,
+    ) -> Result<Vec<[f32; 4]>> {
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let page = self.page(index)?;
+        let text = page.text().map_err(|e| e.to_string())?;
+        let search = text
+            .search(query, &PdfSearchOptions::new())
+            .map_err(|e| e.to_string())?;
+        let Some(hit) = search
+            .iter(PdfSearchDirection::SearchForward)
+            .nth(occurrence)
+        else {
+            return Ok(Vec::new());
+        };
+        let scale = 4096. / page.width().value.max(page.height().value);
+        let width = (page.width().value * scale).round().max(1.);
+        let height = (page.height().value * scale).round().max(1.);
+        let config = PdfRenderConfig::new().scale_page_by_factor(scale);
+        let mut boxes = Vec::new();
+        for segment in hit.iter() {
+            let rect = segment.bounds();
+            let (ax, ay) = page
+                .points_to_pixels(rect.left(), rect.top(), &config)
+                .map_err(|e| e.to_string())?;
+            let (bx, by) = page
+                .points_to_pixels(rect.right(), rect.bottom(), &config)
+                .map_err(|e| e.to_string())?;
+            let normalized = [
+                ax.min(bx) as f32 / width,
+                ay.min(by) as f32 / height,
+                ax.max(bx) as f32 / width,
+                ay.max(by) as f32 / height,
+            ]
+            .map(|v| v.clamp(0., 1.));
+            if normalized[0] < normalized[2] && normalized[1] < normalized[3] {
+                boxes.push(normalized);
+            }
+        }
+        Ok(boxes)
     }
 
     fn syntax(&self) -> Option<&otf_pdf_syntax::File> {

@@ -1,6 +1,7 @@
 package org.rustreader.app;
 
 import android.app.*;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
@@ -33,7 +34,13 @@ public final class FixedActivity extends Activity
       finish();
       return;
     }
+    DocumentAccess.cleanStaleCopies(this);
     prefs = getSharedPreferences("reader", MODE_PRIVATE);
+    boolean fileManager = Intent.ACTION_VIEW.equals(getIntent().getAction());
+    if (fileManager) {
+      DocumentAccess.retain(this, uri);
+      prefs.edit().putString("last", uri.toString()).apply();
+    }
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
     root.setOnApplyWindowInsetsListener(
@@ -47,7 +54,8 @@ public final class FixedActivity extends Activity
         });
     LinearLayout top = new LinearLayout(this);
     root.addView(top);
-    button(top, "Books", () -> finish());
+    if (fileManager) button(top, "Open", this::pick);
+    else button(top, "Books", this::finish);
     toggle =
         button(
             top,
@@ -127,7 +135,7 @@ public final class FixedActivity extends Activity
     worker.execute(
         () -> {
           try {
-            FixedDocument opened = new FixedDocument(this, uri, DocumentAccess.kind(this, uri));
+            FixedDocument opened = new FixedDocument(this, uri);
             runOnUiThread(
                 () -> {
                   if (isDestroyed()) {
@@ -153,6 +161,23 @@ public final class FixedActivity extends Activity
             runOnUiThread(() -> error(e));
           }
         });
+  }
+
+  private void pick() {
+    startActivityForResult(DocumentAccess.picker(), 1);
+  }
+
+  @Override
+  protected void onActivityResult(int request, int result, Intent data) {
+    super.onActivityResult(request, result, data);
+    if (request == 1 && result == RESULT_OK && data != null && data.getData() != null) {
+      Uri selected = data.getData();
+      DocumentAccess.retain(this, selected);
+      startActivity(
+          new Intent(this, ReaderActivity.class)
+              .setData(selected)
+              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    }
   }
 
   @Override
@@ -214,7 +239,7 @@ public final class FixedActivity extends Activity
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
-                  view.show(images, zoom, x, y, fitPage);
+                  view.show(first, images, zoom, x, y, fitPage);
                   ready = true;
                   status.setText(
                       (first + 1) + (last > first + 1 ? "–" + last : "") + " of " + count);
@@ -272,6 +297,10 @@ public final class FixedActivity extends Activity
     page = number - 1;
     x = y = 0;
     render();
+  }
+
+  void highlight(int target, float[] bounds) {
+    if (target >= start() && target < end()) view.highlight(target, bounds);
   }
 
   private void jump() {

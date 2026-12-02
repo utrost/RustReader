@@ -373,6 +373,7 @@ struct App {
     contents: bool,
     find: bool,
     query: String,
+    searched: String,
     search: Option<Search>,
     hits: search::Hits,
 }
@@ -538,6 +539,7 @@ impl eframe::App for App {
             let mut to = None;
             let mut fragment = None;
             let mut highlight = None;
+            let mut occurrence = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
                     .default_width(230.)
@@ -558,6 +560,8 @@ impl eframe::App for App {
                                         .build()
                                     {
                                         Ok(pattern) => {
+                                            self.searched = term.to_owned();
+                                            r.fixed.clear_match();
                                             self.search = Some(Search::start(
                                                 r.path.clone(),
                                                 match &r.doc {
@@ -618,6 +622,7 @@ impl eframe::App for App {
                                             {
                                                 to = Some((hit.section, hit.range.start));
                                                 highlight = Some(hit.range.clone());
+                                                occurrence = Some(hit.occurrence);
                                             }
                                         }
                                     },
@@ -706,6 +711,12 @@ impl eframe::App for App {
                 r.pos.scroll = [0.; 2];
                 r.load(ctx);
                 r.highlight = highlight;
+                if let (Document::Pdf(pdf), Some(number)) = (&r.doc, occurrence) {
+                    if let Some(engine) = &pdf.engine {
+                        r.fixed
+                            .find(engine.clone(), c, self.searched.clone(), number, ctx);
+                    }
+                }
                 if let Some(id) = fragment {
                     if id.is_empty() {
                         r.landing = Some(true);

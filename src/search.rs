@@ -14,6 +14,7 @@ use std::{
 pub struct Hit {
     pub section: usize,
     pub range: std::ops::Range<usize>,
+    pub occurrence: usize,
     pub label: String,
 }
 pub type Hits = Vec<Hit>;
@@ -49,9 +50,12 @@ impl Search {
         let cancellation = Arc::new(Cancellation::default());
         let task = Arc::clone(&cancellation);
         std::thread::spawn(move || {
-            let emit = |hits| {
+            let emit = |hits: Result<Hits>| {
                 if task.cancelled.load(Ordering::Acquire) {
                     return false;
+                }
+                if hits.as_ref().is_ok_and(Vec::is_empty) {
+                    return true;
                 }
                 let delivered = send.send(hits).is_ok();
                 ctx.request_repaint();
@@ -78,14 +82,18 @@ impl Search {
 fn lines(text: &str, index: usize, label: &str, pattern: &Regex) -> Hits {
     let mut hits = Vec::new();
     let mut start = 0;
+    let mut occurrence = 0;
     for line in text.split_inclusive('\n') {
-        if let Some(found) = pattern.find(line) {
+        let mut matches = pattern.find_iter(line);
+        if let Some(found) = matches.next() {
             let snippet: String = line[found.start()..].trim_end().chars().take(55).collect();
             hits.push(Hit {
                 section: index,
                 range: start + found.start()..start + found.end(),
+                occurrence,
                 label: format!("{label} · {snippet}"),
             });
+            occurrence += 1 + matches.count();
         }
         start += line.len();
     }
@@ -112,7 +120,7 @@ fn search_native_pdf(
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
     for index in 0..count {
-        let text = engine.lock().map_err(|e| e.to_string())?.text(index);
+        let text = engine.lock().map_err(|e| e.to_string())?.search_text(index);
         let hits = text.map(|s| lines(&s, index, &format!("Page {}", index + 1), pattern));
         if !emit(hits) {
             break;

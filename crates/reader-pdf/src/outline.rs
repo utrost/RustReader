@@ -55,7 +55,7 @@ fn named_destinations(file: &File, catalog: &Dict) -> HashMap<Vec<u8>, Object> {
         }
         if let Some(pairs) = node.get(b"Names").map(|p| file.resolve(p)) {
             if let Some(items) = pairs.as_array() {
-                for pair in items.chunks_exact(2) {
+                for pair in items.as_chunks::<2>().0 {
                     if let Some(name) = pair[0].as_string() {
                         names.insert(name.into(), pair[1].clone());
                     }

@@ -80,8 +80,27 @@ final class DocumentAccess {
     return path == null ? "Book" : path;
   }
 
-  static String kind(Context context, Uri uri) {
-    String name = name(context, uri).toLowerCase(Locale.ROOT);
+  static android.content.Intent picker() {
+    return new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+        .setType("*/*")
+        .addFlags(
+            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+  }
+
+  static void retain(Context context, Uri uri) {
+    try {
+      context
+          .getContentResolver()
+          .takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    } catch (SecurityException ignored) {
+      // File managers may offer access only for the lifetime of the opened task.
+    }
+  }
+
+  static String kind(Context context, Uri uri, String displayName) {
+    String name = displayName.toLowerCase(Locale.ROOT);
     for (String extension : new String[] {"epub", "pdf", "cbr", "cbz"})
       if (name.endsWith("." + extension)) return extension;
     String mime = context.getContentResolver().getType(uri);

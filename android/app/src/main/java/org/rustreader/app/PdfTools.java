@@ -88,7 +88,18 @@ final class PdfTools implements Closeable {
         count,
         () -> token == generation,
         page -> Native.pdfText(document(), page),
-        (page, start, end) -> activity.goToPage(page + 1));
+        (page, start, end, term, occurrence) -> {
+          activity.goToPage(page + 1);
+          worker.execute(
+              () -> {
+                try {
+                  float[] bounds = Native.pdfMatch(document(), page, term, occurrence);
+                  post(token, () -> activity.highlight(page, bounds));
+                } catch (IOException ignored) {
+                  // Extracted text may have no corresponding visible glyphs.
+                }
+              });
+        });
   }
 
   private void message(Exception e) {

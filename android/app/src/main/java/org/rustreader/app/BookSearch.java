@@ -21,7 +21,7 @@ final class BookSearch {
   }
 
   interface Selection {
-    void open(int section, int start, int end);
+    void open(int section, int start, int end, String term, int occurrence);
   }
 
   private static final int LIMIT = 200;
@@ -79,7 +79,7 @@ final class BookSearch {
         (parent, view, index, id) -> {
           int[] hit = locations.get(index);
           dialog.dismiss();
-          if (current.getAsBoolean()) selection.open(hit[0], hit[1], hit[2]);
+          if (current.getAsBoolean()) selection.open(hit[0], hit[1], hit[2], query, hit[3]);
         });
     dialog.show();
     worker.execute(
@@ -98,6 +98,7 @@ final class BookSearch {
             Matcher match = pattern.matcher(text);
             ArrayList<String> batch = new ArrayList<>();
             ArrayList<int[]> targets = new ArrayList<>();
+            int occurrence = 0;
             while (found < LIMIT && match.find()) {
               int end = Math.min(text.length(), match.end() + 55);
               if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) end++;
@@ -107,7 +108,7 @@ final class BookSearch {
                       + (section + 1)
                       + " · "
                       + text.substring(match.start(), end).replaceAll("\\s+", " "));
-              targets.add(new int[] {section, match.start(), match.end()});
+              targets.add(new int[] {section, match.start(), match.end(), occurrence++});
               found++;
             }
             if (!batch.isEmpty())

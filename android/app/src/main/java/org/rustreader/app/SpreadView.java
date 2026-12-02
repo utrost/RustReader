@@ -6,12 +6,16 @@ import android.view.*;
 
 final class SpreadView extends View {
   private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-  private final RectF rect = new RectF();
+  private final RectF rect = new RectF(), box = new RectF();
+  private final Paint marker = new Paint();
+  private float[] boxes = {};
+  private int first, markedPage = -1;
+  private boolean reveal;
   private final ScaleGestureDetector pinch;
   private final GestureDetector gestures;
   private FixedDocument.PageImage[] pages = {};
   private float zoom = 1, scrollX, scrollY, width, height;
-  private boolean pinching, fitPage;
+  private boolean pinching, fitPage, reported;
   private float touchZoom;
 
   interface Listener {
@@ -22,6 +26,8 @@ final class SpreadView extends View {
     void viewportChanged();
 
     void toggleControls();
+
+    void reportFullyDrawn();
   }
 
   private final Listener listener;
@@ -29,6 +35,7 @@ final class SpreadView extends View {
   SpreadView(Context context, Listener listener) {
     super(context);
     this.listener = listener;
+    marker.setColor(0x70ffc11f);
     setBackgroundColor(0xffdeded8);
     pinch =
         new ScaleGestureDetector(
@@ -117,7 +124,9 @@ final class SpreadView extends View {
     return scrollY / Math.max(1, getWidth());
   }
 
-  void show(FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
+  void show(
+      int start, FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
+    first = start;
     pages = images;
     width = height = 0;
     for (FixedDocument.PageImage image : pages) {
@@ -129,7 +138,38 @@ final class SpreadView extends View {
     scrollX = x * getWidth();
     scrollY = y * getWidth();
     clamp();
+    revealMatch();
     invalidate();
+  }
+
+  void highlight(int target, float[] rectangles) {
+    markedPage = target;
+    boxes = rectangles;
+    reveal = boxes.length >= 4;
+    revealMatch();
+    listener.moved();
+    invalidate();
+  }
+
+  private void revealMatch() {
+    int index = markedPage - first;
+    if (!reveal || index < 0 || index >= pages.length) return;
+    float factor = scale(), left = left(), top = top();
+    for (int i = 0; i < index; i++) left += pages[i].width * factor;
+    float width = pages[index].width * factor, height = pages[index].height * factor;
+    setBox(0, left, top, width, height);
+    if (box.left < 0 || box.right > getWidth()) scrollX += box.centerX() - getWidth() / 2f;
+    if (box.top < 0 || box.bottom > getHeight()) scrollY += box.centerY() - getHeight() / 2f;
+    clamp();
+    reveal = false;
+  }
+
+  private void setBox(int i, float left, float top, float width, float height) {
+    box.set(
+        left + boxes[i] * width,
+        top + boxes[i + 1] * height,
+        left + boxes[i + 2] * width,
+        top + boxes[i + 3] * height);
   }
 
   void fit(boolean page) {
@@ -178,11 +218,22 @@ final class SpreadView extends View {
 
   @Override
   protected void onDraw(Canvas canvas) {
+    if (!reported && pages.length > 0) {
+      reported = true;
+      post(listener::reportFullyDrawn);
+    }
     float factor = scale(), left = left(), top = top();
+    int index = first;
     for (FixedDocument.PageImage image : pages) {
       float right = left + image.width * factor;
       rect.set(left, top, right, top + image.height * factor);
       canvas.drawBitmap(image.bitmap, null, rect, paint);
+      if (index++ == markedPage) {
+        for (int i = 0; i + 3 < boxes.length; i += 4) {
+          setBox(i, left, top, rect.width(), rect.height());
+          canvas.drawRect(box, marker);
+        }
+      }
       left = right;
     }
   }

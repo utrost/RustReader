@@ -298,12 +298,35 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfText(
     index: jint,
 ) -> jstring {
     let result = pdf(id)
-        .and_then(|book| book.text(index as usize))
+        .and_then(|book| book.search_text(index as usize))
         .and_then(|s| {
-            env.new_string(s)
+            env.new_string(s.as_ref())
                 .map(|s| s.into_raw())
                 .map_err(|e| e.to_string())
         });
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfMatch(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    query: jni::objects::JString,
+    occurrence: jint,
+) -> jni::sys::jfloatArray {
+    let result = (|| {
+        let term: String = env.get_string(&query).map_err(|e| e.to_string())?.into();
+        let bounds = pdf(id)?.match_bounds(index as usize, &term, occurrence as usize)?;
+        let values: Vec<_> = bounds.into_iter().flatten().collect();
+        let array = env
+            .new_float_array(values.len() as i32)
+            .map_err(|e| e.to_string())?;
+        env.set_float_array_region(&array, 0, &values)
+            .map_err(|e| e.to_string())?;
+        Ok(array.into_raw())
+    })();
     deliver(&mut env, result)
 }
 

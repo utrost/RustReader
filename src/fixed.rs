@@ -59,16 +59,58 @@ struct Raster {
     image: ColorImage,
 }
 
+type RenderResult = (Range<usize>, Result<Vec<Raster>>);
+
+struct Match {
+    page: usize,
+    boxes: Vec<[f32; 4]>,
+    reveal: bool,
+}
+
 #[derive(Default)]
 pub struct FixedPages {
     cache: BTreeMap<usize, Page>,
-    job: Option<mpsc::Receiver<(Range<usize>, Result<Vec<Raster>>)>>,
+    job: Option<mpsc::Receiver<RenderResult>>,
     failed: Option<Range<usize>>,
+    found: Option<Match>,
+    finding: Option<mpsc::Receiver<Match>>,
 }
 
 impl FixedPages {
     pub fn retry(&mut self) {
         self.failed = None;
+    }
+
+    pub fn clear_match(&mut self) {
+        self.found = None;
+        self.finding = None;
+    }
+
+    pub fn find(
+        &mut self,
+        engine: crate::book::Engine,
+        page: usize,
+        query: String,
+        occurrence: usize,
+        ctx: &Context,
+    ) {
+        self.clear_match();
+        let (tx, rx) = mpsc::channel();
+        self.finding = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let boxes = engine
+                .lock()
+                .ok()
+                .and_then(|doc| doc.match_bounds(page, &query, occurrence).ok())
+                .unwrap_or_default();
+            let _ = tx.send(Match {
+                page,
+                boxes,
+                reveal: true,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn trim(&mut self, visible: &Range<usize>) {
@@ -106,6 +148,10 @@ impl FixedPages {
         restore: &mut bool,
     ) -> Result<bool> {
         let ctx = ui.ctx();
+        if let Some(found) = self.finding.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.finding = None;
+            self.found = Some(found);
+        }
         let view = View {
             size: ui.available_size().max(Vec2::splat(1.)),
             density: ctx.pixels_per_point(),
@@ -183,7 +229,24 @@ impl FixedPages {
                 let used: f32 = sizes.iter().map(|s| s.x * scale).sum();
                 ui.add_space(((view.size.x - used) / 2.).max(0.));
                 for (i, size) in visible.zip(sizes) {
-                    ui.image((self.cache[&i].texture.id(), size * scale));
+                    let page = ui.image((self.cache[&i].texture.id(), size * scale)).rect;
+                    if let Some(hit) = self.found.as_mut().filter(|hit| hit.page == i) {
+                        for &[left, top, right, bottom] in &hit.boxes {
+                            let rect = egui::Rect::from_min_max(
+                                page.min + page.size() * egui::vec2(left, top),
+                                page.min + page.size() * egui::vec2(right, bottom),
+                            );
+                            ui.painter().rect_filled(
+                                rect.expand(1.),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(255, 193, 31, 100),
+                            );
+                            if hit.reveal {
+                                ui.scroll_to_rect(rect.expand(16.), None);
+                                hit.reveal = false;
+                            }
+                        }
+                    }
                 }
             });
         });

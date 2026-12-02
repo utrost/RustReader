@@ -23,7 +23,7 @@ final class ReadingPage extends View {
   private int page, slot, activeFigure = -1;
   private int[] items = {-1}, offsets = {};
   private String[] labels = {};
-  private boolean only;
+  private boolean only, loaded, reported;
   private int landing;
   private int requested = Integer.MIN_VALUE;
   private Bitmap image;
@@ -44,6 +44,8 @@ final class ReadingPage extends View {
     void illustrationChanged(int index);
 
     void toggleControls();
+
+    void reportFullyDrawn();
 
     void follow(ChapterText.Link link);
   }
@@ -73,6 +75,7 @@ final class ReadingPage extends View {
   }
 
   void show(ChapterText chapter, int offset, int figure, int direction) {
+    loaded = true;
     headings = chapter.headings;
     offsets = chapter.offsets;
     labels = chapter.captions;
@@ -198,6 +201,10 @@ final class ReadingPage extends View {
   @Override
   protected void onDraw(Canvas canvas) {
     if (layout == null) return;
+    if (loaded && !reported && (activeFigure < 0 || image != null || imageError != null)) {
+      reported = true;
+      post(listener::reportFullyDrawn);
+    }
     if (activeFigure >= 0) {
       if (image != null) {
         float w = getWidth() - 2f * margin, h = getHeight() - 2f * margin - paint.getTextSize() * 2;
