@@ -2,13 +2,10 @@ package org.rustreader.app;
 
 import android.app.AlertDialog;
 import android.os.ParcelFileDescriptor;
-import android.widget.*;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.concurrent.*;
-import java.util.regex.*;
 import org.json.*;
 
 // Text and outline access stays off the rendering worker. The secondary PDF
@@ -82,87 +79,16 @@ final class PdfTools implements Closeable {
   }
 
   void find(int count) {
-    EditText term = new EditText(activity);
-    term.setSingleLine(true);
-    new AlertDialog.Builder(activity)
-        .setTitle("Find in PDF")
-        .setView(term)
-        .setPositiveButton("Search", (d, w) -> results(term.getText().toString().trim(), count))
-        .setNegativeButton("Cancel", null)
-        .show();
-  }
-
-  private void results(String term, int count) {
-    if (term.isEmpty()) return;
     int token = ++generation;
-    Pattern pattern =
-        Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    ArrayList<Integer> pages = new ArrayList<>();
-    ArrayAdapter<String> rows = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1);
-    ListView list = new ListView(activity);
-    list.setAdapter(rows);
-    AlertDialog dialog =
-        new AlertDialog.Builder(activity)
-            .setTitle("Searching…")
-            .setView(list)
-            .setNegativeButton("Close", null)
-            .create();
-    dialog.setOnDismissListener(
-        d -> {
-          if (token == generation) ++generation;
-        });
-    list.setOnItemClickListener(
-        (parent, view, index, id) -> {
-          activity.goToPage(pages.get(index) + 1);
-          dialog.dismiss();
-        });
-    dialog.show();
-    worker.execute(
-        () -> {
-          int found = 0;
-          try {
-            long doc = document();
-            for (int p = 0; p < count && token == generation && found < 200; p++) {
-              String text = Native.pdfText(doc, p);
-              Matcher match = pattern.matcher(text);
-              ArrayList<String> batch = new ArrayList<>();
-              while (found < 200 && match.find()) {
-                int end = Math.min(text.length(), match.end() + 55);
-                batch.add(
-                    "Page "
-                        + (p + 1)
-                        + " · "
-                        + text.substring(match.start(), end).replaceAll("\\s+", " "));
-                found++;
-              }
-              final int page = p;
-              if (!batch.isEmpty())
-                post(
-                    token,
-                    () -> {
-                      for (String line : batch) {
-                        pages.add(page);
-                        rows.add(line);
-                      }
-                    });
-            }
-            final int total = found;
-            post(
-                token,
-                () ->
-                    dialog.setTitle(
-                        total == 0
-                            ? "No matches"
-                            : total == 200 ? "First 200 matches" : total + " matches"));
-          } catch (Exception e) {
-            post(
-                token,
-                () -> {
-                  dialog.dismiss();
-                  message(e);
-                });
-          }
-        });
+    BookSearch.prompt(
+        activity,
+        worker,
+        "Find in PDF",
+        "Page",
+        count,
+        () -> token == generation,
+        page -> Native.pdfText(document(), page),
+        (page, start, end) -> activity.goToPage(page + 1));
   }
 
   private void message(Exception e) {

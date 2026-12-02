@@ -14,7 +14,6 @@ import android.widget.*;
 import java.io.*;
 import java.util.ArrayList;
 import java.util.concurrent.*;
-import java.util.regex.*;
 import org.json.*;
 
 public final class ReaderActivity extends Activity
@@ -255,6 +254,11 @@ public final class ReaderActivity extends Activity
   }
 
   private void load(int target, int anchor, int figure, int direction, String fragment) {
+    load(target, anchor, figure, direction, fragment, -1);
+  }
+
+  private void load(
+      int target, int anchor, int figure, int direction, String fragment, int matchEnd) {
     if (target < 0 || target >= chapters.length()) return;
     int token = ++generation;
     final long handle = book;
@@ -299,6 +303,7 @@ public final class ReaderActivity extends Activity
                   loading = false;
                   setReady(true);
                   page.show(result, destination, figure, direction, offsets, labels, imageOnly);
+                  page.highlight(destination, matchEnd);
                   save();
                 }
               });
@@ -438,60 +443,20 @@ public final class ReaderActivity extends Activity
                     .setPositiveButton("Close", null)
                     .show();
               } else {
-                EditText term = new EditText(this);
-                term.setSingleLine(true);
-                new AlertDialog.Builder(this)
-                    .setTitle("Find in book")
-                    .setView(term)
-                    .setPositiveButton(
-                        "Search", (dialog, which) -> search(term.getText().toString().trim()))
-                    .setNegativeButton("Cancel", null)
-                    .show();
+                long handle = book;
+                int token = generation;
+                BookSearch.prompt(
+                    this,
+                    worker,
+                    "Find in book",
+                    "Chapter",
+                    chapters.length(),
+                    () -> generation == token,
+                    section -> Native.chapter(handle, section),
+                    (section, start, end) -> load(section, start, -1, 0, "", end));
               }
             })
         .show();
-  }
-
-  private void search(String term) {
-    if (term.isEmpty()) return;
-    final long handle = book;
-    final int token = generation, count = chapters.length();
-    Pattern pattern =
-        Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    status.setText("Searching…");
-    worker.execute(
-        () -> {
-          ArrayList<String> labels = new ArrayList<>();
-          ArrayList<int[]> targets = new ArrayList<>();
-          for (int c = 0; c < count && labels.size() < 100; c++) {
-            if (token != generation) return;
-            try {
-              String text = Native.chapter(handle, c);
-              Matcher m = pattern.matcher(text);
-              while (m.find() && labels.size() < 100) {
-                labels.add(
-                    "Chapter "
-                        + (c + 1)
-                        + " · "
-                        + text.substring(m.start(), Math.min(text.length(), m.end() + 45)));
-                targets.add(new int[] {c, m.start()});
-              }
-            } catch (IOException ignored) {
-            }
-          }
-          runOnUiThread(
-              () -> {
-                if (token != generation) return;
-                page.refreshStatus();
-                new AlertDialog.Builder(this)
-                    .setTitle(labels.isEmpty() ? "No matches" : "Matches (up to 100)")
-                    .setItems(
-                        labels.toArray(new String[0]),
-                        (d, i) -> load(targets.get(i)[0], targets.get(i)[1], -1, 0))
-                    .setNegativeButton("Close", null)
-                    .show();
-              });
-        });
   }
 
   @Override

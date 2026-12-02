@@ -30,6 +30,9 @@ final class ReadingPage extends View {
   private String imageError;
   private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
   private final RectF imageBox = new RectF();
+  private final Paint marker = new Paint();
+  private final android.graphics.Path selection = new android.graphics.Path();
+  private int matchStart, matchEnd = -1;
   private float downX;
   private float downY;
 
@@ -57,6 +60,7 @@ final class ReadingPage extends View {
 
   void contrast(boolean high) {
     setBackgroundColor(high ? 0xffffffff : 0xfffaf9f4);
+    marker.setColor(high ? 0xffc7c7c7 : 0xffffdc7d);
     paint.setColor(high ? 0xff000000 : 0xff171717);
     invalidate();
   }
@@ -82,9 +86,16 @@ final class ReadingPage extends View {
     requested = Integer.MIN_VALUE;
     image = null;
     imageError = null;
+    matchEnd = -1;
     text = value;
     anchor = Math.max(0, Math.min(value.length(), offset));
     reflow();
+  }
+
+  void highlight(int start, int end) {
+    matchStart = Math.max(0, start);
+    matchEnd = Math.min(end, text.length());
+    invalidate();
   }
 
   int anchor() {
@@ -222,6 +233,13 @@ final class ReadingPage extends View {
     canvas.translate(margin, margin);
     canvas.clipRect(0, 0, layout.getWidth(), Math.min(getHeight() - 2 * margin, bottom - top));
     canvas.translate(0, -top);
+    if (matchEnd > matchStart
+        && matchEnd > starts[page]
+        && (page + 1 == starts.length || matchStart < starts[page + 1])) {
+      selection.reset();
+      layout.getSelectionPath(matchStart, matchEnd, selection);
+      canvas.drawPath(selection, marker);
+    }
     layout.draw(canvas);
     canvas.restore();
   }
