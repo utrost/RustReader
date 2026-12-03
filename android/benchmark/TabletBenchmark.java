@@ -270,6 +270,7 @@ public final class TabletBenchmark extends Instrumentation {
     launch();
     await("1");
     colors(0, 0);
+    verifyDelayedTaps();
     click("Two pages");
     click("›");
     await("2–3");
@@ -409,6 +410,43 @@ public final class TabletBenchmark extends Instrumentation {
     } finally {
       event.recycle();
     }
+  }
+
+  private void verifyDelayedTaps() {
+    SpreadView view = surface();
+    // Model hardware events held in the UI queue for longer than Android's
+    // long-press timeout. Their own timestamps still describe two short taps.
+    long now = SystemClock.uptimeMillis();
+    long hold = android.view.ViewConfiguration.getLongPressTimeout();
+    long down = now - hold - 250;
+    timedSample(view, down, down, MotionEvent.ACTION_DOWN);
+    SystemClock.sleep(45);
+    timedSample(view, down, down + 20, MotionEvent.ACTION_UP);
+    timedSample(view, down + 90, down + 90, MotionEvent.ACTION_DOWN);
+    timedSample(view, down + 90, down + 110, MotionEvent.ACTION_UP);
+    awaitZoom(view, 2);
+    runOnMainSync(() -> view.fit(false));
+    down = SystemClock.uptimeMillis() - hold - 100;
+    timedSample(view, down, down, MotionEvent.ACTION_DOWN);
+    timedSample(view, down, down + hold + 40, MotionEvent.ACTION_UP);
+    SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 50);
+    await("1");
+    if (values(view)[0] != 1) throw new AssertionError("A stationary hold changed zoom");
+  }
+
+  private void timedSample(SpreadView view, long down, long when, int action) {
+    runOnMainSync(
+        () -> {
+          MotionEvent event =
+              MotionEvent.obtain(
+                  down, when, action, view.getWidth() * .63f, view.getHeight() * .48f, 0);
+          event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+          try {
+            view.dispatchTouchEvent(event);
+          } finally {
+            event.recycle();
+          }
+        });
   }
 
   private void awaitZoom(SpreadView view, float wanted) {

@@ -16,7 +16,7 @@ final class SpreadView extends View {
   private final GestureDetector gestures;
   private FixedDocument.PageImage[] pages = {};
   private float zoom = 1, scrollX, scrollY, width, height;
-  private boolean pinching, fitPage, reported;
+  private boolean pinching, dragging, fitPage, reported;
   private float touchZoom;
 
   interface Listener {
@@ -62,6 +62,7 @@ final class SpreadView extends View {
 
               @Override
               public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
+                dragging = true;
                 if (!pinching) {
                   scrollX += dx;
                   scrollY += dy;
@@ -99,6 +100,10 @@ final class SpreadView extends View {
                 return true;
               }
             });
+    // This surface has no long-press action. On a busy reader the framework
+    // can otherwise expire its long-press timer as soon as an old DOWN is
+    // delivered, swallowing a real double tap before its queued UP arrives.
+    gestures.setIsLongpressEnabled(false);
   }
 
   private void zoomAt(float value, float fx, float fy) {
@@ -254,11 +259,23 @@ final class SpreadView extends View {
   public boolean onTouchEvent(MotionEvent e) {
     if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
       pinching = false;
+      dragging = false;
       touchZoom = zoom;
     }
     if (e.getPointerCount() > 1) pinching = true;
     pinch.onTouchEvent(e);
-    gestures.onTouchEvent(e);
+    if (e.getActionMasked() == MotionEvent.ACTION_UP
+        && !pinching
+        && !dragging
+        && e.getEventTime() - e.getDownTime() >= ViewConfiguration.getLongPressTimeout()) {
+      // A genuine stationary hold keeps the current page and controls unchanged.
+      MotionEvent end = MotionEvent.obtain(e);
+      end.setAction(MotionEvent.ACTION_CANCEL);
+      gestures.onTouchEvent(end);
+      end.recycle();
+    } else {
+      gestures.onTouchEvent(e);
+    }
     if (e.getActionMasked() == MotionEvent.ACTION_UP
         || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
       listener.moved();
