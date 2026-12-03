@@ -33,3 +33,6 @@ resolver = "2"
 
 [build-dependencies]
 cc = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1"

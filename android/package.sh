@@ -20,7 +20,10 @@ for pair in 'android-arm64 arm64-v8a' 'android-x64 x86_64'; do
     cp "build/pdfium/$abi/libpdfium.so" "$work/lib/$abi/"
 done
 cp -R build/pdfium/arm64-v8a/pdfium-notices "$work/assets/"
-"$tools/aapt2" link -A "$work/assets" -I "$sdk" --manifest app/src/main/AndroidManifest.xml -o "$work/base.apk"
+mkdir -p "$work/res/drawable-nodpi"
+cp ../packaging/icons/rustreader.png "$work/res/drawable-nodpi/"
+"$tools/aapt2" compile --dir "$work/res" -o "$work/icons.zip"
+"$tools/aapt2" link "$work/icons.zip" -A "$work/assets" -I "$sdk" --manifest app/src/main/AndroidManifest.xml -o "$work/base.apk"
 cp "$work/dex/classes.dex" "$work/"
 (cd "$work"; zip -q -0 -r base.apk classes.dex lib)
 "$tools/zipalign" -f -P 16 4 "$work/base.apk" build/RustReader-unsigned.apk

@@ -46,7 +46,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/notices
+          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/icons/rustreader.svg packaging/notices
       - name: Package Windows
         if: runner.os == 'Windows'
         run: |
@@ -72,7 +72,9 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           Expand-Archive dist/RustReader-windows-x86_64.zip "$env:RUNNER_TEMP/reader"
-          python packaging/test-open.py "$env:RUNNER_TEMP/reader/rustreader.exe"
+          $reader = Get-Item "$env:RUNNER_TEMP/reader/rustreader.exe"
+          if ($reader.VersionInfo.ProductName -ne "RustReader" -or !$reader.VersionInfo.ProductVersion) { throw "Missing program version information" }
+          python packaging/test-open.py $reader.FullName
       - name: Open books through Finder's document handler
         if: runner.os == 'macOS'
         run: |

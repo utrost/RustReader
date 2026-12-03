@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>rustreader</string>
+    <key>CFBundleIconFile</key><string>rustreader.icns</string>
     <key>CFBundleName</key><string>RustReader</string>
     <key>CFBundleIdentifier</key><string>org.rustreader.desktop</string>
     <key>CFBundlePackageType</key><string>APPL</string>

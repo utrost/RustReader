@@ -5,6 +5,7 @@ on:
     paths:
       - 'android/**'
       - 'packaging/notices/**'
+      - 'packaging/icons/rustreader.png'
       - 'packaging/pdfium.py'
       - 'crates/reader-pdf/**'
       - 'crates/reader-core/**'

@@ -1212,7 +1212,14 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "RustReader",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1000., 760.]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1000., 760.])
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!(
+                        "../packaging/icons/rustreader.png"
+                    ))
+                    .expect("packaged reader icon"),
+                ),
             ..Default::default()
         },
         Box::new(move |cc| {
