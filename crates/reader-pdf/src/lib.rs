@@ -15,6 +15,8 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 static ENGINE: OnceLock<Result<Pdfium>> = OnceLock::new();
 
+pub use metadata::MetadataReader;
+
 pub fn desktop_library() -> Result<PathBuf> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let directory = exe.parent().ok_or("Missing program directory")?;
@@ -37,8 +39,7 @@ struct TextCache {
 
 pub struct Document {
     inner: PdfDocument<'static>,
-    source: Arc<input::Input>,
-    syntax: OnceLock<Option<otf_pdf_syntax::File>>,
+    metadata: Arc<metadata::MetadataReader>,
     outline: OnceLock<Vec<(usize, String)>>,
     details: OnceLock<Vec<(String, String)>>,
     text_cache: Mutex<TextCache>,
@@ -78,8 +79,7 @@ impl Document {
         fields.push(("Pages".into(), count.to_string()));
         fields.push(("File size".into(), format!("{} bytes", source.length)));
         Ok(Self {
-            source,
-            syntax: OnceLock::new(),
+            metadata: Arc::new(metadata::MetadataReader::new(source)),
             outline: OnceLock::new(),
             details: OnceLock::new(),
             text_cache: Mutex::default(),
@@ -89,9 +89,14 @@ impl Document {
         })
     }
 
+    /// A metadata worker can keep reading the open file without holding the renderer lock.
+    pub fn metadata_reader(&self) -> Arc<MetadataReader> {
+        Arc::clone(&self.metadata)
+    }
+
     pub fn details(&self) -> &[(String, String)] {
         self.details
-            .get_or_init(|| metadata::load(self.syntax(), &self.fields))
+            .get_or_init(|| self.metadata.read(&self.fields))
     }
 
     fn page(&self, index: usize) -> Result<PdfPage<'_>> {
@@ -251,15 +256,10 @@ impl Document {
         Ok(boxes)
     }
 
-    fn syntax(&self) -> Option<&otf_pdf_syntax::File> {
-        self.syntax
-            .get_or_init(|| metadata::open(Arc::clone(&self.source)))
-            .as_ref()
-    }
-
     pub fn contents(&self) -> &[(usize, String)] {
         self.outline.get_or_init(|| {
-            self.syntax()
+            self.metadata
+                .syntax()
                 .and_then(outline::read)
                 .unwrap_or_else(|| self.pdfium_contents())
         })

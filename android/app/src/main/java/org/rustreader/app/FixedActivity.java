@@ -186,7 +186,7 @@ public final class FixedActivity extends Activity
       BookDetails.show(this, book.name, book.fields);
       return;
     }
-    updateFields = BookDetails.show(this, book.name, book.fields, true);
+    updateFields = BookDetails.show(this, book.name, book.fields, "Reading ComicInfo.xml…");
     if (inspectingComic) return;
     inspectingComic = true;
     new Thread(

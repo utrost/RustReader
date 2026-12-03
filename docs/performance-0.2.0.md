@@ -61,6 +61,12 @@ The Android comparison alternated two builds on a 16 KiB page-size emulator. Reu
 - To test substantial CBRs, the same 337 scans from the largest CBZ were packed as stored and solid RAR5. Ten sampled page hashes matched the original CBZ bytes in both archives. For solid RAR, a sequence including forward turns, late jumps and revisits averaged **5,431 ms before** and **1,309 ms after** the streaming decoder and verified disk cache. The maximum fell from 17,245 to 7,407 ms. Reopened cached entries took 0.4–4.2 ms to retrieve. These times exclude image decoding.
 - On the Android 8 emulator, jumping straight to the unseen final spread of that 750 MiB solid RAR took **40.7 seconds**. Its three subsequent activity reopens, including image decoding, took **1.41–1.92 seconds**. The initial jump must decompress preceding members in a solid archive. Both apps cap the shared comic-entry cache at 128 MiB.
 
+## PDF metadata recovery
+
+Some PDFs render normally but have cross-reference tables that a strict metadata parser cannot read. Opening Book details starts a recovery pass for these files. The panel remains usable while the pass reads the original open file, and page rendering uses a separate worker. Recovery can scan the entire PDF. Book opening and bookmark lookup keep their existing fast paths.
+
+In the 506-PDF corpus, strict index opening succeeded on 163 files. Recovery opened the other 343, including 312 with embedded XMP packets. Across these 343 documents, finding the metadata packet or establishing its absence took 702 ms on average, with a 5,249 ms maximum under concurrent load.
+
 ## Reproduce the measurements
 
 Build with the pinned PDF engine as described in the README. The following example emits per-page CSV for a full native PDF pass. Supply the library for the local platform. Omit `--all` for a short sample, or pass printed page numbers such as `1 20 44`. Add `--preview` before the page list to capture the first and final rasters separately.

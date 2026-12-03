@@ -18,7 +18,7 @@ import org.json.JSONArray;
 
 final class BookDetails {
   static void show(Activity activity, String file, JSONArray fields) {
-    show(activity, file, fields, false);
+    show(activity, file, fields, null);
   }
 
   private static void populate(ArrayList<String[]> values, String file, JSONArray fields) {
@@ -31,7 +31,7 @@ final class BookDetails {
   }
 
   static java.util.function.Consumer<JSONArray> show(
-      Activity activity, String file, JSONArray fields, boolean loading) {
+      Activity activity, String file, JSONArray fields, String loadingMessage) {
     ArrayList<String[]> values = new ArrayList<>();
     populate(values, file, fields);
     LinearLayout body = new LinearLayout(activity);
@@ -41,7 +41,8 @@ final class BookDetails {
     body.setPadding(margin, 0, margin, 0);
     FieldList data = new FieldList(activity, values);
     TextView progress = new TextView(activity);
-    progress.setText("Reading ComicInfo.xml…");
+    boolean loading = loadingMessage != null;
+    progress.setText(loadingMessage);
     if (loading) body.addView(progress);
     EditText filter = new EditText(activity);
     if (values.size() > 6 || loading) {

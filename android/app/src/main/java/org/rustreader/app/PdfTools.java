@@ -40,6 +40,10 @@ final class PdfTools implements Closeable {
 
   void inspect(boolean contents, String file) {
     int token = ++generation;
+    java.util.function.Consumer<JSONArray> details =
+        contents
+            ? null
+            : BookDetails.show(activity, file, new JSONArray(), "Reading PDF metadata…");
     worker.execute(
         () -> {
           try {
@@ -59,13 +63,18 @@ final class PdfTools implements Closeable {
                           titles,
                           (d, i) -> activity.goToPage(fields.optJSONArray(i).optInt(0) + 1));
                   } else {
-                    BookDetails.show(activity, file, fields);
+                    details.accept(fields);
                     return;
                   }
                   dialog.setNegativeButton("Close", null).show();
                 });
           } catch (Exception e) {
-            post(token, () -> message(e));
+            post(
+                token,
+                () -> {
+                  if (details != null) details.accept(new JSONArray());
+                  message(e);
+                });
           }
         });
   }

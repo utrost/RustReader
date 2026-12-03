@@ -12,7 +12,7 @@ pub struct Pdf {
     pub path: PathBuf,
     pub fields: Fields,
     pub count: usize,
-    details_loaded: bool,
+    pub details_loaded: bool,
     details_job: Option<mpsc::Receiver<Fields>>,
     contents_job: Option<mpsc::Receiver<Vec<(usize, String)>>>,
     pub engine: Option<Engine>,
@@ -120,8 +120,9 @@ impl Pdf {
             self.details_job = Some(recv);
             std::thread::spawn(move || {
                 if let Some(engine) = engine {
-                    if let Ok(doc) = engine.lock() {
-                        fields = doc.details().to_vec();
+                    let metadata = engine.lock().ok().map(|doc| doc.metadata_reader());
+                    if let Some(metadata) = metadata {
+                        fields = metadata.read(&fields);
                     }
                 } else {
                     Self::poppler_details(&path, &mut fields);

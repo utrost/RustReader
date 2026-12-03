@@ -671,8 +671,14 @@ impl eframe::App for App {
                 .default_width(260.)
                 .show(ctx, |ui| {
                     ui.heading("Book details");
-                    if matches!(&r.doc, Document::Comic(c) if c.details_pending()) {
-                        ui.label("Reading ComicInfo.xml…");
+                    match &r.doc {
+                        Document::Pdf(p) if !p.details_loaded => {
+                            ui.label("Reading PDF metadata…");
+                        }
+                        Document::Comic(c) if c.details_pending() => {
+                            ui.label("Reading ComicInfo.xml…");
+                        }
+                        _ => (),
                     }
                     ui.separator();
                     let fields = r.doc.fields();

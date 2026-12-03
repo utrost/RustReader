@@ -1,6 +1,6 @@
 use crate::input::Input;
 use otf_pdf_syntax::{File, Limits, Object, OpenOptions, Strictness};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 type Fields = Vec<(String, String)>;
 
@@ -59,9 +59,39 @@ fn info_value(object: &Object) -> Option<String> {
     }
 }
 
-pub(crate) fn open(source: Arc<Input>) -> Option<File> {
+pub struct MetadataReader {
+    source: Arc<Input>,
+    syntax: OnceLock<Option<File>>,
+}
+
+impl MetadataReader {
+    pub(crate) fn new(source: Arc<Input>) -> Self {
+        Self {
+            source,
+            syntax: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn syntax(&self) -> Option<&File> {
+        self.syntax
+            .get_or_init(|| open(Arc::clone(&self.source), Strictness::Strict))
+            .as_ref()
+    }
+
+    pub fn read(&self, common: &[(String, String)]) -> Vec<(String, String)> {
+        if let Some(file) = self.syntax() {
+            return load(Some(file), common);
+        }
+        // Repair can scan the entire file. Only an explicit metadata request
+        // takes this path. Opening, rendering and outline lookup stay independent.
+        let recovered = open(Arc::clone(&self.source), Strictness::Lenient);
+        load(recovered.as_ref(), common)
+    }
+}
+
+fn open(source: Arc<Input>, strictness: Strictness) -> Option<File> {
     let options = OpenOptions {
-        strictness: Strictness::Strict,
+        strictness,
         limits: Limits {
             max_decoded_size: 8 << 20,
             max_object_size: 8 << 20,
@@ -180,5 +210,19 @@ mod tests {
         assert_eq!(text(&[0xfe, 0xff, 0xd8, 0x3c, 0xdf, 0x31]), "🌱");
         assert_eq!(text(&[b'G', 0xe4, b'r', b't', b'e', b'n', 0x84]), "Gärten—");
         assert_eq!(text(&[0x9e]), "ž");
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn large_classic_cross_reference_tables_preserve_custom_info_and_xmp() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/metadata-index.pdf");
+        let reader = MetadataReader::new(Input::new(std::fs::File::open(path).unwrap()).unwrap());
+        let fields = reader.read(&[]);
+        assert!(fields.contains(&("Shelf".into(), "Astronomy".into())));
+        assert!(fields.contains(&("identifier".into(), "urn:rustreader:atlas".into())));
     }
 }
