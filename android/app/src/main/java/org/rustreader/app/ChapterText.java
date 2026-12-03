@@ -27,7 +27,7 @@ final class ChapterText {
   }
 
   final SpannableString text;
-  final int[] offsets, headings;
+  final int[] offsets, headings, blocks;
   final String[] captions;
   final boolean imageOnly;
   final int anchor;
@@ -38,13 +38,14 @@ final class ChapterText {
     captions = new String[0];
     imageOnly = false;
     anchor = 0;
+    blocks = new int[] {0};
   }
 
   ChapterText(String source, JSONObject metadata) throws JSONException {
     text = new SpannableString(source);
-    JSONArray blocks = metadata.getJSONArray("headings");
-    headings = new int[blocks.length()];
-    for (int i = 0; i < headings.length; i++) headings[i] = blocks.getInt(i);
+    JSONArray titles = metadata.getJSONArray("headings");
+    headings = new int[titles.length()];
+    for (int i = 0; i < headings.length; i++) headings[i] = titles.getInt(i);
     JSONArray figures = metadata.getJSONArray("figures");
     offsets = new int[figures.length()];
     captions = new String[figures.length()];
@@ -67,6 +68,31 @@ final class ChapterText {
         add(new RelativeSizeSpan(heading == 1 ? 1.35f : heading == 2 ? 1.22f : 1.10f), start, end);
       if (link >= 0) add(new Link(links.getJSONArray(link)), start, end);
     }
+    blocks = paragraphBlocks(source, headings, imageOnly);
+  }
+
+  // A single spine item can be an entire novel. Split only between paragraphs,
+  // keep a heading with its following text, and keep every public anchor in
+  // chapter coordinates. Small chapters need just one layout.
+  private static int[] paragraphBlocks(String text, int[] headings, boolean imageOnly) {
+    final int target = 16_384;
+    if (imageOnly || text.length() <= target * 3) return new int[] {0};
+    int[] starts = new int[1 + text.length() / target];
+    int count = 1, start = 0, heading = 0;
+    while (text.length() - start > target * 2) {
+      int end = text.indexOf('\n', start + target);
+      if (end < 0) break;
+      while (end < text.length() && text.charAt(end) == '\n') end++;
+      while (heading < headings.length && headings[heading + 1] < end) heading += 2;
+      if (heading < headings.length && headings[heading] < end) {
+        end = text.indexOf('\n', headings[heading + 1]);
+        if (end < 0) break;
+        while (end < text.length() && text.charAt(end) == '\n') end++;
+      }
+      if (end >= text.length()) break;
+      starts[count++] = start = end;
+    }
+    return java.util.Arrays.copyOf(starts, count);
   }
 
   private void add(Object style, int start, int end) {

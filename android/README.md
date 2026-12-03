@@ -8,7 +8,7 @@ Open an EPUB from a file manager or use **Open** for Android’s document picker
 
 Under **More → Reading options**, enable high contrast or assign the volume buttons to page turns. RustReader enables high contrast by default for devices reporting BOOX or Onyx as their brand. Page, arrow and optional volume keys work on both reading surfaces. The reader uses static page transitions. The physical screen’s refresh speed and ghosting depend on the BOOX device and its settings.
 
-**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. EPUB displays raster and SVG illustrations on separate pages. Text size or orientation changes retain the reading location.
+**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. EPUB displays raster and SVG illustrations on separate pages. Text size or orientation changes retain the reading location. When an entire novel occupies one very long chapter, the footer shows chapter progress as a percentage. RustReader lays out the paragraphs around the passage as you read.
 
 ## Read on a tablet
 
@@ -49,7 +49,7 @@ For a longer test, stage several books named `benchmark.pdf`, `benchmark-1.pdf`,
 
 ```sh
 adb shell am instrument -w -e mode gestures org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
-adb shell am instrument -w -e mode endurance -e minutes 60 org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
+adb shell am instrument -w -e file benchmark.pdf -e mode endurance -e minutes 60 org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
 ```
 
 For EPUB timings stage `benchmark.epub` with at least twenty readable pages. An endurance run can also cycle through `benchmark-1.epub` to `benchmark-5.epub`. It changes type size and verifies the saved text or illustration anchor after closing and reopening.
@@ -57,4 +57,10 @@ For EPUB timings stage `benchmark.epub` with at least twenty readable pages. An 
 ```sh
 adb shell am instrument -w org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
 adb shell am instrument -w -e mode endurance -e minutes 30 org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
+```
+
+The long-chapter check reconstructs every text character and visits every illustration across paragraph boundaries in an instrumented reading view. It also checks backward turns, reflow and restoring a deep location.
+
+```sh
+adb shell am instrument -w -e mode long-layout org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
 ```

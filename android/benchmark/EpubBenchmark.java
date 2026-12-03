@@ -34,6 +34,25 @@ public final class EpubBenchmark extends Instrumentation {
   public void onStart() {
     Bundle result = new Bundle();
     try {
+      if ("long-layout".equals(arguments.getString("mode"))) {
+        java.util.concurrent.atomic.AtomicReference<Throwable> error =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        runOnMainSync(
+            () -> {
+              try {
+                LongChapter.check(getTargetContext());
+              } catch (Throwable failed) {
+                error.set(failed);
+              }
+            });
+        if (error.get() != null) throw error.get();
+        result.putString(
+            "verified",
+            "Every UTF-16 character and illustration across long-chapter boundaries, both"
+                + " directions, reflow and resume");
+        finish(Activity.RESULT_OK, result);
+        return;
+      }
       File dir = getTargetContext().getExternalFilesDir(null);
       SharedPreferences prefs = Positions.app(getTargetContext());
       String previous = prefs.getString("last", null);

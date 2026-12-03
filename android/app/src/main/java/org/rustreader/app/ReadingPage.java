@@ -16,13 +16,14 @@ import java.util.Arrays;
 final class ReadingPage extends View {
   private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
   private final int margin;
-  private android.text.SpannableString text = new android.text.SpannableString("");
+  private ChapterText chapter;
+  private int block, firstFigure;
+  private android.text.Spanned text = new android.text.SpannableString("");
   private StaticLayout layout;
   private int[] starts = {0}, headings = {};
   private int anchor;
   private int page, slot, activeFigure = -1;
   private int[] items = {-1}, offsets = {};
-  private String[] labels = {};
   private boolean only, loaded, reported;
   private int landing;
   private int requested = Integer.MIN_VALUE;
@@ -70,47 +71,95 @@ final class ReadingPage extends View {
   }
 
   void font(int sp) {
-    paint.setTextSize(sp * getResources().getDisplayMetrics().scaledDensity);
+    float size = sp * getResources().getDisplayMetrics().scaledDensity;
+    if (size == paint.getTextSize()) return;
+    paint.setTextSize(size);
     reflow();
   }
 
-  void show(ChapterText chapter, int offset, int figure, int direction) {
+  void show(ChapterText chapter, int offset, int figure, int direction, int sp) {
+    paint.setTextSize(sp * getResources().getDisplayMetrics().scaledDensity);
     loaded = true;
-    headings = chapter.headings;
-    offsets = chapter.offsets;
-    labels = chapter.captions;
+    this.chapter = chapter;
     only = chapter.imageOnly;
-    activeFigure = figure;
+    int location =
+        figure >= 0 && figure < chapter.offsets.length ? chapter.offsets[figure] : offset;
+    int index = Arrays.binarySearch(chapter.blocks, Math.max(0, location));
+    showBlock(index >= 0 ? index : -index - 2, offset, figure, direction);
+  }
+
+  private void showBlock(int index, int offset, int figure, int direction) {
+    block = index;
+    int start = chapter.blocks[index];
+    boolean last = index + 1 == chapter.blocks.length;
+    int end = last ? chapter.text.length() : chapter.blocks[index + 1];
+    if (chapter.blocks.length == 1) {
+      text = chapter.text;
+      headings = chapter.headings;
+      offsets = chapter.offsets;
+      firstFigure = 0;
+    } else {
+      text = (android.text.Spanned) chapter.text.subSequence(start, end);
+      firstFigure = lowerBound(chapter.offsets, start);
+      int after = last ? chapter.offsets.length : lowerBound(chapter.offsets, end);
+      offsets = Arrays.copyOfRange(chapter.offsets, firstFigure, after);
+      for (int i = 0; i < offsets.length; i++) offsets[i] -= start;
+      int first = lowerBound(chapter.headings, start) & ~1;
+      int stop = Math.min(chapter.headings.length, (lowerBound(chapter.headings, end) + 1) & ~1);
+      headings = Arrays.copyOfRange(chapter.headings, first, stop);
+      for (int i = 0; i < headings.length; i++)
+        headings[i] = Math.max(0, Math.min(end - start, headings[i] - start));
+    }
+    activeFigure =
+        figure >= firstFigure && figure - firstFigure < offsets.length ? figure - firstFigure : -1;
     landing = direction;
     requested = Integer.MIN_VALUE;
     image = null;
     imageError = null;
     matchEnd = -1;
-    text = chapter.text;
-    anchor = Math.max(0, Math.min(text.length(), offset));
+    anchor = Math.max(0, Math.min(end, offset) - start);
     reflow();
   }
 
+  private static int lowerBound(int[] values, int key) {
+    int lo = 0, hi = values.length;
+    while (lo < hi) {
+      int mid = (lo + hi) >>> 1;
+      if (values[mid] < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
   void highlight(int start, int end) {
+    int base = chapter.blocks[block];
+    start -= base;
+    end = end < 0 ? -1 : end - base;
     matchStart = Math.max(0, start);
     matchEnd = Math.min(end, text.length());
     invalidate();
   }
 
   int anchor() {
-    return anchor;
+    return chapter == null ? 0 : chapter.blocks[block] + anchor;
   }
 
   boolean step(boolean forward) {
     int next = slot + (forward ? 1 : -1);
-    if (next < 0 || next >= items.length) return false;
+    if (next < 0 || next >= items.length) {
+      int adjacent = block + (forward ? 1 : -1);
+      if (chapter == null || adjacent < 0 || adjacent >= chapter.blocks.length) return false;
+      showBlock(
+          adjacent, forward ? chapter.blocks[adjacent] : Integer.MAX_VALUE, -1, forward ? 1 : -1);
+      return true;
+    }
     select(next);
     update();
     return true;
   }
 
   int figure() {
-    return activeFigure;
+    return activeFigure < 0 ? -1 : activeFigure + firstFigure;
   }
 
   private void select(int next) {
@@ -134,7 +183,7 @@ final class ReadingPage extends View {
   void imageResult(Bitmap value, String error) {
     image = value;
     imageError = error;
-    setContentDescription(error == null ? labels[activeFigure] : error);
+    setContentDescription(error == null ? chapter.captions[figure()] : error);
     invalidate();
   }
 
@@ -159,6 +208,12 @@ final class ReadingPage extends View {
       bottoms[i] = layout.getLineBottom(i);
     }
     starts = Native.pages(ends, bottoms, height, headings);
+    if (chapter.blocks.length > 1) {
+      int end = text.length();
+      while (end > 0 && text.charAt(end - 1) == '\n') end--;
+      int count = Math.max(1, lowerBound(starts, end));
+      if (count < starts.length) starts = Arrays.copyOf(starts, count);
+    }
     items = Native.pageItems(starts, offsets, text.length(), only);
     page = textPage(anchor);
     int target = activeFigure >= 0 && activeFigure < offsets.length ? activeFigure : ~page;
@@ -179,8 +234,10 @@ final class ReadingPage extends View {
     update();
   }
 
-  void refreshStatus() {
-    listener.pageChanged(slot + 1, items.length);
+  int chapterPercent() {
+    return chapter == null || chapter.blocks.length == 1
+        ? -1
+        : (int) (100L * anchor() / chapter.text.length());
   }
 
   private void update() {
@@ -189,12 +246,12 @@ final class ReadingPage extends View {
       requested = activeFigure;
       image = null;
       imageError = null;
-      listener.illustrationChanged(activeFigure);
+      listener.illustrationChanged(figure());
     }
     int end = page + 1 < starts.length ? starts[page + 1] : text.length();
     setContentDescription(
         activeFigure >= 0
-            ? (image == null ? imageError : labels[activeFigure])
+            ? (image == null ? imageError : chapter.captions[figure()])
             : text.subSequence(starts[page], end).toString());
     invalidate();
   }
@@ -217,7 +274,7 @@ final class ReadingPage extends View {
         canvas.drawBitmap(image, null, imageBox, imagePaint);
         canvas.drawText(
             android.text.TextUtils.ellipsize(
-                    labels[activeFigure], paint, w, android.text.TextUtils.TruncateAt.END)
+                    chapter.captions[figure()], paint, w, android.text.TextUtils.TruncateAt.END)
                 .toString(),
             margin,
             getHeight() - margin,

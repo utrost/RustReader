@@ -222,7 +222,6 @@ public final class ReaderActivity extends Activity
                       break;
                     }
                   font = position.getInt("font", 21);
-                  page.font(font);
                   load(
                       target,
                       position.getInt("offset", 0),
@@ -287,7 +286,7 @@ public final class ReaderActivity extends Activity
                   chapter = target;
                   loading = false;
                   setReady(true);
-                  page.show(result, destination, figure, direction);
+                  page.show(result, destination, figure, direction, font);
                   page.highlight(destination, matchEnd);
                   save();
                 }
@@ -342,9 +341,11 @@ public final class ReaderActivity extends Activity
 
   @Override
   public void pageChanged(int number, int total) {
-    if (status != null && chapters != null)
-      status.setText(
-          "Chapter " + (chapter + 1) + " of " + chapters.length() + " · " + number + "/" + total);
+    if (status != null && chapters != null) {
+      int percent = page.chapterPercent();
+      String progress = percent >= 0 ? percent + "% of chapter" : number + "/" + total;
+      status.setText("Chapter " + (chapter + 1) + " of " + chapters.length() + " · " + progress);
+    }
   }
 
   private void contents() {
