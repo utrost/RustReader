@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 // use the installed APK. The probe only operates on the dedicated benchmark document.
 public final class TabletBenchmark extends Instrumentation {
   private Bundle args;
-  private FixedActivity activity;
+  private volatile FixedActivity activity;
   private Uri uri;
   private final StringBuilder rows = new StringBuilder();
 
@@ -330,13 +330,16 @@ public final class TabletBenchmark extends Instrumentation {
     AtomicBoolean rotated = new AtomicBoolean();
     do {
       runOnMainSync(
-          () ->
-              rotated.set(
-                  view.isAttachedToWindow()
-                      && activity.getResources().getConfiguration().orientation != prior
-                      && (view.getWidth() > view.getHeight())
-                          == (next
-                              == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)));
+          () -> {
+            SpreadView current = attachedSurface();
+            rotated.set(
+                current != null
+                    && activity.getResources().getConfiguration().orientation != prior
+                    && current.getWidth() > 0
+                    && current.getHeight() > 0
+                    && (current.getWidth() > current.getHeight())
+                        == (next == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+          });
       if (rotated.get()) break;
       SystemClock.sleep(30);
     } while (SystemClock.uptimeMillis() < timeout);
@@ -353,13 +356,14 @@ public final class TabletBenchmark extends Instrumentation {
     click("Fit width");
     colors(1, 2);
     // Tap the right edge through the Android touch dispatcher.
+    SpreadView rotatedView = surface();
     int[] origin = new int[2];
     float[] point = new float[2];
     runOnMainSync(
         () -> {
-          view.getLocationOnScreen(origin);
-          point[0] = origin[0] + view.getWidth() * .85f;
-          point[1] = origin[1] + view.getHeight() * .5f;
+          rotatedView.getLocationOnScreen(origin);
+          point[0] = origin[0] + rotatedView.getWidth() * .85f;
+          point[1] = origin[1] + rotatedView.getHeight() * .5f;
         });
     down = SystemClock.uptimeMillis();
     pointer(down, MotionEvent.ACTION_DOWN, point[0], point[1]);
@@ -508,13 +512,23 @@ public final class TabletBenchmark extends Instrumentation {
     return result;
   }
 
+  @Override
+  public void callActivityOnResume(Activity resumed) {
+    super.callActivityOnResume(resumed);
+    // Android can recreate a tablet activity during a configuration change.
+    if (resumed instanceof FixedActivity) activity = (FixedActivity) resumed;
+  }
+
+  private SpreadView attachedSurface() {
+    for (View v : views()) {
+      if (v instanceof SpreadView && v.isAttachedToWindow()) return (SpreadView) v;
+    }
+    return null;
+  }
+
   private SpreadView surface() {
-    java.util.concurrent.atomic.AtomicReference<SpreadView> found =
-        new java.util.concurrent.atomic.AtomicReference<>();
-    runOnMainSync(
-        () -> {
-          for (View v : views()) if (v instanceof SpreadView) found.set((SpreadView) v);
-        });
+    AtomicReference<SpreadView> found = new AtomicReference<>();
+    runOnMainSync(() -> found.set(attachedSurface()));
     if (found.get() == null) throw new AssertionError("Missing reading surface");
     return found.get();
   }
