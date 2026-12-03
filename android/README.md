@@ -8,7 +8,7 @@ Open an EPUB from a file manager or use **Open** for Android’s document picker
 
 Under **More → Reading options**, enable high contrast or assign the volume buttons to page turns. RustReader enables high contrast by default for devices reporting BOOX or Onyx as their brand. Page, arrow and optional volume keys work on both reading surfaces. The reader uses static page transitions. The physical screen’s refresh speed and ghosting depend on the BOOX device and its settings.
 
-**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. EPUB displays raster and SVG illustrations on separate pages. Text size or orientation changes retain the reading location. When an entire novel occupies one very long chapter, the footer shows chapter progress as a percentage. RustReader lays out the paragraphs around the passage as you read.
+**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. For a common word, **More results** continues from the last match in batches of 200. EPUB displays raster and SVG illustrations on separate pages. Text size or orientation changes retain the reading location. When an entire novel occupies one very long chapter, the footer shows chapter progress as a percentage. RustReader lays out the paragraphs around the passage as you read.
 
 ## Read on a tablet
 

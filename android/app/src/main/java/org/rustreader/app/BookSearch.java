@@ -24,7 +24,8 @@ final class BookSearch {
     void open(int section, int start, int end, String term, int occurrence);
   }
 
-  private static final int LIMIT = 200;
+  private static final int BATCH_SIZE = 200;
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
   static void prompt(
       Activity activity,
@@ -72,6 +73,7 @@ final class BookSearch {
         new AlertDialog.Builder(activity)
             .setTitle("Searching…")
             .setView(list)
+            .setPositiveButton("More results", null)
             .setNegativeButton("Close", null)
             .create();
     dialog.setOnDismissListener(d -> closed.set(true));
@@ -82,55 +84,74 @@ final class BookSearch {
           if (current.getAsBoolean()) selection.open(hit[0], hit[1], hit[2], query, hit[3]);
         });
     dialog.show();
-    worker.execute(
-        () -> {
-          int found = 0, skipped = 0;
-          for (int section = 0;
-              section < count && found < LIMIT && active.getAsBoolean();
-              section++) {
-            String text;
+    android.widget.Button more = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+    more.setVisibility(android.view.View.GONE);
+    class Scan implements Runnable {
+      int section, found, skipped, occurrence;
+      String text;
+      Matcher matches;
+
+      @Override
+      public void run() {
+        int begin = found;
+        while (active.getAsBoolean() && section < count && found - begin < BATCH_SIZE) {
+          if (matches == null) {
             try {
               text = source.read(section);
             } catch (IOException e) {
               skipped++;
+              section++;
               continue;
             }
-            Matcher match = pattern.matcher(text);
-            ArrayList<String> batch = new ArrayList<>();
-            ArrayList<int[]> targets = new ArrayList<>();
-            int occurrence = 0;
-            while (found < LIMIT && match.find()) {
-              int end = Math.min(text.length(), match.end() + 55);
-              if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) end++;
-              batch.add(
-                  unit
-                      + " "
-                      + (section + 1)
-                      + " · "
-                      + text.substring(match.start(), end).replaceAll("\\s+", " "));
-              targets.add(new int[] {section, match.start(), match.end(), occurrence++});
-              found++;
-            }
-            if (!batch.isEmpty())
-              activity.runOnUiThread(
-                  () -> {
-                    if (!active.getAsBoolean()) return;
-                    locations.addAll(targets);
-                    rows.addAll(batch);
-                  });
+            matches = pattern.matcher(text);
+            occurrence = 0;
           }
-          String result =
-              found == 0
-                  ? "No matches"
-                  : found == LIMIT
-                      ? "First " + LIMIT + " matches"
-                      : found + (found == 1 ? " match" : " matches");
-          String summary = skipped == 0 ? result : result + " · " + skipped + " unreadable";
-          activity.runOnUiThread(
-              () -> {
-                if (active.getAsBoolean()) dialog.setTitle(summary);
-              });
+          ArrayList<String> batch = new ArrayList<>();
+          ArrayList<int[]> targets = new ArrayList<>();
+          while (found - begin < BATCH_SIZE && matches.find()) {
+            int end = Math.min(text.length(), matches.end() + 55);
+            if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) end++;
+            String snippet =
+                WHITESPACE.matcher(text.substring(matches.start(), end)).replaceAll(" ");
+            batch.add(unit + " " + (section + 1) + " · " + snippet);
+            targets.add(new int[] {section, matches.start(), matches.end(), occurrence++});
+            found++;
+          }
+          if (!batch.isEmpty())
+            activity.runOnUiThread(
+                () -> {
+                  if (!active.getAsBoolean()) return;
+                  boolean firstNew = begin > 0 && locations.size() == begin;
+                  locations.addAll(targets);
+                  rows.addAll(batch);
+                  if (firstNew) list.setSelection(begin);
+                });
+          if (found - begin < BATCH_SIZE) {
+            section++;
+            matches = null;
+            text = null;
+          }
+        }
+        boolean paused = section < count;
+        String result = found == 0 ? "No matches" : found + (found == 1 ? " match" : " matches");
+        if (paused) result += " so far";
+        String summary = skipped == 0 ? result : result + " · " + skipped + " unreadable";
+        activity.runOnUiThread(
+            () -> {
+              if (!active.getAsBoolean()) return;
+              dialog.setTitle(summary);
+              more.setVisibility(paused ? android.view.View.VISIBLE : android.view.View.GONE);
+            });
+      }
+    }
+    Scan scan = new Scan();
+    more.setOnClickListener(
+        v -> {
+          more.setVisibility(android.view.View.GONE);
+          dialog.setTitle("Searching…");
+          worker.execute(scan);
         });
+    worker.execute(scan);
   }
 
   private BookSearch() {}
