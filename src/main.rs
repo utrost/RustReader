@@ -1062,17 +1062,16 @@ impl eframe::App for App {
                 let keys = r.page_items(page);
                 if let Some(first) = r.landing.take() {
                     let choice = if first { keys.first() } else { keys.last() };
-                    // Preserve a restored text offset until the user actually turns.
+                    // Explicit turns land at the text page's start, including
+                    // a backward turn across a chapter boundary. Restored and
+                    // searched passages retain their exact interior offsets.
                     if let Some(item) = choice.copied() {
-                        r.pos.figure = item;
-                        if let Some(index) = item {
-                            r.pos.offset = Some(r.figure_offsets[index]);
-                        }
+                        r.show_item(page, item);
                     }
                 } else if r.chapter.image_only && r.pos.figure.is_none() {
                     r.pos.figure = Some(0);
                 }
-                if let Some(index) = r.pos.figure {
+                if let (Document::Epub(e), Some(index)) = (&r.doc, r.pos.figure) {
                     if let Some(figure) = r.chapter.figures.get(index) {
                         r.illustrations
                             .show(ui, &e.resources, (r.pos.chapter, index), figure);

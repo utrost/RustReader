@@ -10,6 +10,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 // Instrumentation runs inside the target process so all page rendering and native decoding
 // use the installed APK. The probe only operates on the dedicated benchmark document.
@@ -183,14 +184,6 @@ public final class TabletBenchmark extends Instrumentation {
     await("22–23");
     SpreadView surface = surface();
     float[] location = new float[3];
-    runOnMainSync(
-        () -> {
-          int[] origin = new int[2];
-          surface.getLocationOnScreen(origin);
-          location[0] = origin[0] + surface.getWidth() * .63f;
-          location[1] = origin[1] + surface.getHeight() * .48f;
-          location[2] = surface.getWidth() * .16f;
-        });
     // A readable frame can precede WindowManager's opening animation.
     // Wait for input focus before injecting the hardware event timestamps.
     long timeout = SystemClock.uptimeMillis() + 10000;
@@ -206,13 +199,51 @@ public final class TabletBenchmark extends Instrumentation {
     } catch (java.util.concurrent.TimeoutException e) {
       throw new AssertionError("Reader window did not settle", e);
     }
+    StringBuilder delivered = new StringBuilder();
+    runOnMainSync(
+        () -> {
+          int[] origin = new int[2];
+          surface.getLocationOnScreen(origin);
+          location[0] = origin[0] + surface.getWidth() * .63f;
+          location[1] = origin[1] + surface.getHeight() * .48f;
+          location[2] = surface.getWidth() * .16f;
+          surface.setOnTouchListener(
+              (v, event) -> {
+                delivered
+                    .append(event.getActionMasked())
+                    .append('@')
+                    .append(event.getEventTime())
+                    .append('/')
+                    .append(SystemClock.uptimeMillis())
+                    .append(' ');
+                return false;
+              });
+        });
     long start = System.nanoTime();
-    long tap = SystemClock.uptimeMillis() - 150;
-    pointer(tap, tap, MotionEvent.ACTION_DOWN, location[0], location[1]);
-    pointer(tap, tap + 20, MotionEvent.ACTION_UP, location[0], location[1]);
-    pointer(tap + 90, tap + 90, MotionEvent.ACTION_DOWN, location[0], location[1]);
-    pointer(tap + 90, tap + 110, MotionEvent.ACTION_UP, location[0], location[1]);
-    awaitZoom(surface, 2);
+    long tap = SystemClock.uptimeMillis() - 115;
+    // A physical touchscreen queues consecutive samples independently of the
+    // app's draw time. A blocking injection for each sample can hold the next
+    // down behind a slow frame until Android has already confirmed a single tap.
+    try {
+      queuePointer(tap, tap, MotionEvent.ACTION_DOWN, location[0], location[1]);
+      queuePointer(tap, tap + 20, MotionEvent.ACTION_UP, location[0], location[1]);
+      queuePointer(tap + 90, tap + 90, MotionEvent.ACTION_DOWN, location[0], location[1]);
+      queuePointer(tap + 90, tap + 110, MotionEvent.ACTION_UP, location[0], location[1]);
+      awaitZoom(surface, 2);
+    } catch (AssertionError e) {
+      AtomicReference<String> info = new AtomicReference<>();
+      runOnMainSync(
+          () ->
+              info.set(
+                  surface.getContentDescription()
+                      + " · zoom "
+                      + surface.zoom()
+                      + " · applied touches "
+                      + delivered));
+      throw new AssertionError(info.get(), e);
+    } finally {
+      runOnMainSync(() -> surface.setOnTouchListener(null));
+    }
     long down = SystemClock.uptimeMillis();
     pointer(down, MotionEvent.ACTION_DOWN, location[0], location[1]);
     for (int i = 1; i <= 5; i++) {
@@ -390,14 +421,21 @@ public final class TabletBenchmark extends Instrumentation {
   }
 
   private void pointer(long down, int action, float x, float y) {
-    pointer(down, SystemClock.uptimeMillis(), action, x, y);
-  }
-
-  private void pointer(long down, long when, int action, float x, float y) {
-    MotionEvent event = MotionEvent.obtain(down, when, action, x, y, 0);
+    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
     event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
     try {
       sendPointerSync(event);
+    } finally {
+      event.recycle();
+    }
+  }
+
+  private void queuePointer(long down, long when, int action, float x, float y) {
+    MotionEvent event = MotionEvent.obtain(down, when, action, x, y, 0);
+    event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+    try {
+      if (!getUiAutomation().injectInputEvent(event, false))
+        throw new AssertionError("Android rejected touch input");
     } finally {
       event.recycle();
     }
