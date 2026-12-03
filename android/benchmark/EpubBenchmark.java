@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 // Time actual layout and decoded illustrations through the installed EPUB reader.
 public final class EpubBenchmark extends Instrumentation {
+  private Bundle arguments;
   private ReaderActivity activity;
   private ReadingPage surface;
   private TextView status;
@@ -25,6 +26,7 @@ public final class EpubBenchmark extends Instrumentation {
   @Override
   public void onCreate(Bundle args) {
     super.onCreate(args);
+    arguments = args;
     start();
   }
 
@@ -32,36 +34,68 @@ public final class EpubBenchmark extends Instrumentation {
   public void onStart() {
     Bundle result = new Bundle();
     try {
-      File file = new File(getTargetContext().getExternalFilesDir(null), "benchmark.epub");
-      if (!file.isFile())
-        throw new IllegalStateException("Stage benchmark.epub in the app's external files");
-      uri = Uri.fromFile(file);
+      File dir = getTargetContext().getExternalFilesDir(null);
       SharedPreferences prefs = Positions.app(getTargetContext());
       String previous = prefs.getString("last", null);
       try {
-        for (int trial = 1; trial <= 3; trial++) {
-          SharedPreferences.Editor legacy =
-              getTargetContext().getSharedPreferences("reader", 0).edit();
-          for (String field : new String[] {"spine", "offset", "figure", "font"})
-            legacy.remove(uri + "#" + field);
-          legacy.commit();
-          SharedPreferences.Editor reset =
-              Positions.book(getTargetContext(), uri.toString()).edit();
-          for (String field : new String[] {"spine", "offset", "figure", "font"})
-            reset.remove(field);
-          reset.commit();
-          trial(trial);
+        if ("endurance".equals(arguments.getString("mode"))) {
+          int minutes = Integer.parseInt(arguments.getString("minutes", "30"));
+          if (minutes < 1 || minutes > 480)
+            throw new IllegalArgumentException("minutes must be 1–480");
+          File[] files =
+              dir.listFiles((parent, name) -> name.matches("benchmark(?:-[1-5])?\\.epub"));
+          if (files == null || files.length == 0)
+            throw new IllegalArgumentException("Stage benchmark EPUBs");
+          java.util.Arrays.sort(files);
+          long until = SystemClock.elapsedRealtime() + 60_000L * minutes;
+          int rounds = 0;
+          while (SystemClock.elapsedRealtime() < until) {
+            File file = files[rounds % files.length];
+            uri = Uri.fromFile(file);
+            rows.setLength(0);
+            reset();
+            trial(++rounds);
+            Bundle sample = new Bundle();
+            sample.putString("document", file.getName());
+            sample.putString("timings", rows.toString());
+            sample.putLong("pss_kib", android.os.Debug.getPss());
+            String[] fds = new File("/proc/self/fd").list();
+            sample.putInt("fds", fds == null ? -1 : fds.length);
+            sendStatus(1, sample);
+            SystemClock.sleep(1200);
+          }
+          result.putInt("completed_rounds", rounds);
+        } else {
+          File file = new File(dir, "benchmark.epub");
+          if (!file.isFile())
+            throw new IllegalArgumentException("Stage benchmark.epub in the app's external files");
+          uri = Uri.fromFile(file);
+          for (int trial = 1; trial <= 3; trial++) {
+            reset();
+            trial(trial);
+          }
+          result.putString("timings", rows.toString());
         }
       } finally {
         if (previous == null) prefs.edit().remove("last").commit();
         else prefs.edit().putString("last", previous).commit();
       }
-      result.putString("timings", rows.toString());
       finish(Activity.RESULT_OK, result);
     } catch (Throwable e) {
       result.putString("error", android.util.Log.getStackTraceString(e));
       finish(Activity.RESULT_CANCELED, result);
     }
+  }
+
+  private void reset() {
+    SharedPreferences.Editor legacy = getTargetContext().getSharedPreferences("reader", 0).edit();
+    SharedPreferences.Editor reset = Positions.book(getTargetContext(), uri.toString()).edit();
+    for (String field : new String[] {"spine", "offset", "figure", "font"}) {
+      legacy.remove(uri + "#" + field);
+      reset.remove(field);
+    }
+    legacy.commit();
+    reset.commit();
   }
 
   private void trial(int trial) {

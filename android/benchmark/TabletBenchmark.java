@@ -73,6 +73,31 @@ public final class TabletBenchmark extends Instrumentation {
     File file = new File(dir, name);
     if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
     uri = Uri.fromFile(file);
+    if ("late".equals(args.getString("mode"))) {
+      int last = Integer.parseInt(args.getString("last", "0"));
+      if (last < 4) throw new IllegalArgumentException("Supply the document's page count");
+      reset();
+      long start = System.nanoTime();
+      launch();
+      await("1");
+      record(1, "open", start);
+      click("Two pages");
+      start = System.nanoTime();
+      runOnMainSync(() -> activity.goToPage(last));
+      String spread = last % 2 == 0 ? Integer.toString(last) : (last - 1) + "–" + last;
+      await(spread);
+      record(1, "jump_last", start);
+      close();
+      for (int i = 1; i <= 3; i++) {
+        start = System.nanoTime();
+        launch();
+        await(spread);
+        record(i, "reopen_last", start);
+        close();
+      }
+      result.putString("timings", rows.toString());
+      return;
+    }
     if ("endurance".equals(args.getString("mode"))) {
       endurance(result, dir);
       return;
@@ -166,13 +191,27 @@ public final class TabletBenchmark extends Instrumentation {
           location[1] = origin[1] + surface.getHeight() * .48f;
           location[2] = surface.getWidth() * .16f;
         });
-    long start = System.nanoTime();
-    for (int i = 0; i < 2; i++) {
-      long down = SystemClock.uptimeMillis();
-      pointer(down, MotionEvent.ACTION_DOWN, location[0], location[1]);
-      pointer(down, MotionEvent.ACTION_UP, location[0], location[1]);
-      SystemClock.sleep(55);
+    // A readable frame can precede WindowManager's opening animation.
+    // Wait for input focus before injecting the hardware event timestamps.
+    long timeout = SystemClock.uptimeMillis() + 10000;
+    AtomicBoolean focused = new AtomicBoolean();
+    do {
+      runOnMainSync(() -> focused.set(surface.hasWindowFocus() && surface.isShown()));
+      if (focused.get()) break;
+      SystemClock.sleep(15);
+    } while (SystemClock.uptimeMillis() < timeout);
+    if (!focused.get()) throw new AssertionError("Reader never received input focus");
+    try {
+      getUiAutomation().waitForIdle(350, 5000);
+    } catch (java.util.concurrent.TimeoutException e) {
+      throw new AssertionError("Reader window did not settle", e);
     }
+    long start = System.nanoTime();
+    long tap = SystemClock.uptimeMillis() - 150;
+    pointer(tap, tap, MotionEvent.ACTION_DOWN, location[0], location[1]);
+    pointer(tap, tap + 20, MotionEvent.ACTION_UP, location[0], location[1]);
+    pointer(tap + 90, tap + 90, MotionEvent.ACTION_DOWN, location[0], location[1]);
+    pointer(tap + 90, tap + 110, MotionEvent.ACTION_UP, location[0], location[1]);
     awaitZoom(surface, 2);
     long down = SystemClock.uptimeMillis();
     pointer(down, MotionEvent.ACTION_DOWN, location[0], location[1]);
@@ -351,7 +390,11 @@ public final class TabletBenchmark extends Instrumentation {
   }
 
   private void pointer(long down, int action, float x, float y) {
-    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+    pointer(down, SystemClock.uptimeMillis(), action, x, y);
+  }
+
+  private void pointer(long down, long when, int action, float x, float y) {
+    MotionEvent event = MotionEvent.obtain(down, when, action, x, y, 0);
     event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
     try {
       sendPointerSync(event);
@@ -432,7 +475,8 @@ public final class TabletBenchmark extends Instrumentation {
   }
 
   private void await(String pages) {
-    long timeout = SystemClock.uptimeMillis() + 30000;
+    long timeout =
+        SystemClock.uptimeMillis() + ("late".equals(args.getString("mode")) ? 120000 : 30000);
     while (SystemClock.uptimeMillis() < timeout) {
       AtomicBoolean ok = new AtomicBoolean();
       runOnMainSync(
