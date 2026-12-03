@@ -85,6 +85,12 @@ jobs:
           $reader = Get-Item "$env:RUNNER_TEMP/reader/rustreader.exe"
           if ($reader.VersionInfo.ProductName -ne "RustReader" -or !$reader.VersionInfo.ProductVersion) { throw "Missing program version information" }
           python packaging/test-open.py $reader.FullName
+      - uses: actions/upload-artifact@v4
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: windows-resume-diagnostics
+          path: reader-failure.png
+          if-no-files-found: ignore
       - name: Open books through Finder's document handler
         if: runner.os == 'macOS'
         run: |

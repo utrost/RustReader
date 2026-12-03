@@ -122,7 +122,46 @@ def main():
             owned_processes.append(process)
             return process
 
+        docs = list(fixed_documents(directory))
+        def check_spread(path, lock=False):
+            states.mkdir(parents=True, exist_ok=True)
+            record = fixed_record(states, path)
+            with record.open("x") as stream:
+                json.dump({"page": 1, "spread": True, "fit_page": True,
+                           "scroll": [1_000_000, 1_000_000]}, stream)
+            owned_records.append(record)
+            if lock:
+                # A normal Windows file handle denies delete sharing, including
+                # atomic replacement. Release it after the first autosave.
+                with record.open("rb"):
+                    process = launch(path)
+                    time.sleep(3)
+            else:
+                process = launch(path)
+            try:
+                wait_for_spread(record, process)
+            except RuntimeError:
+                print(f"Last position for {path.name}: {record.read_text()}", flush=True)
+                if system == "Windows":
+                    subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                        "$r=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+                        "$i=New-Object Drawing.Bitmap($r.Width,$r.Height); "
+                        "$g=[Drawing.Graphics]::FromImage($i); "
+                        "$g.CopyFromScreen($r.Location,[Drawing.Point]::Empty,$r.Size); "
+                        "$i.Save('reader-failure.png'); $g.Dispose(); $i.Dispose()"])
+                raise
+            print(f"Opened {path.suffix} and restored pages 2–3", flush=True)
+            return process
+
         try:
+            if system == "Windows":
+                # First exercise the comic as the only open document.
+                standalone = directory / "standalone.cbz"
+                shutil.copyfile(docs[-1], standalone)
+                first = check_spread(standalone, lock=True)
+                first.terminate()
+                first.wait(timeout=10)
             for index in range(2):
                 path = directory / f"Bücher (Winter) {index}.epub"
                 spine = f"passage-{uuid.uuid4()}.xhtml"
@@ -131,16 +170,8 @@ def main():
                 process = launch(path)
                 owned_records.append(wait_for_position(states, spine, previous, process))
                 print(f"Opened document {index + 1} and saved its EPUB location", flush=True)
-            for path in fixed_documents(directory):
-                record = fixed_record(states, path)
-                with record.open("x") as stream:
-                    json.dump({"page": 1, "spread": True, "fit_page": True,
-                               "scroll": [1_000_000, 1_000_000]}, stream)
-                owned_records.append(record)
-                # The renderer can clamp the former viewport's scroll only after
-                # loading the two visible pages and measuring their actual size.
-                wait_for_spread(record, launch(path))
-                print(f"Opened {path.suffix} and restored pages 2–3", flush=True)
+            for path in docs:
+                check_spread(path, lock=system == "Windows" and path.suffix == ".cbz")
         finally:
             for process in owned_processes:
                 if process.poll() is None:
