@@ -6,14 +6,19 @@ fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.
 }
 
-fn measure(document: &Document, page: usize) -> Result<(), String> {
+fn measure(document: &Document, page: usize, progressive: bool) -> Result<(), String> {
     let start = Instant::now();
     let [width, height] = document.page_size(page)?;
     let longest = width.max(height);
     let edge = ((longest * 984. / width / 64.).ceil() * 64.)
         .min(longest * (8_000_000. / (width * height)).sqrt())
         .clamp(1., 4096.) as u16;
-    let image = document.render(page, edge)?;
+    let mut first = None;
+    let image = if progressive {
+        document.render_with_preview(page, edge, |_| first = Some(elapsed_ms(start)))?
+    } else {
+        document.render(page, edge)?
+    };
     if image.rgba.is_empty() || image.rgba.len() != image.width * image.height * 4 {
         return Err("Invalid raster dimensions".into());
     }
@@ -21,8 +26,9 @@ fn measure(document: &Document, page: usize) -> Result<(), String> {
     let start = Instant::now();
     let bytes = document.text(page)?.len();
     println!(
-        "{},{edge},{render:.3},{:.3},{bytes}",
+        "{},{edge},{:.3},{render:.3},{:.3},{bytes}",
         page + 1,
+        first.unwrap_or(render),
         elapsed_ms(start)
     );
     Ok(())
@@ -30,7 +36,7 @@ fn measure(document: &Document, page: usize) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--all | PAGE ...]";
+    let usage = "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--preview] [--all | PAGE ...]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let path = args.next().ok_or(usage)?;
     let start = Instant::now();
@@ -52,6 +58,8 @@ fn main() -> Result<(), String> {
         document.contents().len(),
         elapsed_ms(start)
     );
+    let mut args = args.peekable();
+    let progressive = args.next_if(|arg| arg == "--preview").is_some();
     let arguments: Vec<_> = args.collect();
     let pages = if arguments.is_empty() {
         let mut sample = vec![
@@ -77,10 +85,10 @@ fn main() -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    println!("page,long_edge_px,render_ms,text_ms,text_bytes");
+    println!("page,long_edge_px,first_raster_ms,final_raster_ms,text_ms,text_bytes");
     let mut errors = 0;
     for page in pages {
-        if let Err(message) = measure(&document, page) {
+        if let Err(message) = measure(&document, page, progressive) {
             errors += 1;
             eprintln!("Page {}: {message}", page + 1);
         }

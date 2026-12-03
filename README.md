@@ -39,6 +39,8 @@ Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed 
 
 EPUB pagination measures the available space. Changing type size or window size keeps your text location visible. The reader supports headings, bold, italics, internal links, and raster and SVG illustrations. Illustrations get their own reading area. Publisher CSS, fixed-layout EPUB, DRM and complex table layouts are outside this release. Comics support JPEG, PNG, WebP, GIF (first frame) and BMP.
 
+The [0.2.0 performance report](docs/performance-0.2.0.md) covers large books, searches, cold Android launches and solid RAR seeks.
+
 ## Local reading state
 
 Desktop position records are small JSON files keyed by canonical file path. Moving or renaming a book gives it a new record. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.

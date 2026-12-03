@@ -86,7 +86,14 @@ impl Page {
     }
 }
 
-type RenderResult = (Range<usize>, Result<Vec<Raster>>);
+enum RenderUpdate {
+    Page(Raster),
+    Finished(Range<usize>, Result<()>),
+}
+
+fn native_image(raster: reader_pdf::Raster) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([raster.width, raster.height], &raster.rgba)
+}
 
 struct Match {
     page: usize,
@@ -97,7 +104,7 @@ struct Match {
 #[derive(Default)]
 pub struct FixedPages {
     cache: BTreeMap<usize, Page>,
-    job: Option<mpsc::Receiver<RenderResult>>,
+    job: Option<mpsc::Receiver<RenderUpdate>>,
     failed: Option<Range<usize>>,
     found: Option<Match>,
     finding: Option<mpsc::Receiver<Match>>,
@@ -184,35 +191,38 @@ impl FixedPages {
             fit_page: pos.fit_page,
             zoom: pos.zoom,
         };
-        if let Some(job) = &self.job {
+        while let Some(job) = &self.job {
             match job.try_recv() {
-                Ok((requested, result)) => {
+                Ok(RenderUpdate::Page(raster)) => {
+                    if raster.image.is_err()
+                        && self
+                            .cache
+                            .get(&raster.page)
+                            .is_some_and(|p| p.texture.is_ok())
+                    {
+                        // A readable lower-resolution raster survives a failed refinement.
+                        self.cache.get_mut(&raster.page).unwrap().edge = usize::MAX;
+                        continue;
+                    }
+                    self.cache.insert(
+                        raster.page,
+                        Page {
+                            size: raster.size,
+                            edge: raster.edge,
+                            texture: raster.image.map(|image| {
+                                ctx.load_texture("page", image, egui::TextureOptions::LINEAR)
+                            }),
+                        },
+                    );
+                    self.trim(&visible);
+                }
+                Ok(RenderUpdate::Finished(requested, result)) => {
                     self.job = None;
-                    match result {
-                        Ok(images) => {
-                            for raster in images {
-                                self.cache.insert(
-                                    raster.page,
-                                    Page {
-                                        size: raster.size,
-                                        edge: raster.edge,
-                                        texture: raster.image.map(|image| {
-                                            ctx.load_texture(
-                                                "page",
-                                                image,
-                                                egui::TextureOptions::LINEAR,
-                                            )
-                                        }),
-                                    },
-                                );
-                            }
-                            self.trim(&visible);
-                        }
-                        Err(message) if requested == visible => {
+                    if requested == visible {
+                        if let Err(message) = result {
                             self.failed = Some(requested);
                             return Err(message);
                         }
-                        Err(_) => (),
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -220,7 +230,7 @@ impl FixedPages {
                     self.failed = Some(visible.clone());
                     return Err("The page renderer stopped".into());
                 }
-                Err(mpsc::TryRecvError::Empty) => (),
+                Err(mpsc::TryRecvError::Empty) => break,
             }
         }
         let sizes: Vec<_> = visible
@@ -307,6 +317,10 @@ impl FixedPages {
         let ctx = ctx.clone();
         let path = path.to_owned();
         std::thread::spawn(move || {
+            let emit = |page| {
+                let _ = tx.send(RenderUpdate::Page(page));
+                ctx.request_repaint();
+            };
             let result = (|| {
                 if let Some(engine) = engine {
                     let doc = engine.lock().map_err(|e| e.to_string())?;
@@ -319,18 +333,30 @@ impl FixedPages {
                             )
                         })
                         .collect();
-                    return Ok(rasterize(
+                    rasterize(
                         visible.clone(),
                         sizes,
                         &cache,
                         view,
                         true,
-                        |page, edge| {
-                            doc.render(page, edge as u16).map(|r| {
-                                ColorImage::from_rgba_unmultiplied([r.width, r.height], &r.rgba)
-                            })
+                        |page, edge, size| {
+                            let image = if cache.contains_key(&page) {
+                                doc.render(page, edge as u16)
+                            } else {
+                                doc.render_with_preview(page, edge as u16, |image| {
+                                    emit(Raster {
+                                        page,
+                                        size,
+                                        edge: image.width.max(image.height),
+                                        image: Ok(native_image(image)),
+                                    });
+                                })
+                            };
+                            image.map(native_image)
                         },
-                    ));
+                        emit,
+                    );
+                    return Ok(());
                 }
                 if let Some(comic) = comic {
                     let mut sources = BTreeMap::new();
@@ -350,37 +376,38 @@ impl FixedPages {
                             Ok(size * (2048. / size.max_elem()).min(1.))
                         })
                         .collect();
-                    return Ok(rasterize(
+                    rasterize(
                         visible.clone(),
                         sizes,
                         &cache,
                         view,
                         false,
-                        |page, edge| {
+                        |page, edge, _| {
                             let bytes = match sources.remove(&page) {
                                 Some(bytes) => bytes,
                                 None => comic.page_bytes(page)?,
                             };
                             comic::decode(&bytes, edge)
                         },
-                    ));
+                        emit,
+                    );
+                    return Ok(());
                 }
-                let mut rasters = Vec::new();
                 for page in visible.clone().filter(|i| !cache.contains_key(i)) {
                     let image = Pdf::render(&path, page);
                     let size = image.as_ref().map_or(egui::vec2(612., 792.), |image| {
                         egui::vec2(image.size[0] as f32, image.size[1] as f32)
                     });
-                    rasters.push(Raster {
+                    emit(Raster {
                         page,
                         size,
                         edge: usize::MAX,
                         image,
                     });
                 }
-                Ok(rasters)
+                Ok(())
             })();
-            let _ = tx.send((visible, result));
+            let _ = tx.send(RenderUpdate::Finished(visible, result));
             ctx.request_repaint();
         });
     }
@@ -393,8 +420,9 @@ fn rasterize(
     cache: &BTreeMap<usize, (Vec2, usize)>,
     view: View,
     pdf: bool,
-    mut render: impl FnMut(usize, usize) -> Result<ColorImage>,
-) -> Vec<Raster> {
+    mut render: impl FnMut(usize, usize, Vec2) -> Result<ColorImage>,
+    emit: impl Fn(Raster),
+) {
     let fallback = measurements
         .iter()
         .find_map(|value| value.as_ref().ok().copied())
@@ -404,25 +432,23 @@ fn rasterize(
         .map(|value| value.as_ref().copied().unwrap_or(fallback))
         .collect();
     let scale = view.scale(&sizes, pdf);
-    let mut rasters = Vec::new();
     for ((page, measurement), size) in visible.zip(measurements).zip(sizes) {
         let edge = view.raster_edge(size, scale);
         if cache.get(&page).is_some_and(|(_, prev)| *prev >= edge) {
             continue;
         }
-        let image = measurement.and_then(|_| render(page, edge));
+        let image = measurement.and_then(|_| render(page, edge, size));
         let complete = match &image {
             Err(_) => true,
             Ok(image) => !pdf && image.size[0].max(image.size[1]) < edge,
         };
-        rasters.push(Raster {
+        emit(Raster {
             page,
             size,
             edge: if complete { usize::MAX } else { edge },
             image,
         });
     }
-    rasters
 }
 
 #[cfg(test)]

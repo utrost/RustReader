@@ -73,3 +73,28 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     }
     assert!(pdf.text(3).is_err());
 }
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn many_gradient_fills_publish_one_preview_and_the_exact_full_size_raster() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = reader_pdf::desktop_library().unwrap();
+    let library = root.join("target/release").join(name.file_name().unwrap());
+    let book = Document::from_file(
+        File::open(root.join("tests/fixtures/gradients.pdf")).unwrap(),
+        &library,
+    )
+    .unwrap();
+    let mut preview = None;
+    let full = book
+        .render_with_preview(0, 1024, |image| preview = Some(image))
+        .unwrap();
+    let first = preview.expect("complete gradient preview");
+    assert_eq!((first.width, first.height), (512, 512));
+    assert_ne!(
+        &first.rgba[..4],
+        &first.rgba[(first.width - 1) * 4..first.width * 4]
+    );
+    assert_eq!((full.width, full.height), (1024, 1024));
+    assert!(full.rgba == book.render(0, 1024).unwrap().rgba);
+}

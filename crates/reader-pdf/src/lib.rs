@@ -122,7 +122,43 @@ impl Document {
     }
 
     pub fn render(&self, index: usize, longest_edge: u16) -> Result<Raster> {
+        Self::raster(&self.page(index)?, longest_edge)
+    }
+
+    /// Show a readable raster first on pages containing thousands of gradient
+    /// fills. Keep one parsed page alive for both passes so refinement neither
+    /// reparses the display list nor replaces the requested final resolution.
+    pub fn render_with_preview(
+        &self,
+        index: usize,
+        longest_edge: u16,
+        preview: impl FnOnce(Raster),
+    ) -> Result<Raster> {
         let page = self.page(index)?;
+        if longest_edge >= 1024 {
+            let objects = page.objects();
+            let count = objects.len();
+            if count >= 4096 {
+                // Sample across the display list. Many ordinary path or text
+                // objects can be costly to parse yet inexpensive to rasterize.
+                let shades = (0..16)
+                    .filter(|&i| {
+                        objects
+                            .get((count / 16) * i)
+                            .is_ok_and(|object| object.object_type() == PdfPageObjectType::Shading)
+                    })
+                    .count();
+                if shades >= 4 {
+                    if let Ok(image) = Self::raster(&page, (longest_edge / 2).min(768)) {
+                        preview(image);
+                    }
+                }
+            }
+        }
+        Self::raster(&page, longest_edge)
+    }
+
+    fn raster(page: &PdfPage<'_>, longest_edge: u16) -> Result<Raster> {
         let edge = page.width().value.max(page.height().value);
         if edge <= 0.0 || !edge.is_finite() {
             return Err("Invalid PDF page dimensions".into());
