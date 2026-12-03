@@ -55,4 +55,4 @@ cargo run --release --locked -p reader-pdf --example pdf-timings -- \
   target/release/libpdfium.so "/path/to/book.pdf" --all > pages.csv
 ```
 
-Android's separate instrumentation package measures real navigation, spreads, reflow, touch gestures and resume. It includes a test file provider for opening seekable files and pipes. Test signatures, sample filenames, and commands are in the [Android guide](../android/README.md).
+Android's separate instrumentation package measures real navigation, spreads, reflow, touch gestures and resume. It includes a test file provider for opening seekable files and pipes. Test signatures, sample filenames, and commands are in the [Android guide](https://github.com/utrost/RustReader/blob/v0.2.0/android/README.md).

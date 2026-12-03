@@ -20,7 +20,7 @@ Windows ships an unsigned executable. The Mac app is ad-hoc signed and unnotariz
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.2.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 

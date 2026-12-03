@@ -10,6 +10,8 @@ mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
 cp "$release/rustreader" "$contents/MacOS/"
 cp "$release/libpdfium.dylib" "$contents/Frameworks/"
 cp -R "$release/pdfium-notices" packaging/notices "$contents/Resources/"
+cp README.md "$contents/Resources/"
+cp -R docs "$contents/Resources/"
 cp packaging/icons/rustreader.icns "$contents/Resources/"
 cp packaging/Info.plist "$contents/Info.plist"
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
