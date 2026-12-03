@@ -28,3 +28,11 @@ jobs:
           name: android-unsigned
           path: android/build/RustReader-unsigned.apk
           if-no-files-found: error
+
+      - name: Build the optional device benchmark
+        run: android/benchmark/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-benchmark-unsigned
+          path: android/build/benchmark-unsigned.apk
+          if-no-files-found: error

@@ -35,7 +35,24 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-The separate instrumentation APK measures the installed reader in a running Android process. Build it with `android/benchmark/package.sh`, sign it with the same key as the app and install both APKs on the test device. Start RustReader once, then stage a PDF or CBZ with at least 23 pages in the app-specific files folder. For example
+Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.2.0/RustReader-0.2.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.2.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+
+```sh
+adb install -r /path/to/RustReader-android.apk
+adb install -r RustReader-benchmark.apk
+python3 device.py --csv tablet.csv /path/to/book.pdf /path/to/comic.cbz
+python3 device.py --csv boox.csv /path/to/novel.epub
+```
+
+On Windows use `py -3` in place of `python3`. With multiple connected devices, use `adb -s SERIAL install ...` and `device.py --serial SERIAL ...`. Each PDF, CBZ or CBR needs at least 23 pages. Each EPUB needs at least 20 readable pages. The script runs three trials per book, prints means and maxima, and can write observations with the device model, Android version, ABI and viewport. The CSV identifies each book by format and its position in the command line. Staging copies travel over USB before timing begins. The script reserves a temporary filename for each format, preserves existing files and removes its own copies on exit. The Android runner restores the app's previous last-book setting.
+
+If a cable disconnects during a run, reconnect the device and check the reported staging path before retrying. The reserved files are named `benchmark.epub`, `benchmark.pdf`, `benchmark.cbz` or `benchmark.cbr` under the reader's external `files` directory. Once a stopped run's temporary copy is removed, its empty `.rustreader-device-benchmark` directory can be removed with `adb shell rmdir`.
+
+The timings cover opening an activity in an existing reader process, jumping or turning to page 20, changing spread or type size, and reopening the saved location. On EPUB, reaching page 20 means nineteen successive page turns. E-ink panel refresh needs a separate physical measurement.
+
+### Run instrumentation directly
+
+For a source build, run `android/benchmark/package.sh`, sign the test APK with the same key as your reader APK and install both. Start RustReader once, then stage a PDF or CBZ with at least 23 pages in the app-specific files folder. For example
 
 ```sh
 adb shell mkdir -p /sdcard/Android/data/org.rustreader.app/files
