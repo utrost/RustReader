@@ -1,8 +1,10 @@
 """Verify document opening through the packaged reader on a graphical test host."""
 import argparse
+import ctypes
 import json
 import os
 import platform
+import signal
 import subprocess
 import tempfile
 import time
@@ -38,6 +40,18 @@ def wait_for_position(directory, spine, previous, process):
     raise RuntimeError(f"no saved passage for {spine} in {directory}")
 
 
+def bundle_processes(executable):
+    """Match the kernel-reported executable path, even when macOS supplies document arguments."""
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    pids = subprocess.check_output(["ps", "-A", "-o", "pid="], text=True)
+    found = set()
+    for pid in map(int, pids.split()):
+        path = ctypes.create_string_buffer(4096)
+        if libproc.proc_pidpath(pid, path, len(path)) > 0 and os.fsdecode(path.value) == str(executable):
+            found.add(pid)
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reader", type=Path, help="path to the packaged executable or .app")
@@ -53,6 +67,9 @@ def main():
         else:
             env["XDG_DATA_HOME"] = str(directory / "data")
             states = directory / "data/rustreader/positions"
+        if system == "Darwin":
+            executable = reader / "Contents/MacOS/rustreader"
+            existing = bundle_processes(executable)
         owned_processes = []
         owned_records = []
         try:
@@ -76,11 +93,12 @@ def main():
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
-            # macOS CI runs on an isolated runner. Only match the executable
-            # inside the particular bundle supplied to this test.
             if system == "Darwin":
-                subprocess.run(["pkill", "-x", "-f", str(reader / "Contents/MacOS/rustreader")],
-                               check=False)
+                for pid in bundle_processes(executable) - existing:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
             for record in owned_records:
                 record.unlink(missing_ok=True)
 

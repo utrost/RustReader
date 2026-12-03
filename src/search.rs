@@ -15,8 +15,46 @@ pub struct Hit {
     pub section: usize,
     pub range: std::ops::Range<usize>,
     pub occurrence: usize,
+    pub count: usize,
+    line_end: usize,
     pub label: String,
 }
+impl Hit {
+    pub fn passage(&self, text: &str, pattern: &Regex, number: usize) -> std::ops::Range<usize> {
+        if number == 0 {
+            return self.range.clone();
+        }
+        text.get(self.range.start..self.line_end)
+            .and_then(|line| pattern.find_iter(line).nth(number))
+            .map_or_else(
+                || self.range.clone(),
+                |m| self.range.start + m.start()..self.range.start + m.end(),
+            )
+    }
+}
+
+// Rows group matches from the same printed line or paragraph. Keyboard find
+// still visits individual occurrences, with constant storage per result row.
+pub fn step(
+    hits: &[Hit],
+    current: Option<(usize, usize)>,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    if hits.is_empty() {
+        return None;
+    }
+    match current.filter(|(row, _)| *row < hits.len()) {
+        Some((row, number)) if forward && number + 1 < hits[row].count => Some((row, number + 1)),
+        Some((row, number)) if !forward && number > 0 => Some((row, number - 1)),
+        Some((row, _)) if forward => Some(((row + 1) % hits.len(), 0)),
+        None if forward => Some((0, 0)),
+        previous => {
+            let row = (previous.map_or(0, |p| p.0) + hits.len() - 1) % hits.len();
+            Some((row, hits[row].count - 1))
+        }
+    }
+}
+
 pub type Hits = Vec<Hit>;
 
 #[derive(Default)]
@@ -87,13 +125,16 @@ fn lines(text: &str, index: usize, label: &str, pattern: &Regex) -> Hits {
         let mut matches = pattern.find_iter(line);
         if let Some(found) = matches.next() {
             let snippet: String = line[found.start()..].trim_end().chars().take(55).collect();
+            let count = 1 + matches.count();
             hits.push(Hit {
                 section: index,
                 range: start + found.start()..start + found.end(),
                 occurrence,
+                count,
+                line_end: start + line.len(),
                 label: format!("{label} · {snippet}"),
             });
-            occurrence += 1 + matches.count();
+            occurrence += count;
         }
         start += line.len();
     }
@@ -195,6 +236,24 @@ fn search_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn next_and_previous_visit_repeated_words_in_one_line_and_wrap() {
+        let term = Regex::new("(?i)grün").unwrap();
+        let text = "Grün, grün und GRÜN.\nWieder grün.";
+        let hits = lines(text, 0, "One", &term);
+        let mut selected = None;
+        for expected in [(0, 0), (0, 1), (0, 2), (1, 0), (0, 0)] {
+            selected = step(&hits, selected, true);
+            assert_eq!(selected, Some(expected));
+            let (row, number) = expected;
+            assert_eq!(
+                text[hits[row].passage(text, &term, number)].to_lowercase(),
+                "grün"
+            );
+        }
+        assert_eq!(step(&hits, selected, false), Some((1, 0)));
+        assert_eq!(hits[1].occurrence, 3);
+    }
     #[test]
     fn search_offsets_address_utf8_text_and_preserve_page_numbers() {
         let text = "Frühling\nGroße Bäume blühen.\n";

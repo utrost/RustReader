@@ -1,6 +1,6 @@
 # RustReader for Android
 
-Install the signed beta APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
+Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
 ## Read on an e-ink device
 
@@ -35,7 +35,7 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-The separate instrumentation APK measures the installed reader in a running Android process. Build it with `android/benchmark/package.sh`, sign it with the same key as the app and install both APKs on the test device. Start RustReader once, then stage a PDF or CBZ with at least 23 pages in the app-specific files folder. For example:
+The separate instrumentation APK measures the installed reader in a running Android process. Build it with `android/benchmark/package.sh`, sign it with the same key as the app and install both APKs on the test device. Start RustReader once, then stage a PDF or CBZ with at least 23 pages in the app-specific files folder. For example
 
 ```sh
 adb shell mkdir -p /sdcard/Android/data/org.rustreader.app/files
@@ -44,3 +44,17 @@ adb shell am instrument -w -e file benchmark.pdf org.rustreader.benchmark/org.ru
 ```
 
 The runner resets only the dedicated benchmark document's position. It reports three trials of activity open, jump to page 20, enable pages 20–21, turn to 22–23 and reopen the saved spread. Timings end when the expected page images have been assigned to the view. Report device, storage and cache conditions alongside results. BOOX physical refresh latency needs a separate hardware measurement.
+
+For a longer test, stage several books named `benchmark.pdf`, `benchmark-1.pdf`, `benchmark.cbz` or `benchmark-1.cbz` in the same folder. The endurance run changes files, opens and restores spreads, and reports process memory and open file descriptors. The gesture test generates its own small documents and checks page colors, two-finger pinch, rotation and the last unpaired page.
+
+```sh
+adb shell am instrument -w -e mode gestures org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
+adb shell am instrument -w -e mode endurance -e minutes 60 org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
+```
+
+For EPUB timings stage `benchmark.epub` with at least twenty readable pages. An endurance run can also cycle through `benchmark-1.epub` to `benchmark-5.epub`. It changes type size and verifies the saved text or illustration anchor after closing and reopening.
+
+```sh
+adb shell am instrument -w org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
+adb shell am instrument -w -e mode endurance -e minutes 30 org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
+```

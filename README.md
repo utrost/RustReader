@@ -33,15 +33,15 @@ The desktop app also accepts a dropped file or a path on the command line.
 | Book details | Contributors, identifiers, languages, subjects, descriptions, refinements and custom fields | Document information, custom properties and XMP fields | Embedded ComicInfo.xml fields |
 | Resume | Chapter, text offset or illustration and type size | Page, spread, zoom, fit and scroll | Page, spread, zoom, fit and scroll |
 
-Use the arrow keys to turn pages on desktop. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. Scanned PDFs require an existing text layer for text search.
+On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and Ctrl+F focuses Find. Use Command on a Mac. Enter runs the search, F3 and Shift+F3 visit the next and previous occurrence, and Escape closes the panel. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. Scanned PDFs require an existing text layer for text search.
 
-Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file.
+Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file. If a scan is damaged, its printed page number and the readable facing page remain visible.
 
 EPUB pagination measures the available space. Changing type size or window size keeps your text location visible. The reader supports headings, bold, italics, internal links, and raster and SVG illustrations. Illustrations get their own reading area. Publisher CSS, fixed-layout EPUB, DRM and complex table layouts are outside this release. Comics support JPEG, PNG, WebP, GIF (first frame) and BMP.
 
 ## Local reading state
 
-Desktop position records are small JSON files keyed by canonical file path. Moving or renaming a book gives it a new record. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
+Desktop position records are small JSON files keyed by canonical file path. Moving or renaming a book gives it a new record. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
 
 | Platform | Position directory |
 | --- | --- |

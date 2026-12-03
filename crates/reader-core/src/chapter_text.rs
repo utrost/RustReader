@@ -2,7 +2,7 @@ use super::{content, illustration, navigation, Chapter, Figure, Link};
 use roxmltree::Node;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash)]
 pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
@@ -10,7 +10,7 @@ pub struct TextStyle {
     pub link: Option<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
