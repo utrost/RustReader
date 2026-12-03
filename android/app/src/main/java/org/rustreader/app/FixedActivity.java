@@ -21,6 +21,8 @@ public final class FixedActivity extends Activity
   private FixedPosition position;
   private volatile int ticket;
   private boolean ready;
+  private java.util.function.Consumer<org.json.JSONArray> updateFields;
+  private boolean inspectingComic;
   private volatile android.util.Size viewport;
   private FixedDocument.PageImage[] openingImages;
   private android.util.Size openingSize;
@@ -72,7 +74,7 @@ public final class FixedActivity extends Activity
         "Details",
         () -> {
           if (tools != null) tools.inspect(false, document.name);
-          else if (document != null) BookDetails.show(this, document.name, document.fields);
+          else if (document != null) inspectComic();
         });
     button(
         top,
@@ -178,6 +180,40 @@ public final class FixedActivity extends Activity
         || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
   }
 
+  private void inspectComic() {
+    FixedDocument book = document;
+    if (!book.deferredFields) {
+      BookDetails.show(this, book.name, book.fields);
+      return;
+    }
+    updateFields = BookDetails.show(this, book.name, book.fields, true);
+    if (inspectingComic) return;
+    inspectingComic = true;
+    new Thread(
+            () -> {
+              try {
+                org.json.JSONArray fields = book.readComicDetails();
+                runOnUiThread(
+                    () -> {
+                      if (isDestroyed() || isFinishing()) return;
+                      inspectingComic = false;
+                      book.deferredFields = false;
+                      book.fields = fields;
+                      updateFields.accept(fields);
+                      updateFields = null;
+                    });
+              } catch (Exception e) {
+                runOnUiThread(
+                    () -> {
+                      inspectingComic = false;
+                      if (!isDestroyed() && !isFinishing()) error(e);
+                    });
+              }
+            },
+            "comic details")
+        .start();
+  }
+
   private void pick() {
     startActivityForResult(DocumentAccess.picker(), 1);
   }
@@ -265,7 +301,12 @@ public final class FixedActivity extends Activity
     else view.show(first, images, position.zoom, position.x, position.y, position.fitPage);
     ready = true;
     status.setText((first + 1) + (last > first + 1 ? "–" + last : "") + " of " + position.count);
-    view.setContentDescription("Page " + status.getText());
+    String description = "Page " + status.getText();
+    for (int i = 0; i < images.length; i++) {
+      if (images[i].bitmap == null)
+        description += " · Page " + (first + i + 1) + " could not be read";
+    }
+    view.setContentDescription(description);
     moved();
   }
 

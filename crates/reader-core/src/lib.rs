@@ -2,6 +2,7 @@ mod chapter_text;
 pub mod comic;
 mod metadata;
 mod navigation;
+mod solid;
 pub use chapter_text::{Span, TextStyle};
 pub use navigation::{Link, TocEntry};
 mod illustration;

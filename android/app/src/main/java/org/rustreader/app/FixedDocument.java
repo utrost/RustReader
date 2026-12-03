@@ -32,7 +32,8 @@ final class FixedDocument implements Closeable {
   private final Map<Integer, Size> dimensions = new HashMap<>();
   final int count;
   final String name;
-  final JSONArray fields;
+  JSONArray fields;
+  boolean deferredFields;
   final String identity;
 
   FixedDocument(Context context, Uri uri) throws Exception {
@@ -56,16 +57,17 @@ final class FixedDocument implements Closeable {
         // reopening /proc/self/fd for the path-based archive decoder.
         boolean zip = "cbz".equals(kind);
         try {
-          comic = Native.openComic(fd.getFd(), zip);
+          comic = Native.openComic(fd.getFd(), zip, context.getCacheDir().getAbsolutePath());
         } catch (IOException first) {
           if (zip
               || (!first.getMessage().contains("denied") && !first.getMessage().contains("open")))
             throw first;
           try (ParcelFileDescriptor cached = DocumentAccess.open(context, uri, true)) {
-            comic = Native.openComic(cached.getFd(), "cbz".equals(kind));
+            comic = Native.openComic(cached.getFd(), zip, context.getCacheDir().getAbsolutePath());
           }
         }
-        JSONObject info = new JSONObject(Native.comicInfo(comic));
+        JSONObject info = new JSONObject(Native.comicInfo(comic, false));
+        deferredFields = info.optBoolean("pending");
         count = info.getInt("count");
         metadata = info.getJSONArray("fields");
       }
@@ -79,6 +81,34 @@ final class FixedDocument implements Closeable {
 
   PageImage[] render(int first, int end, int width, int height, float zoom, boolean fitPage)
       throws IOException {
+    try {
+      return renderPages(first, end, width, height, zoom, fitPage);
+    } catch (IOException | RuntimeException failure) {
+      // Preserve printed page numbers and a readable facing page if a member
+      // is missing or damaged. Only this recovery path decodes pages separately.
+      if (end == first + 1) return new PageImage[] {unavailable(first)};
+      PageImage[] pages = new PageImage[end - first];
+      for (int page = first; page < end; page++) {
+        try {
+          pages[page - first] =
+              renderPages(page, page + 1, Math.max(1, width / pages.length), height, zoom, fitPage)[
+                  0];
+        } catch (IOException | RuntimeException unreadable) {
+          pages[page - first] = unavailable(page);
+        }
+      }
+      return pages;
+    }
+  }
+
+  private PageImage unavailable(int page) {
+    Size size = dimensions.get(page);
+    if (size == null) size = new Size(612, 792);
+    return new PageImage(null, logicalWidth(size), logicalHeight(size));
+  }
+
+  private PageImage[] renderPages(
+      int first, int end, int width, int height, float zoom, boolean fitPage) throws IOException {
     visible.keySet().removeIf(p -> p < first || p >= end);
     PageImage[] result = new PageImage[end - first];
     byte[][] sources = new byte[result.length][];
@@ -182,6 +212,10 @@ final class FixedDocument implements Closeable {
     if (bitmap == null) throw new IOException("Could not decode comic page " + (index + 1));
     bitmap.prepareToDraw();
     return new PageImage(bitmap, logicalWidth(size), logicalHeight(size));
+  }
+
+  JSONArray readComicDetails() throws Exception {
+    return new JSONObject(Native.comicInfo(comic, true)).getJSONArray("fields");
   }
 
   ParcelFileDescriptor takeTextDescriptor() {

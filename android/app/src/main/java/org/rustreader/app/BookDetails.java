@@ -18,20 +18,33 @@ import org.json.JSONArray;
 
 final class BookDetails {
   static void show(Activity activity, String file, JSONArray fields) {
-    ArrayList<String[]> values = new ArrayList<>();
+    show(activity, file, fields, false);
+  }
+
+  private static void populate(ArrayList<String[]> values, String file, JSONArray fields) {
+    values.clear();
     for (int i = 0; i < fields.length(); i++) {
       JSONArray pair = fields.optJSONArray(i);
       if (pair != null) values.add(new String[] {pair.optString(0), pair.optString(1)});
     }
     values.add(new String[] {"File", file});
+  }
+
+  static java.util.function.Consumer<JSONArray> show(
+      Activity activity, String file, JSONArray fields, boolean loading) {
+    ArrayList<String[]> values = new ArrayList<>();
+    populate(values, file, fields);
     LinearLayout body = new LinearLayout(activity);
     body.setOrientation(LinearLayout.VERTICAL);
     body.setFocusableInTouchMode(true);
     int margin = dp(activity, 16);
     body.setPadding(margin, 0, margin, 0);
     FieldList data = new FieldList(activity, values);
-    if (values.size() > 6) {
-      EditText filter = new EditText(activity);
+    TextView progress = new TextView(activity);
+    progress.setText("Reading ComicInfo.xml…");
+    if (loading) body.addView(progress);
+    EditText filter = new EditText(activity);
+    if (values.size() > 6 || loading) {
       filter.setSingleLine(true);
       filter.setHint("Filter fields");
       body.addView(filter);
@@ -70,6 +83,13 @@ final class BookDetails {
     } else {
       window.setLayout(width - dp(activity, 24), WindowManager.LayoutParams.MATCH_PARENT);
     }
+    return updated -> {
+      if (!dialog.isShowing()) return;
+      populate(values, file, updated);
+      progress.setVisibility(View.GONE);
+      filter.setVisibility(values.size() > 6 ? View.VISIBLE : View.GONE);
+      data.filter(filter.getText().toString());
+    };
   }
 
   private static int dp(Context context, int size) {

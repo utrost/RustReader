@@ -11,6 +11,7 @@ final class SpreadView extends View {
   private float[] boxes = {};
   private int first, markedPage = -1;
   private boolean reveal;
+  private final Paint unavailable = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final ScaleGestureDetector pinch;
   private final GestureDetector gestures;
   private FixedDocument.PageImage[] pages = {};
@@ -35,6 +36,8 @@ final class SpreadView extends View {
   SpreadView(Context context, Listener listener) {
     super(context);
     this.listener = listener;
+    unavailable.setTextSize(15 * getResources().getDisplayMetrics().scaledDensity);
+    unavailable.setTextAlign(Paint.Align.CENTER);
     marker.setColor(0x70ffc11f);
     setBackgroundColor(0xffdeded8);
     pinch =
@@ -227,7 +230,16 @@ final class SpreadView extends View {
     for (FixedDocument.PageImage image : pages) {
       float right = left + image.width * factor;
       rect.set(left, top, right, top + image.height * factor);
-      canvas.drawBitmap(image.bitmap, null, rect, paint);
+      if (image.bitmap == null) {
+        unavailable.setColor(android.graphics.Color.WHITE);
+        canvas.drawRect(rect, unavailable);
+        unavailable.setColor(android.graphics.Color.DKGRAY);
+        float x = (Math.max(0, left) + Math.min(getWidth(), right)) / 2f;
+        float y = (Math.max(0, top) + Math.min(getHeight(), rect.bottom)) / 2f;
+        canvas.drawText("Page " + (index + 1) + " could not be read", x, y, unavailable);
+      } else {
+        canvas.drawBitmap(image.bitmap, null, rect, paint);
+      }
       if (index++ == markedPage) {
         for (int i = 0; i + 3 < boxes.length; i += 4) {
           setBox(i, left, top, rect.width(), rect.height());

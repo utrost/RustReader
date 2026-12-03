@@ -16,9 +16,9 @@ final class Native {
   static native float[] pdfMatch(long book, int page, String term, int occurrence)
       throws IOException;
 
-  static native long openComic(int fd, boolean zip) throws IOException;
+  static native long openComic(int fd, boolean zip, String cache) throws IOException;
 
-  static native String comicInfo(long book) throws IOException;
+  static native String comicInfo(long book, boolean details) throws IOException;
 
   static native byte[] comicPage(long book, int index) throws IOException;
 

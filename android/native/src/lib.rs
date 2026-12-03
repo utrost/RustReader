@@ -162,14 +162,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_pages(
     deliver(&mut env, result)
 }
 
-static COMICS: LazyLock<Mutex<HashMap<i64, (Comic, Option<OwnedFd>)>>> =
-    LazyLock::new(Default::default);
+type ComicSession = std::sync::Arc<(Comic, Option<OwnedFd>)>;
+static COMICS: LazyLock<Mutex<HashMap<i64, ComicSession>>> = LazyLock::new(Default::default);
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_openComic(
     mut env: JNIEnv,
     _: JClass,
     fd: jint,
     zip: jni::sys::jboolean,
+    cache: jni::objects::JString,
 ) -> jlong {
     let result = (|| {
         if fd < 0 {
@@ -183,29 +184,47 @@ pub extern "system" fn Java_org_rustreader_app_Native_openComic(
             (Comic::from_zip(owned.into())?, None)
         } else {
             let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", owned.as_raw_fd()));
-            (Comic::from_rar(&path)?, Some(owned))
+            let cache: String = env.get_string(&cache).map_err(|e| e.to_string())?.into();
+            (
+                Comic::from_rar_cached(&path, Some(std::path::Path::new(&cache)))?,
+                Some(owned),
+            )
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         COMICS
             .lock()
             .map_err(|_| "Comic lock unavailable")?
-            .insert(id, session);
+            .insert(id, std::sync::Arc::new(session));
         Ok(id)
     })();
     deliver(&mut env, result)
 }
 fn with_comic<T>(id: i64, f: impl FnOnce(&Comic) -> Result<T, String>) -> Result<T, String> {
-    let comics = COMICS.lock().map_err(|_| "Comic lock unavailable")?;
-    f(&comics.get(&id).ok_or("Comic is closed")?.0)
+    let session = COMICS
+        .lock()
+        .map_err(|_| "Comic lock unavailable")?
+        .get(&id)
+        .cloned()
+        .ok_or("Comic is closed")?;
+    f(&session.0)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_comicInfo(
     mut env: JNIEnv,
     _: JClass,
     id: jlong,
+    details: jni::sys::jboolean,
 ) -> jstring {
     let result = with_comic(id, |c| {
-        Ok(serde_json::json!({"count":c.count(),"fields":c.fields}).to_string())
+        let fields = if details != 0 {
+            c.details()
+        } else {
+            c.known_fields()
+        };
+        Ok(
+            serde_json::json!({"count":c.count(),"fields":fields,"pending":c.details_pending()})
+                .to_string(),
+        )
     })
     .and_then(|s| {
         env.new_string(s)

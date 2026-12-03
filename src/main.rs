@@ -73,7 +73,7 @@ impl Document {
     fn fields(&self) -> &reader_core::Fields {
         match self {
             Self::Pdf(p) => &p.fields,
-            Self::Comic(c) => &c.fields,
+            Self::Comic(c) => c.known_fields(),
             Self::Epub(e) => &e.fields,
         }
     }
@@ -98,6 +98,7 @@ struct Reader {
     figure_offsets: Vec<usize>,
     landing: Option<bool>,
     illustrations: illustrations::Illustrations,
+    comic_details_started: bool,
     pages: Pages,
     legacy_scroll: f32,
     fixed: fixed::FixedPages,
@@ -109,8 +110,9 @@ impl Reader {
     fn open(path: &Path) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
-        let statefile = ProjectDirs::from("", "RustReader", "RustReader")
-            .ok_or("Could not locate application data folder")?
+        let dirs = ProjectDirs::from("", "RustReader", "RustReader")
+            .ok_or("Could not locate application data folder")?;
+        let statefile = dirs
             .data_local_dir()
             .join("positions")
             .join(format!("{hash:x}.json"));
@@ -128,7 +130,10 @@ impl Reader {
         {
             "epub" => Document::Epub(Epub::open(&path)?),
             "pdf" => Document::Pdf(Pdf::open(&path)?),
-            "cbr" | "cbz" => Document::Comic(std::sync::Arc::new(Comic::open(&path)?)),
+            "cbr" | "cbz" => Document::Comic(std::sync::Arc::new(Comic::open_cached(
+                &path,
+                Some(dirs.cache_dir()),
+            )?)),
             _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),
         };
         let fields = doc.fields();
@@ -155,6 +160,7 @@ impl Reader {
             highlight: None,
             figure_offsets: Vec::new(),
             illustrations: Default::default(),
+            comic_details_started: false,
             landing: fresh.then_some(true),
             pages: Pages::default(),
             legacy_scroll: 0.,
@@ -602,13 +608,26 @@ impl eframe::App for App {
             return;
         };
         if self.details {
-            if let Document::Pdf(p) = &mut r.doc {
-                p.load_details(ctx)
+            match &mut r.doc {
+                Document::Pdf(p) => p.load_details(ctx),
+                Document::Comic(c) if c.details_pending() && !r.comic_details_started => {
+                    r.comic_details_started = true;
+                    let book = c.clone();
+                    let wake = ctx.clone();
+                    std::thread::spawn(move || {
+                        book.details();
+                        wake.request_repaint();
+                    });
+                }
+                _ => (),
             }
             egui::SidePanel::right("details")
                 .default_width(260.)
                 .show(ctx, |ui| {
                     ui.heading("Book details");
+                    if matches!(&r.doc, Document::Comic(c) if c.details_pending()) {
+                        ui.label("Reading ComicInfo.xml…");
+                    }
                     ui.separator();
                     let fields = r.doc.fields();
                     if fields.len() > 6 {
