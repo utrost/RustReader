@@ -18,6 +18,11 @@ final class SpreadView extends View {
   private float zoom = 1, scrollX, scrollY, width, height;
   private boolean pinching, dragging, fitPage, reported;
   private float touchZoom;
+  private long pendingTapUp = -1;
+  private float tapX, tapY;
+  private boolean secondTap;
+  private final int doubleTapSlop;
+  private final Runnable confirmTap = this::confirmTap;
 
   interface Listener {
     void turn(boolean forward);
@@ -36,6 +41,7 @@ final class SpreadView extends View {
   SpreadView(Context context, Listener listener) {
     super(context);
     this.listener = listener;
+    doubleTapSlop = ViewConfiguration.get(context).getScaledDoubleTapSlop();
     unavailable.setTextSize(15 * getResources().getDisplayMetrics().scaledDensity);
     unavailable.setTextAlign(Paint.Align.CENTER);
     marker.setColor(0x70ffc11f);
@@ -57,6 +63,24 @@ final class SpreadView extends View {
             new GestureDetector.SimpleOnGestureListener() {
               @Override
               public boolean onDown(MotionEvent e) {
+                secondTap = false;
+                if (pendingTapUp >= 0) {
+                  long gap = e.getEventTime() - pendingTapUp;
+                  float dx = e.getX() - tapX, dy = e.getY() - tapY;
+                  secondTap =
+                      gap >= 0
+                          && gap <= ViewConfiguration.getDoubleTapTimeout()
+                          && dx * dx + dy * dy <= doubleTapSlop * doubleTapSlop;
+                  removeCallbacks(confirmTap);
+                  if (secondTap) {
+                    pendingTapUp = -1;
+                    zoomAt(zoom == 1 ? 2 : 1, tapX, tapY);
+                    listener.moved();
+                    listener.viewportChanged();
+                  } else {
+                    confirmTap();
+                  }
+                }
                 return true;
               }
 
@@ -83,20 +107,16 @@ final class SpreadView extends View {
               }
 
               @Override
-              public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (!pinching) {
-                  float x = e.getX() / Math.max(1, getWidth());
-                  if (x >= 0.4f && x <= 0.6f) listener.toggleControls();
-                  else listener.turn(x >= 0.5f);
-                }
-                return true;
-              }
-
-              @Override
-              public boolean onDoubleTap(MotionEvent e) {
-                zoomAt(zoom == 1 ? 2 : 1, e.getX(), e.getY());
-                listener.moved();
-                listener.viewportChanged();
+              public boolean onSingleTapUp(MotionEvent e) {
+                if (secondTap || pinching) return true;
+                tapX = e.getX();
+                tapY = e.getY();
+                pendingTapUp = e.getEventTime();
+                long timeout = ViewConfiguration.getDoubleTapTimeout();
+                // Queued hardware samples can be delivered in different frames.
+                // Give a late second DOWN time to arrive, then compare event times.
+                long lag = android.os.SystemClock.uptimeMillis() - pendingTapUp;
+                postDelayed(confirmTap, timeout + Math.min(2 * timeout, 2 * Math.max(0, lag)));
                 return true;
               }
             });
@@ -104,6 +124,22 @@ final class SpreadView extends View {
     // can otherwise expire its long-press timer as soon as an old DOWN is
     // delivered, swallowing a real double tap before its queued UP arrives.
     gestures.setIsLongpressEnabled(false);
+    gestures.setOnDoubleTapListener(null);
+  }
+
+  private void confirmTap() {
+    if (pendingTapUp < 0) return;
+    pendingTapUp = -1;
+    float x = tapX / Math.max(1, getWidth());
+    if (x >= 0.4f && x <= 0.6f) listener.toggleControls();
+    else listener.turn(x >= 0.5f);
+  }
+
+  @Override
+  protected void onDetachedFromWindow() {
+    removeCallbacks(confirmTap);
+    pendingTapUp = -1;
+    super.onDetachedFromWindow();
   }
 
   private void zoomAt(float value, float fx, float fy) {

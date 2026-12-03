@@ -1,17 +1,20 @@
 """Verify document opening through the packaged reader on a graphical test host."""
 import argparse
 import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
 import platform
 import shutil
 import signal
+import struct
 import subprocess
 import tempfile
 import time
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 
 
@@ -47,9 +50,14 @@ def fixed_documents(directory):
     for filename in ("atlas.pdf", "pages.cbr"):
         yield Path(shutil.copyfile(fixtures / filename, directory / filename))
     path = directory / "comic.cbz"
-    with zipfile.ZipFile(fixtures / "illustrated.epub") as images, zipfile.ZipFile(path, "w") as archive:
-        for i in range(1, 4):
-            archive.writestr(f"{i}.png", images.read("Book/Images/apple.png"))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    with zipfile.ZipFile(path, "w") as archive:
+        for i, rgb in enumerate(((42, 42, 42), (216, 52, 48), (48, 96, 208)), 1):
+            header = struct.pack(">2I5B", 80, 100, 8, 2, 0, 0, 0)
+            pixels = (b"\0" + bytes(rgb) * 80) * 100
+            archive.writestr(f"{i}.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
     yield path
 
 
@@ -79,6 +87,32 @@ def wait_for_spread(record, process):
             return
         time.sleep(0.1)
     raise RuntimeError(f"the spread never restored its scroll position in {record}")
+
+
+def windows_comic_visible(pid):
+    # Read the composited desktop, so an offscreen render cannot pass the test.
+    user, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    hwnd = user.GetForegroundWindow()
+    owner = wintypes.DWORD()
+    user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+    if owner.value != pid:
+        return False
+    bounds = wintypes.RECT()
+    origin = wintypes.POINT()
+    user.GetClientRect(hwnd, ctypes.byref(bounds))
+    user.ClientToScreen(hwnd, ctypes.byref(origin))
+    dc = user.GetDC(0)
+    try:
+        # The middle of each page is clear of the toolbar, footer and gutters.
+        for fraction, expected in ((.3, (216, 52, 48)), (.7, (48, 96, 208))):
+            pixel = gdi.GetPixel(dc, origin.x + round(bounds.right * fraction),
+                                 origin.y + bounds.bottom // 2)
+            if pixel < 0 or any(abs(((pixel >> (8*i)) & 255) - c) > 5
+                                for i, c in enumerate(expected)):
+                return False
+        return True
+    finally:
+        user.ReleaseDC(0, dc)
 
 
 def bundle_processes(executable):
@@ -118,7 +152,9 @@ def main():
                 # Launch Services delivers subsequent documents to the running app.
                 subprocess.run(["open", "-a", reader, path], check=True)
                 return None
-            process = subprocess.Popen([reader, path], env=env)
+            with (directory / (path.name + ".log")).open("wb") as output:
+                process = subprocess.Popen([reader, path], env=env,
+                                           stdout=output, stderr=subprocess.STDOUT)
             owned_processes.append(process)
             return process
 
@@ -140,16 +176,23 @@ def main():
                 process = launch(path)
             try:
                 wait_for_spread(record, process)
+                if system == "Windows" and path.suffix == ".cbz":
+                    deadline = time.monotonic() + 10
+                    while not windows_comic_visible(process.pid):
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("The red and blue facing pages were not visible")
+                        time.sleep(.1)
             except RuntimeError:
                 print(f"Last position for {path.name}: {record.read_text()}", flush=True)
                 if system == "Windows":
+                    print((directory / (path.name + ".log")).read_text(errors="replace"), flush=True)
                     subprocess.run(["powershell", "-NoProfile", "-Command",
                         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
                         "$r=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "
                         "$i=New-Object Drawing.Bitmap($r.Width,$r.Height); "
                         "$g=[Drawing.Graphics]::FromImage($i); "
                         "$g.CopyFromScreen($r.Location,[Drawing.Point]::Empty,$r.Size); "
-                        "$i.Save('reader-failure.png'); $g.Dispose(); $i.Dispose()"])
+                        "$i.Save((Join-Path $PWD 'reader-failure.png'),[Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $i.Dispose()"])
                 raise
             print(f"Opened {path.suffix} and restored pages 2–3", flush=True)
             return process

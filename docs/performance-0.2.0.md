@@ -77,3 +77,11 @@ cargo run --release --locked -p reader-pdf --example pdf-timings -- \
 ```
 
 Android's separate instrumentation package measures real navigation, spreads, reflow, touch gestures and resume. It includes a test file provider for opening seekable files and pipes. Test signatures, sample filenames, and commands are in the [Android guide](https://github.com/utrost/RustReader/blob/v0.2.0/android/README.md).
+
+The release candidate exposed 6,262 additional metadata fields across 343 PDFs. The remaining 163 kept their previous field counts. The complete field list took 279 ms on average, with a 3,257 ms maximum. In the packaged interface, nine page turns across three recovery cases reached the reference page in 29–94 ms. Six turns reached the page while the panel still showed its loading indicator.
+
+## Release regression checks
+
+The Windows package check opens a three-page CBZ by itself and again with four earlier document windows open. It holds a normal read handle on the saved position across the first autosave, then releases it. The check verifies that the position is updated and that the red second page and blue third page appear side by side. Windows retries a saved-position replacement when another program temporarily holds the file.
+
+The Android gesture suite replays two short taps whose hardware timestamps are 90 ms apart. It delays delivery of the second tap past the system double-tap timeout, as observed during an extended reading session. The check requires a single zoom on the original page. Separate checks cover single-tap page turns, stationary holds, pinch, and reopening a panned spread.

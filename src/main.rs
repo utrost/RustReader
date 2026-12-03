@@ -106,7 +106,7 @@ struct Reader {
     legacy_scroll: f32,
     fixed: fixed::FixedPages,
     restore: bool,
-    dirty: Option<Instant>,
+    save_at: Option<Instant>,
     warning: String,
 }
 impl Reader {
@@ -169,7 +169,7 @@ impl Reader {
             legacy_scroll: 0.,
             fixed: Default::default(),
             restore: true,
-            dirty: None,
+            save_at: None,
             warning: String::new(),
         };
         if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
@@ -203,7 +203,7 @@ impl Reader {
                         .min(self.chapter.legacy_starts.len().saturating_sub(1));
                     self.legacy_scroll = self.pos.scroll[1];
                     self.pos.offset = Some(self.chapter.legacy_offset(self.pos.page));
-                    self.dirty = Some(Instant::now());
+                    self.save_at = Some(Instant::now());
                 }
                 self.pos.spine = Some(e.chapters[self.pos.chapter].0.clone());
                 self.pos.scroll = [0.; 2];
@@ -255,10 +255,10 @@ impl Reader {
     }
 
     fn changed(&mut self) {
-        self.dirty = Some(Instant::now())
+        self.save_at = Some(Instant::now() + Duration::from_millis(350))
     }
     fn save(&mut self) {
-        if self.dirty.is_none() {
+        if self.save_at.is_none() {
             return;
         }
         self.pos.layout = self.pages.snapshot(&self.chapter);
@@ -271,10 +271,21 @@ impl Reader {
             Ok(())
         })();
         self.pos.layout = None;
-        if let Err(e) = result {
-            self.warning = format!("Could not save reading position: {e}")
+        self.save_at = None;
+        match result {
+            Ok(()) if self.warning.starts_with("Could not save reading position:") => {
+                self.warning.clear();
+            }
+            Err(error) => {
+                // A Windows reader of the previous JSON can temporarily deny
+                // atomic replacement. Keep the newest position for another try.
+                if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+                    self.save_at = Some(Instant::now() + Duration::from_secs(1));
+                }
+                self.warning = format!("Could not save reading position: {error}");
+            }
+            Ok(()) => (),
         }
-        self.dirty = None;
     }
     fn page_items(&self, page: usize) -> Vec<Option<usize>> {
         let start = self.pages.starts.get(page).copied().unwrap_or(0);
@@ -1141,12 +1152,11 @@ impl eframe::App for App {
                 Err(error) => r.warning = error,
             }
         });
-        if let Some(t) = r.dirty {
-            if t.elapsed() > Duration::from_millis(350) {
-                r.save()
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(360))
-            }
+        if r.save_at.is_some_and(|deadline| deadline <= Instant::now()) {
+            r.save();
+        }
+        if let Some(deadline) = r.save_at {
+            ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
     }
 }

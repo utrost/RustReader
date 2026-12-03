@@ -197,7 +197,18 @@ public final class TabletBenchmark extends Instrumentation {
       if (focused.get()) break;
       SystemClock.sleep(15);
     } while (SystemClock.uptimeMillis() < timeout);
-    if (!focused.get()) throw new AssertionError("Reader never received input focus");
+    if (!focused.get()) {
+      android.view.accessibility.AccessibilityNodeInfo active =
+          getUiAutomation().getRootInActiveWindow();
+      String owner = active == null ? "unknown" : String.valueOf(active.getPackageName());
+      throw new AssertionError(
+          "Reader never received input focus; active package="
+              + owner
+              + ", interactive="
+              + getTargetContext().getSystemService(PowerManager.class).isInteractive()
+              + ", keyguard="
+              + getTargetContext().getSystemService(KeyguardManager.class).isKeyguardLocked());
+    }
     try {
       getUiAutomation().waitForIdle(350, 5000);
     } catch (java.util.concurrent.TimeoutException e) {
@@ -426,9 +437,12 @@ public final class TabletBenchmark extends Instrumentation {
     timedSample(view, down, down, MotionEvent.ACTION_DOWN);
     SystemClock.sleep(45);
     timedSample(view, down, down + 20, MotionEvent.ACTION_UP);
+    SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 150);
     timedSample(view, down + 90, down + 90, MotionEvent.ACTION_DOWN);
     timedSample(view, down + 90, down + 110, MotionEvent.ACTION_UP);
     awaitZoom(view, 2);
+    await("1");
+    colors(0, 0);
     runOnMainSync(() -> view.fit(false));
     down = SystemClock.uptimeMillis() - hold - 100;
     timedSample(view, down, down, MotionEvent.ACTION_DOWN);
@@ -511,6 +525,11 @@ public final class TabletBenchmark extends Instrumentation {
             .setData(uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     activity = (FixedActivity) startActivitySync(intent);
+    if ("endurance".equals(args.getString("mode"))) {
+      // Automated page turns do not count as physical input for screen sleep.
+      runOnMainSync(
+          () -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+    }
   }
 
   private void close() {
