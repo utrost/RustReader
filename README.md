@@ -8,12 +8,12 @@ Download the package for your system from [GitHub Releases](https://github.com/u
 
 | System | Package | First launch |
 | --- | --- | --- |
-| Windows x64 | `RustReader-windows-x86_64.zip` | Open `rustreader.exe` in the extracted folder. |
-| Apple silicon Mac | `RustReader-macos-arm64.zip` | Move RustReader.app to Applications and open it. |
-| Linux x86-64 | `RustReader-linux-x86_64.tar.gz` | Run `./rustreader` in the extracted folder. Built on Ubuntu 24.04. |
+| Windows 10 or newer, x64 | `RustReader-windows-x86_64.zip` | Open `rustreader.exe` in the extracted folder. |
+| Apple silicon Mac, macOS 13 or newer | `RustReader-macos-arm64.zip` | Move RustReader.app to Applications and open it. |
+| Linux x86-64, glibc 2.39 or newer | `RustReader-linux-x86_64.tar.gz` | Run `./rustreader` in the extracted folder. Built on Ubuntu 24.04. |
 | Android 8.0+ · ARM64 or x86-64 | `RustReader-android.apk` | Open the signed APK and allow installation from the downloading app if prompted. |
 
-Windows ships an unsigned executable. The Mac app is ad-hoc signed and unnotarized. The operating system may ask you to approve the first launch. Keep the executable, PDF library and notices together.
+The Windows package links the Visual C++ runtime statically. Windows ships an unsigned executable. The Mac app is ad-hoc signed and unnotarized. The operating system may ask you to approve the first launch. Keep the executable, PDF library and notices together.
 
 ## Open from your file manager
 
@@ -63,6 +63,8 @@ cargo run --release --locked -- "/path/to/book.epub"
 cargo test --release --locked --workspace
 cargo test --release --locked -p reader-pdf --test document -- --ignored
 ```
+
+For a standalone Windows release, set `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS` to `-C target-feature=+crt-static` and build with `cargo build --release --locked --target x86_64-pc-windows-msvc`. Stage the pinned `pdfium.dll` beside the resulting executable.
 
 On macOS, run `sh packaging/macos.sh` after staging PDFium and building to create `target/release/RustReader.app`. Windows uses Direct3D for its reading window. Linux needs a graphical desktop with OpenGL and uses an available dialog helper such as Zenity. On a minimal Ubuntu X11 installation, install `libxkbcommon-x11-0` for keyboard input. A desktop source build without staged PDFium can use Poppler utilities on PATH for basic PDF rendering.
 

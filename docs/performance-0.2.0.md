@@ -37,6 +37,21 @@ One of the slowest pages contained 7,220 gradient objects. On five alternating t
 
 Native text extraction across the full corpus averaged 1.85 ms per readable page. The 95th percentile was 4.39 ms and the maximum was 1,380 ms. On the five large PDFs, four contained the common search word. Their first matches appeared after 1–21 ms and their first complete scans took 1.58–3.41 seconds. One scanned book had no embedded text. Repeating the search in the same open documents took 0–10 ms with the bounded text cache.
 
+The packaged Linux app also searched the five large PDFs through its Find panel. Four had matching text. Across three initial searches per matching file, the first actionable result appeared in **104 ms on average, 148 ms maximum**. The complete result count appeared in **787 ms on average, 2,063 ms maximum**. Repeating the same search completed in **103 ms on average, 194 ms maximum**. Each timing started at the Enter key and ended at the displayed results. All 24 first-result captures showed a matching page label.
+
+### Expensive two-page spreads
+
+Twelve PDFs with expensive single-page rasters were opened at the corresponding two-page spreads. Under concurrent load, each spread was tested three times per build. All values give mean / maximum in milliseconds.
+
+| Operation | Mean / maximum |
+| --- | ---: |
+| Android 15, reopen activity before bitmap reuse | 2,538 / 8,791 |
+| Android 15, reopen activity with bitmap reuse | 972 / 2,170 |
+| Linux, jump to spread in running reader | 689 / 3,043 |
+| Linux, reopen saved spread in new process | 1,018 / 3,167 |
+
+The Android comparison alternated two builds on a 16 KiB page-size emulator. Reuse requires the same document revision, spread, zoom and viewport in a live process. The Linux checks waited for the final displayed pixels to match the reference spread. The [PDF latency issue](https://github.com/utrost/RustReader/issues/15) tracks the remaining expensive cases.
+
 ## Long chapters, illustrations and solid comics
 
 - The EPUB parser read all 18,453 chapters in 309 local books. Comparisons against their earlier text and saved-location fingerprints verified the existing anchors. An illustration audit over 314 EPUB inputs counted 29,746 referenced images, deduplicated within each book. Archive-name recovery resolved four previously missing illustrations. Six references still pointed to absent data or to an HTML error page in place of an image. The five large CBZs contained 1,627 readable comic pages.

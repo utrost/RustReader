@@ -31,9 +31,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 nasm
-      - name: Enable the x64 JPEG assembler on Windows
+      - name: Configure the standalone Windows x64 build
         if: runner.os == 'Windows'
         run: |
+          "CARGO_BUILD_TARGET=x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
           if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
             if (-not (Test-Path "$env:ProgramFiles/NASM/nasm.exe")) { choco install nasm -y --no-progress }
             "$env:ProgramFiles/NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
@@ -51,7 +53,15 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           mkdir dist
-          Compress-Archive -Path target/release/rustreader.exe,target/release/pdfium.dll,target/release/pdfium-notices,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
+          $reader = 'target/x86_64-pc-windows-msvc/release/rustreader.exe'
+          foreach ($binary in $reader, 'target/release/pdfium.dll') {
+            $imports = & llvm-readobj --coff-imports $binary
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the imports of $binary" }
+            if ($imports -match 'Name: (MSVCP|VCRUNTIME|CONCRT)\d+.*\.dll') {
+              throw "$binary depends on a separately installed Visual C++ runtime"
+            }
+          }
+          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:
