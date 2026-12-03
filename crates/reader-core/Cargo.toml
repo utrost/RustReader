@@ -1,0 +1,19 @@
+[package]
+name = "reader-core"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+unrar = "0.5.8"
+natord = "1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+percent-encoding = "2"
+base64 = "0.22"
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+html-escape = "0.3.1"
+xmlparser = "0.13.6"
+roxmltree = "0.20"
+
+tempfile = "3"
+crc32fast = "1"
+sha2 = "0.10"

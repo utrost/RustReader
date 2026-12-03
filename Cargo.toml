@@ -1,13 +1,14 @@
 [package]
 name = "rustreader"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
-percent-encoding = "2"
+reader-core = {path = "crates/reader-core"}
+reader-pdf = {path = "crates/reader-pdf"}
+regex = "1"
 image = { version = "0.25", default-features = false, features = ["png","pnm","jpeg","webp","gif","bmp"] }
 directories = "6"
 serde = { version = "1", features = ["derive"] }
@@ -15,5 +16,23 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tinyfiledialogs = "3"
-unrar = "0.5.8"
-natord = "1"
+turbojpeg = { version = "1.5", default-features = false, features = ["cmake"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu"] }
+# Enable Direct3D, including the system software adapter on remote desktops.
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
+
+[workspace]
+members = ["crates/reader-core", "crates/reader-pdf"]
+exclude = ["android/native"]
+resolver = "2"
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1"

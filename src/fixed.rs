@@ -1,0 +1,482 @@
+//! Keep fixed-layout pages at a stable logical size while rendering enough pixels
+//! for the current monitor, spread and zoom. All decoding runs off the UI thread.
+use crate::{book::Pdf, comic, Document, Position};
+use eframe::egui::{self, ColorImage, Context, TextureHandle, Vec2};
+use reader_core::Result;
+use std::{collections::BTreeMap, ops::Range, path::Path, sync::mpsc};
+
+const MAX_EDGE: usize = 4096;
+const MAX_PAGE_PIXELS: f32 = 8_000_000.;
+const CACHE_PIXELS: usize = 24_000_000;
+
+#[derive(Clone, Copy)]
+struct View {
+    size: Vec2,
+    density: f32,
+    limit: usize,
+    fit: bool,
+    fit_page: bool,
+    zoom: f32,
+}
+
+impl View {
+    fn scale(self, sizes: &[Vec2], pdf: bool) -> f32 {
+        let total_width: f32 = sizes.iter().map(|size| size.x).sum();
+        let height = sizes.iter().map(|size| size.y).fold(1., f32::max);
+        if self.fit {
+            let width_scale = self.size.x / total_width.max(1.);
+            if self.fit_page {
+                width_scale.min(self.size.y / height)
+            } else {
+                width_scale
+            }
+        } else if pdf {
+            let longest = sizes.iter().map(|size| size.max_elem()).fold(1., f32::max);
+            1300. * self.zoom / longest
+        } else {
+            0.65 * self.zoom
+        }
+    }
+
+    fn raster_edge(self, size: Vec2, scale: f32) -> usize {
+        let longest = size.max_elem();
+        let desired = (longest * scale * self.density / 64.).ceil() * 64.;
+        let limit = longest * (MAX_PAGE_PIXELS / (size.x * size.y)).sqrt();
+        desired.min(limit).clamp(1., self.limit as f32) as usize
+    }
+}
+
+struct Page {
+    size: Vec2,
+    edge: usize,
+    texture: Result<TextureHandle>,
+}
+
+struct Raster {
+    page: usize,
+    size: Vec2,
+    edge: usize,
+    image: Result<ColorImage>,
+}
+
+impl Page {
+    fn pixels(&self) -> usize {
+        self.texture
+            .as_ref()
+            .map_or(0, |texture| texture.size().iter().product())
+    }
+
+    fn show(&self, ui: &mut egui::Ui, size: Vec2, number: usize) -> egui::Rect {
+        match &self.texture {
+            Ok(texture) => ui.image((texture.id(), size)).rect,
+            Err(error) => {
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter().rect_filled(rect, 0., egui::Color32::WHITE);
+                ui.painter().text(
+                    rect.intersect(ui.clip_rect()).center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("Page {number} could not be read"),
+                    egui::FontId::proportional(16.),
+                    egui::Color32::DARK_GRAY,
+                );
+                response.on_hover_text(error);
+                rect
+            }
+        }
+    }
+}
+
+enum RenderUpdate {
+    Page(Raster),
+    Finished(Range<usize>, Result<()>),
+}
+
+fn native_image(raster: reader_pdf::Raster) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([raster.width, raster.height], &raster.rgba)
+}
+
+struct Match {
+    page: usize,
+    boxes: Vec<[f32; 4]>,
+    reveal: bool,
+}
+
+#[derive(Default)]
+pub struct FixedPages {
+    cache: BTreeMap<usize, Page>,
+    job: Option<mpsc::Receiver<RenderUpdate>>,
+    failed: Option<Range<usize>>,
+    found: Option<Match>,
+    finding: Option<mpsc::Receiver<Match>>,
+}
+
+impl FixedPages {
+    pub fn retry(&mut self) {
+        self.failed = None;
+        self.cache.retain(|_, page| page.texture.is_ok());
+    }
+
+    pub fn clear_match(&mut self) {
+        self.found = None;
+        self.finding = None;
+    }
+
+    pub fn find(
+        &mut self,
+        engine: crate::book::Engine,
+        page: usize,
+        query: String,
+        occurrence: usize,
+        ctx: &Context,
+    ) {
+        self.clear_match();
+        let (tx, rx) = mpsc::channel();
+        self.finding = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let boxes = engine
+                .lock()
+                .ok()
+                .and_then(|doc| doc.match_bounds(page, &query, occurrence).ok())
+                .unwrap_or_default();
+            let _ = tx.send(Match {
+                page,
+                boxes,
+                reveal: true,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn trim(&mut self, visible: &Range<usize>) {
+        let mut pixels: usize = self.cache.values().map(Page::pixels).sum();
+        while self.cache.len() > 6 || pixels > CACHE_PIXELS {
+            let victim = self
+                .cache
+                .keys()
+                .copied()
+                .filter(|n| !visible.contains(n))
+                .max_by_key(|n| {
+                    visible
+                        .start
+                        .saturating_sub(*n)
+                        .max(n.saturating_sub(visible.end - 1))
+                });
+            let Some(victim) = victim else { break };
+            if let Some(page) = self.cache.remove(&victim) {
+                pixels -= page.pixels();
+            }
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        path: &Path,
+        visible: Range<usize>,
+        pos: &mut Position,
+        restore: &mut bool,
+    ) -> Result<bool> {
+        let ctx = ui.ctx();
+        if let Some(found) = self.finding.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.finding = None;
+            self.found = Some(found);
+        }
+        let view = View {
+            size: ui.available_size().max(Vec2::splat(1.)),
+            density: ctx.pixels_per_point(),
+            limit: ctx.input(|i| i.max_texture_side).clamp(1, MAX_EDGE),
+            fit: pos.fit,
+            fit_page: pos.fit_page,
+            zoom: pos.zoom,
+        };
+        while let Some(job) = &self.job {
+            match job.try_recv() {
+                Ok(RenderUpdate::Page(raster)) => {
+                    if raster.image.is_err()
+                        && self
+                            .cache
+                            .get(&raster.page)
+                            .is_some_and(|p| p.texture.is_ok())
+                    {
+                        // A readable lower-resolution raster survives a failed refinement.
+                        self.cache.get_mut(&raster.page).unwrap().edge = usize::MAX;
+                        continue;
+                    }
+                    self.cache.insert(
+                        raster.page,
+                        Page {
+                            size: raster.size,
+                            edge: raster.edge,
+                            texture: raster.image.map(|image| {
+                                ctx.load_texture("page", image, egui::TextureOptions::LINEAR)
+                            }),
+                        },
+                    );
+                    self.trim(&visible);
+                }
+                Ok(RenderUpdate::Finished(requested, result)) => {
+                    self.job = None;
+                    if requested == visible {
+                        if let Err(message) = result {
+                            self.failed = Some(requested);
+                            return Err(message);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.job = None;
+                    self.failed = Some(visible.clone());
+                    return Err("The page renderer stopped".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        let sizes: Vec<_> = visible
+            .clone()
+            .filter_map(|i| self.cache.get(&i).map(|p| p.size))
+            .collect();
+        let pdf = matches!(doc, Document::Pdf(_));
+        let scale = view.scale(&sizes, pdf);
+        let ready = sizes.len() == visible.len();
+        let sharp = ready
+            && visible.clone().all(|i| {
+                let page = &self.cache[&i];
+                page.edge >= view.raster_edge(page.size, scale)
+            });
+        if !sharp && self.job.is_none() && self.failed.as_ref() != Some(&visible) {
+            self.start(ctx, doc, path, visible.clone(), view);
+        }
+        if !ready {
+            if self.job.is_some() {
+                ui.spinner();
+            }
+            return Ok(false);
+        }
+        let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+        if *restore {
+            scroll = scroll.scroll_offset(pos.scroll.into());
+            *restore = false;
+        }
+        let area = scroll.show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                let used: f32 = sizes.iter().map(|s| s.x * scale).sum();
+                ui.add_space(((view.size.x - used) / 2.).max(0.));
+                for (i, size) in visible.zip(sizes) {
+                    let page = self.cache[&i].show(ui, size * scale, i + 1);
+                    if let Some(hit) = self.found.as_mut().filter(|hit| hit.page == i) {
+                        for &[left, top, right, bottom] in &hit.boxes {
+                            let rect = egui::Rect::from_min_max(
+                                page.min + page.size() * egui::vec2(left, top),
+                                page.min + page.size() * egui::vec2(right, bottom),
+                            );
+                            ui.painter().rect_filled(
+                                rect.expand(1.),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(255, 193, 31, 100),
+                            );
+                            if hit.reveal {
+                                ui.scroll_to_rect(rect.expand(16.), None);
+                                hit.reveal = false;
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        let offset = [area.state.offset.x, area.state.offset.y];
+        let changed = pos.scroll != offset;
+        pos.scroll = offset;
+        Ok(changed)
+    }
+
+    fn start(
+        &mut self,
+        ctx: &Context,
+        doc: &Document,
+        path: &Path,
+        visible: Range<usize>,
+        view: View,
+    ) {
+        let cache: BTreeMap<_, _> = visible
+            .clone()
+            .filter_map(|i| self.cache.get(&i).map(|p| (i, (p.size, p.edge))))
+            .collect();
+        let engine = match doc {
+            Document::Pdf(p) => p.engine.clone(),
+            _ => None,
+        };
+        let comic = match doc {
+            Document::Comic(c) => Some(c.clone()),
+            _ => None,
+        };
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(rx);
+        let ctx = ctx.clone();
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            let emit = |page| {
+                let _ = tx.send(RenderUpdate::Page(page));
+                ctx.request_repaint();
+            };
+            let result = (|| {
+                if let Some(engine) = engine {
+                    let doc = engine.lock().map_err(|e| e.to_string())?;
+                    let sizes = visible
+                        .clone()
+                        .map(|i| {
+                            cache.get(&i).map_or_else(
+                                || doc.page_size(i).map(Vec2::from),
+                                |(size, _)| Ok(*size),
+                            )
+                        })
+                        .collect();
+                    rasterize(
+                        visible.clone(),
+                        sizes,
+                        &cache,
+                        view,
+                        true,
+                        |page, edge, size| {
+                            let image = if cache.contains_key(&page) {
+                                doc.render(page, edge as u16)
+                            } else {
+                                doc.render_with_preview(page, edge as u16, |image| {
+                                    emit(Raster {
+                                        page,
+                                        size,
+                                        edge: image.width.max(image.height),
+                                        image: Ok(native_image(image)),
+                                    });
+                                })
+                            };
+                            image.map(native_image)
+                        },
+                        emit,
+                    );
+                    return Ok(());
+                }
+                if let Some(comic) = comic {
+                    let mut sources = BTreeMap::new();
+                    let sizes = visible
+                        .clone()
+                        .map(|page| {
+                            if let Some((size, _)) = cache.get(&page) {
+                                return Ok(*size);
+                            }
+                            let bytes = comic.page_bytes(page)?;
+                            let [w, h] = comic::dimensions(&bytes)?;
+                            if visible.len() == 1 || bytes.len() <= 4 * 1024 * 1024 {
+                                sources.insert(page, bytes);
+                            }
+                            // Preserve the manual zoom coordinates from 0.1.x.
+                            let size = egui::vec2(w as f32, h as f32);
+                            Ok(size * (2048. / size.max_elem()).min(1.))
+                        })
+                        .collect();
+                    rasterize(
+                        visible.clone(),
+                        sizes,
+                        &cache,
+                        view,
+                        false,
+                        |page, edge, _| {
+                            let bytes = match sources.remove(&page) {
+                                Some(bytes) => bytes,
+                                None => comic.page_bytes(page)?,
+                            };
+                            comic::decode(&bytes, edge)
+                        },
+                        emit,
+                    );
+                    return Ok(());
+                }
+                for page in visible.clone().filter(|i| !cache.contains_key(i)) {
+                    let image = Pdf::render(&path, page);
+                    let size = image.as_ref().map_or(egui::vec2(612., 792.), |image| {
+                        egui::vec2(image.size[0] as f32, image.size[1] as f32)
+                    });
+                    emit(Raster {
+                        page,
+                        size,
+                        edge: usize::MAX,
+                        image,
+                    });
+                }
+                Ok(())
+            })();
+            let _ = tx.send(RenderUpdate::Finished(visible, result));
+            ctx.request_repaint();
+        });
+    }
+}
+
+// A broken member still occupies its printed page number in a spread.
+fn rasterize(
+    visible: Range<usize>,
+    measurements: Vec<Result<Vec2>>,
+    cache: &BTreeMap<usize, (Vec2, usize)>,
+    view: View,
+    pdf: bool,
+    mut render: impl FnMut(usize, usize, Vec2) -> Result<ColorImage>,
+    emit: impl Fn(Raster),
+) {
+    let fallback = measurements
+        .iter()
+        .find_map(|value| value.as_ref().ok().copied())
+        .unwrap_or(egui::vec2(612., 792.));
+    let sizes: Vec<_> = measurements
+        .iter()
+        .map(|value| value.as_ref().copied().unwrap_or(fallback))
+        .collect();
+    let scale = view.scale(&sizes, pdf);
+    for ((page, measurement), size) in visible.zip(measurements).zip(sizes) {
+        let edge = view.raster_edge(size, scale);
+        if cache.get(&page).is_some_and(|(_, prev)| *prev >= edge) {
+            continue;
+        }
+        let image = measurement.and_then(|_| render(page, edge, size));
+        let complete = match &image {
+            Err(_) => true,
+            Ok(image) => !pdf && image.size[0].max(image.size[1]) < edge,
+        };
+        emit(Raster {
+            page,
+            size,
+            edge: if complete { usize::MAX } else { edge },
+            image,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fit_uses_page_points_and_limits_pixels_after_zoom() {
+        let pages = [egui::vec2(600., 800.), egui::vec2(300., 200.)];
+        let mut view = View {
+            size: egui::vec2(900., 400.),
+            density: 1.,
+            limit: 4096,
+            fit: true,
+            fit_page: false,
+            zoom: 1.,
+        };
+        let scale = view.scale(&pages, true);
+        assert_eq!(scale, 1.);
+        assert_eq!(view.raster_edge(pages[0], scale), 832);
+        assert_eq!(view.raster_edge(pages[1], scale), 320);
+        view.fit_page = true;
+        assert_eq!(view.scale(&pages, true), 0.5);
+        view.fit = false;
+        view.zoom = 4.;
+        view.density = 2.;
+        let edge = view.raster_edge(pages[0], view.scale(&pages, true));
+        assert!(edge < 4096 && (edge * edge) as f32 * 0.75 <= MAX_PAGE_PIXELS);
+        view.limit = 2048;
+        assert_eq!(view.raster_edge(pages[0], 10.), 2048);
+    }
+}

@@ -1,184 +1,110 @@
-use crate::book::{Fields, Result};
 use eframe::egui::ColorImage;
-use std::{
-    fs::File,
-    io::{Cursor, Read},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-use unrar::Archive;
-use zip::ZipArchive;
+use reader_core::Result;
+use std::io::Cursor;
 
-#[derive(Clone, Copy)]
-enum Format {
-    Zip,
-    Rar,
+pub fn dimensions(bytes: &[u8]) -> Result<[u32; 2]> {
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 80_000_000 {
+        return Err("Invalid image dimensions or image exceeds 80 megapixels".into());
+    }
+    Ok([w, h])
 }
-#[derive(Clone)]
-pub struct Comic {
-    path: PathBuf,
-    format: Format,
-    pages: Arc<Vec<usize>>,
-    pub fields: Fields,
+
+// Scale during JPEG decompression so a two-page spread does not materialize
+// two full-resolution scans. Other formats use the same final viewport size.
+fn jpeg(bytes: &[u8], edge: usize) -> Option<image::DynamicImage> {
+    let mut decoder = turbojpeg::Decompressor::new().ok()?;
+    let header = decoder.read_header(bytes).ok()?;
+    if header.width.checked_mul(header.height)? > 80_000_000
+        || matches!(
+            header.colorspace,
+            turbojpeg::Colorspace::CMYK | turbojpeg::Colorspace::YCCK
+        )
+    {
+        return None;
+    }
+    let longest = header.width.max(header.height);
+    let scale = [
+        turbojpeg::ScalingFactor::ONE_EIGHTH,
+        turbojpeg::ScalingFactor::ONE_QUARTER,
+        turbojpeg::ScalingFactor::ONE_HALF,
+    ]
+    .into_iter()
+    .find(|f| f.scale(longest) >= edge)
+    .unwrap_or(turbojpeg::ScalingFactor::ONE);
+    decoder.set_scaling_factor(scale).ok()?;
+    let header = header.scaled(scale);
+    let pitch = header.width.checked_mul(3)?;
+    let mut output = turbojpeg::Image {
+        pixels: vec![0; pitch.checked_mul(header.height)?],
+        width: header.width,
+        height: header.height,
+        pitch,
+        format: turbojpeg::PixelFormat::RGB,
+    };
+    decoder.decompress(bytes, output.as_deref_mut()).ok()?;
+    image::RgbImage::from_raw(header.width as u32, header.height as u32, output.pixels)
+        .map(image::DynamicImage::ImageRgb8)
 }
-fn error(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-impl Comic {
-    pub fn open(path: &Path) -> Result<Self> {
-        let format = if path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("cbz"))
-        {
-            Format::Zip
-        } else {
-            Format::Rar
-        };
-        let mut pages = Vec::new();
-        let mut info = None;
-        let mut visit = |index: usize, name: &str| {
-            if name
-                .split(['/', '\\'])
-                .any(|s| s.starts_with('.') || s == "__MACOSX")
-            {
-                return;
-            }
-            let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            if base.eq_ignore_ascii_case("ComicInfo.xml") {
-                info = Some(index)
-            }
-            if let Some((_, ext)) = base.rsplit_once('.') {
-                if matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "jpeg" | "jpg" | "png" | "webp" | "gif" | "bmp"
-                ) {
-                    pages.push((name.replace('\\', "/"), index))
-                }
-            }
-        };
-        match format {
-            Format::Zip => {
-                let mut z = ZipArchive::new(File::open(path).map_err(error)?).map_err(error)?;
-                for i in 0..z.len() {
-                    let entry = z.by_index_raw(i).map_err(error)?;
-                    if entry.is_file() {
-                        visit(i, entry.name())
-                    }
-                }
-            }
-            Format::Rar => {
-                for (i, entry) in Archive::new(path)
-                    .open_for_listing()
-                    .map_err(error)?
-                    .enumerate()
-                {
-                    let entry = entry.map_err(error)?;
-                    if entry.is_file() {
-                        visit(i, &entry.filename.to_string_lossy())
-                    }
-                }
-            }
-        }
-        if pages.is_empty() {
-            return Err("Comic archive contains no supported page images.".into());
-        }
-        pages.sort_by(|a, b| natord::compare_ignore_case(&a.0, &b.0));
-        let mut comic = Self {
-            path: path.to_owned(),
-            format,
-            pages: Arc::new(pages.into_iter().map(|(_, i)| i).collect()),
-            fields: vec![],
-        };
-        if let Some(index) = info {
-            if let Ok(bytes) = comic.entry(index, 2 << 20) {
-                if let Ok(xml) = std::str::from_utf8(&bytes) {
-                    if let Ok(doc) = roxmltree::Document::parse(xml) {
-                        for node in doc.root_element().children().filter(|n| n.is_element()) {
-                            if let Some(value) =
-                                node.text().map(str::trim).filter(|s| !s.is_empty())
-                            {
-                                comic
-                                    .fields
-                                    .push((node.tag_name().name().into(), value.into()))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        comic
-            .fields
-            .push(("Image pages".into(), comic.count().to_string()));
-        Ok(comic)
-    }
-    pub fn count(&self) -> usize {
-        self.pages.len()
-    }
-    fn entry(&self, index: usize, limit: u64) -> Result<Vec<u8>> {
-        let large = "Comic archive entry exceeds the reading limit";
-        match self.format {
-            Format::Zip => {
-                let mut z =
-                    ZipArchive::new(File::open(&self.path).map_err(error)?).map_err(error)?;
-                let f = z.by_index(index).map_err(error)?;
-                if f.size() > limit {
-                    return Err(large.into());
-                }
-                let mut bytes = Vec::new();
-                f.take(limit + 1).read_to_end(&mut bytes).map_err(error)?;
-                if bytes.len() as u64 > limit {
-                    return Err(large.into());
-                }
-                Ok(bytes)
-            }
-            Format::Rar => {
-                let mut archive = Archive::new(&self.path)
-                    .open_for_processing()
-                    .map_err(error)?;
-                for i in 0..=index {
-                    let header = archive
-                        .read_header()
-                        .map_err(error)?
-                        .ok_or("Missing comic archive entry")?;
-                    if i == index {
-                        if header.entry().unpacked_size > limit {
-                            return Err(large.into());
-                        }
-                        return header.read().map(|(bytes, _)| bytes).map_err(error);
-                    }
-                    archive = header.skip().map_err(error)?;
-                }
-                Err("Missing comic archive entry".into())
-            }
-        }
-    }
-    pub fn render(&self, page: usize) -> Result<ColorImage> {
-        let bytes = self.entry(self.pages[page], 96 << 20)?;
-        let reader = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(error)?;
-        let (w, h) = reader.into_dimensions().map_err(error)?;
-        if u64::from(w) * u64::from(h) > 80_000_000 {
-            return Err("Comic page exceeds 80 megapixels".into());
-        }
-        let image = image::load_from_memory(&bytes).map_err(error)?;
-        let image = if w.max(h) > 2048 {
-            image.thumbnail(2048, 2048)
-        } else {
-            image
-        }
-        .to_rgba8();
-        Ok(ColorImage::from_rgba_unmultiplied(
-            [image.width() as usize, image.height() as usize],
-            image.as_raw(),
-        ))
-    }
+
+pub fn decode(bytes: &[u8], edge: usize) -> Result<ColorImage> {
+    let [w, h] = dimensions(bytes)?;
+    let edge = edge.max(1).min(w.max(h) as usize);
+    let jpeg = bytes
+        .starts_with(&[0xff, 0xd8])
+        .then(|| jpeg(bytes, edge))
+        .flatten();
+    // The general decoder also handles unusual JPEG color spaces and bit depths.
+    let image = match jpeg {
+        Some(image) => image,
+        None => image::load_from_memory(bytes).map_err(|e| e.to_string())?,
+    };
+    let image = if image.width().max(image.height()) > edge as u32 {
+        image.thumbnail(edge as u32, edge as u32)
+    } else {
+        image
+    };
+    let size = [image.width() as usize, image.height() as usize];
+    Ok(match image {
+        image::DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(size, rgb.as_raw()),
+        image::DynamicImage::ImageLuma8(gray) => ColorImage::from_gray(size, gray.as_raw()),
+        value => ColorImage::from_rgba_unmultiplied(size, value.into_rgba8().as_raw()),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use reader_core::comic::Comic;
+    use std::{io::Write, path::Path};
+
+    #[test]
+    fn jpeg_scales_to_the_viewport_and_keeps_opaque_page_colors() {
+        let source = image::RgbImage::from_fn(800, 400, |x, _| {
+            if x < 400 {
+                image::Rgb([240, 16, 8])
+            } else {
+                image::Rgb([8, 24, 240])
+            }
+        });
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+            .encode_image(&source)
+            .unwrap();
+        for edge in [100, 298, 800, 1200] {
+            let frame = decode(&bytes, edge).unwrap();
+            let width = edge.min(800);
+            assert_eq!(frame.size, [width, width / 2]);
+            let left = frame[(width / 4, width / 4)];
+            let right = frame[(3 * width / 4, width / 4)];
+            assert!(left.r() > 225 && left.b() < 24 && right.b() > 225 && right.r() < 24);
+            assert_eq!((left.a(), right.a()), (255, 255));
+        }
+    }
 
     #[test]
     fn reads_rar_pages_in_natural_order_and_metadata() {
@@ -192,7 +118,10 @@ mod tests {
             .fields
             .contains(&("Title".into(), "Fixture comic".into())));
         for (page, w) in [1, 2, 10].into_iter().enumerate() {
-            assert_eq!(comic.render(page).unwrap().size, [w, 1])
+            assert_eq!(
+                decode(&comic.page_bytes(page).unwrap(), 2048).unwrap().size,
+                [w, 1]
+            )
         }
     }
     #[test]
@@ -215,7 +144,13 @@ mod tests {
         zip.finish().unwrap();
         let comic = Comic::open(file.path()).unwrap();
         assert_eq!(comic.count(), 2);
-        assert_eq!(comic.render(0).unwrap().size, [2, 1]);
-        assert_eq!(comic.render(1).unwrap().size, [10, 1]);
+        assert_eq!(
+            decode(&comic.page_bytes(0).unwrap(), 2048).unwrap().size,
+            [2, 1]
+        );
+        assert_eq!(
+            decode(&comic.page_bytes(1).unwrap(), 2048).unwrap().size,
+            [10, 1]
+        );
     }
 }

@@ -1,0 +1,38 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'packaging/notices/**'
+      - 'packaging/icons/rustreader.png'
+      - 'packaging/pdfium.py'
+      - 'crates/reader-pdf/**'
+      - 'crates/reader-core/**'
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;36.0.0 ndk;28.2.13676358'
+          log-accepted-android-sdk-licenses: false
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" android/build-native.sh && android/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned
+          path: android/build/RustReader-unsigned.apk
+          if-no-files-found: error
+
+      - name: Build the optional device benchmark
+        run: android/benchmark/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-benchmark-unsigned
+          path: android/build/benchmark-unsigned.apk
+          if-no-files-found: error

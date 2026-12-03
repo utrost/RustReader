@@ -12,28 +12,56 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: linux-x86_64
+            pdfium: linux-x64
           - os: windows-2022
             platform: windows-x86_64
+            pdfium: win-x64
           - os: macos-15
             platform: macos-arm64
-          - os: macos-15-intel
-            platform: macos-x86_64
+            pdfium: mac-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --locked --release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Install Linux keyboard and JPEG build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 nasm
+      - name: Configure the standalone Windows x64 build
+        if: runner.os == 'Windows'
+        run: |
+          "CARGO_BUILD_TARGET=x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path "$env:ProgramFiles/NASM/nasm.exe")) { choco install nasm -y --no-progress }
+            "$env:ProgramFiles/NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      - run: python packaging/pdfium.py ${{ matrix.pdfium }} target/release
+      - run: cargo +stable test --workspace --locked --release
+      - run: cargo +stable test --locked --release -p reader-pdf --test document -- --ignored
       - run: cargo +stable build --locked --release
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader -C "$GITHUB_WORKSPACE" README.md packaging/rustreader.desktop packaging/notices
+          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" README.md docs packaging/rustreader.desktop packaging/icons/rustreader.svg packaging/notices
       - name: Package Windows
         if: runner.os == 'Windows'
         run: |
           mkdir dist
-          Compress-Archive -Path target/release/rustreader.exe,README.md,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
+          $reader = 'target/x86_64-pc-windows-msvc/release/rustreader.exe'
+          foreach ($binary in $reader, 'target/release/pdfium.dll') {
+            $imports = & llvm-readobj --coff-imports $binary
+            if ($LASTEXITCODE -ne 0) { throw "Could not read the imports of $binary" }
+            if ($imports -match 'Name: (MSVCP|VCRUNTIME|CONCRT)\d+.*\.dll') {
+              throw "$binary depends on a separately installed Visual C++ runtime"
+            }
+          }
+          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:
@@ -44,6 +72,30 @@ jobs:
           codesign --verify --deep --strict target/release/RustReader.app
           mkdir dist
           ditto -c -k --sequesterRsrc --keepParent target/release/RustReader.app "dist/RustReader-$PLATFORM.zip"
+      - name: Open books from the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/reader"
+          tar -xf dist/RustReader-linux-x86_64.tar.gz -C "$RUNNER_TEMP/reader"
+          xvfb-run -a python packaging/test-open.py "$RUNNER_TEMP/reader/rustreader"
+      - name: Open books from the Windows package
+        if: runner.os == 'Windows'
+        run: |
+          Expand-Archive dist/RustReader-windows-x86_64.zip "$env:RUNNER_TEMP/reader"
+          $reader = Get-Item "$env:RUNNER_TEMP/reader/rustreader.exe"
+          if ($reader.VersionInfo.ProductName -ne "RustReader" -or !$reader.VersionInfo.ProductVersion) { throw "Missing program version information" }
+          python packaging/test-open.py $reader.FullName
+      - uses: actions/upload-artifact@v4
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: windows-resume-diagnostics
+          path: reader-failure.png
+          if-no-files-found: ignore
+      - name: Open books through Finder's document handler
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k dist/RustReader-macos-arm64.zip "$RUNNER_TEMP/reader"
+          python packaging/test-open.py "$RUNNER_TEMP/reader/RustReader.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
