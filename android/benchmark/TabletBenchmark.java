@@ -45,7 +45,11 @@ public final class TabletBenchmark extends Instrumentation {
     finish(status, result);
   }
 
-  private void execute(Bundle result) throws java.io.IOException {
+  private void execute(Bundle result) throws Exception {
+    if ("pdf-resume".equals(args.getString("mode"))) {
+      result.putString("verified", PdfResumeCheck.verify(getTargetContext()));
+      return;
+    }
     if ("gestures".equals(args.getString("mode"))) {
       for (boolean pdf : new boolean[] {false, true}) {
         File file =

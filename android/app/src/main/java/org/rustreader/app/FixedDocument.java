@@ -13,6 +13,7 @@ import org.json.*;
 // All access, including closing, runs on the activity's one rendering worker.
 final class FixedDocument implements Closeable {
   private PdfRenderer pdf;
+  private String revision;
   private ParcelFileDescriptor textDescriptor;
   private long comic;
 
@@ -51,6 +52,7 @@ final class FixedDocument implements Closeable {
           throw e;
         }
         count = pdf.getPageCount();
+        revision = PdfResume.revision(context, fd, identity);
         textDescriptor = ParcelFileDescriptor.dup(fd.getFileDescriptor());
       } else {
         // Some document providers grant reads on the descriptor but block
@@ -82,7 +84,22 @@ final class FixedDocument implements Closeable {
   PageImage[] render(int first, int end, int width, int height, float zoom, boolean fitPage)
       throws IOException {
     try {
-      return renderPages(first, end, width, height, zoom, fitPage);
+      if (pdf != null) {
+        PageImage[] saved =
+            PdfResume.restore(revision, first, end, width, fitPage ? height : 0, zoom);
+        if (saved != null) {
+          visible.clear();
+          for (int i = 0; i < saved.length; i++) {
+            PageImage page = saved[i];
+            dimensions.put(first + i, new Size((int) page.width, (int) page.height));
+            visible.put(first + i, page);
+          }
+          return saved;
+        }
+      }
+      PageImage[] images = renderPages(first, end, width, height, zoom, fitPage);
+      if (pdf != null) PdfResume.keep(revision, first, width, fitPage ? height : 0, zoom, images);
+      return images;
     } catch (IOException | RuntimeException failure) {
       // Preserve printed page numbers and a readable facing page if a member
       // is missing or damaged. Only this recovery path decodes pages separately.

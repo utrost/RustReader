@@ -12,7 +12,7 @@ Under **More → Reading options**, enable high contrast or assign the volume bu
 
 ## Read on a tablet
 
-PDFs and comics support pinch or double-tap zoom, panning, fit width, fit page, page jumps and optional cover-first two-page spreads. Book details displays PDF document information and XMP, or embedded ComicInfo.xml fields. PDFs with embedded text support progressive search and match highlighting. PDF bookmarks appear in Contents when available. Android’s PdfRenderer draws pages. Packaged PDFium supplies PDF text and navigation, and the same Rust parsers as desktop handle EPUB and comics.
+PDFs and comics support pinch or double-tap zoom, panning, fit width, fit page, page jumps and optional cover-first two-page spreads. Book details displays PDF document information and XMP, or embedded ComicInfo.xml fields. PDFs with embedded text support progressive search and match highlighting. PDF bookmarks appear in Contents when available. Android’s PdfRenderer draws pages. On Android 8.1 and newer, reopening the same PDF spread can reuse the last two displayed pages while the reader process remains alive. The cache uses up to 8 MiB or one thirty-second of the app heap, whichever is smaller. It checks the source file revision, zoom and viewport and releases the images under memory pressure. Packaged PDFium supplies PDF text and navigation, and the same Rust parsers as desktop handle EPUB and comics.
 
 The app keeps the page or text anchor for every opened file in private local storage. Seekable documents open directly. For a provider that only supplies a stream, RustReader makes a temporary copy in app cache, limited to 2 GiB. Providers that grant persistent access can be reopened after a restart. If a provider revokes access, select the file again. The [roadmap](https://github.com/utrost/RustReader/issues/4) tracks physical BOOX and tablet testing.
 
@@ -80,4 +80,10 @@ The long-chapter check reconstructs every text character and visits every illust
 
 ```sh
 adb shell am instrument -w -e mode long-layout org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
+```
+
+The PDF resume check exercises mixed paper sizes, zoom, viewport changes, same-size file replacement and memory pressure.
+
+```sh
+adb shell am instrument -w -e mode pdf-resume org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
 ```
