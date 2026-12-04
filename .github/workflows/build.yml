@@ -85,15 +85,6 @@ jobs:
           $reader = Get-Item "$env:RUNNER_TEMP/reader/rustreader.exe"
           if ($reader.VersionInfo.ProductName -ne "RustReader" -or !$reader.VersionInfo.ProductVersion) { throw "Missing program version information" }
           python packaging/test-open.py $reader.FullName
-      - name: Check packaged metadata extraction
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            Linux) reader="$RUNNER_TEMP/reader/rustreader" ;;
-            macOS) reader="$RUNNER_TEMP/reader/RustReader.app/Contents/MacOS/rustreader" ;;
-            Windows) reader="$RUNNER_TEMP/reader/rustreader.exe" ;;
-          esac
-          python tests/check_catalog.py "$reader"
       - uses: actions/upload-artifact@v4
         if: failure() && runner.os == 'Windows'
         with:
@@ -105,6 +96,15 @@ jobs:
         run: |
           ditto -x -k dist/RustReader-macos-arm64.zip "$RUNNER_TEMP/reader"
           python packaging/test-open.py "$RUNNER_TEMP/reader/RustReader.app"
+      - name: Check packaged metadata extraction
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) reader="$RUNNER_TEMP/reader/rustreader" ;;
+            macOS) reader="$RUNNER_TEMP/reader/RustReader.app/Contents/MacOS/rustreader" ;;
+            Windows) reader="$RUNNER_TEMP/reader/rustreader.exe" ;;
+          esac
+          python tests/check_catalog.py "$reader"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
