@@ -1,6 +1,6 @@
 [package]
 name = "rustreader"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
@@ -8,7 +8,6 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 reader-core = {path = "crates/reader-core"}
 reader-pdf = {path = "crates/reader-pdf"}
-regex = "1"
 image = { version = "0.25", default-features = false, features = ["png","pnm","jpeg","webp","gif","bmp"] }
 directories = "6"
 serde = { version = "1", features = ["derive"] }

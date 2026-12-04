@@ -26,6 +26,25 @@ final class ChapterText {
     }
   }
 
+  boolean publisher = true;
+  Integer paper, ink;
+
+  final class Colors extends CharacterStyle {
+    final Integer fg, bg, block;
+
+    Colors(Integer fg, Integer bg, Integer block) {
+      this.fg = fg;
+      this.bg = bg;
+      this.block = block;
+    }
+
+    public void updateDrawState(TextPaint paint) {
+      if (publisher) {
+        if (fg != null) paint.setColor(fg);
+      }
+    }
+  }
+
   final SpannableString text;
   final int[] offsets, headings, blocks;
   final String[] captions;
@@ -43,6 +62,8 @@ final class ChapterText {
 
   ChapterText(String source, JSONObject metadata) throws JSONException {
     text = new SpannableString(source);
+    paper = metadata.isNull("paper") ? null : metadata.getInt("paper");
+    ink = metadata.isNull("ink") ? null : metadata.getInt("ink");
     JSONArray titles = metadata.getJSONArray("headings");
     headings = new int[titles.length()];
     for (int i = 0; i < headings.length; i++) headings[i] = titles.getInt(i);
@@ -67,6 +88,10 @@ final class ChapterText {
       if (heading > 0)
         add(new RelativeSizeSpan(heading == 1 ? 1.35f : heading == 2 ? 1.22f : 1.10f), start, end);
       if (link >= 0) add(new Link(links.getJSONArray(link)), start, end);
+      Integer fg = entry.isNull(5) ? null : entry.getInt(5),
+          bg = entry.isNull(6) ? null : entry.getInt(6);
+      Integer block = entry.isNull(7) ? null : entry.getInt(7);
+      if (fg != null || bg != null || block != null) add(new Colors(fg, bg, block), start, end);
     }
     blocks = paragraphBlocks(source, headings, imageOnly);
   }

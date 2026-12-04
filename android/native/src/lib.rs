@@ -1,3 +1,4 @@
+mod search;
 use jni::sys::jbyteArray;
 use jni::{
     objects::{JClass, JIntArray},
@@ -17,7 +18,14 @@ use std::{
 
 struct Book {
     epub: Epub,
-    view: Option<(usize, Vec<reader_core::Figure>, String)>,
+    view: Option<ChapterView>,
+}
+
+struct ChapterView {
+    index: usize,
+    figures: Vec<reader_core::Figure>,
+    info: String,
+    locations: reader_core::citation::ChapterLocations,
 }
 static BOOKS: LazyLock<Mutex<HashMap<i64, Book>>> = LazyLock::new(Default::default);
 static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -82,6 +90,23 @@ pub extern "system" fn Java_org_rustreader_app_Native_outline(
     deliver(&mut env, result)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_progressIndex(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+) -> jni::sys::jlongArray {
+    let result = with_book(id, |e| Ok(e.progress_indexer())).and_then(|build| {
+        let offsets = build();
+        let array = env
+            .new_long_array(offsets.len() as i32)
+            .map_err(|e| e.to_string())?;
+        env.set_long_array_region(&array, 0, &offsets)
+            .map_err(|e| e.to_string())?;
+        Ok(array.into_raw())
+    });
+    deliver(&mut env, result)
+}
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_chapter(
     mut env: JNIEnv,
     _: JClass,
@@ -92,10 +117,10 @@ pub extern "system" fn Java_org_rustreader_app_Native_chapter(
         if index < 0 || index as usize >= e.chapters.len() {
             return Err("Invalid chapter".into());
         }
-        Ok(e.chapter(index as usize)?.text)
+        e.search_text(index as usize)
     })
     .and_then(|s| {
-        env.new_string(s)
+        env.new_string(s.as_ref())
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     });
@@ -287,6 +312,98 @@ fn pdf(id: i64) -> Result<std::sync::Arc<reader_pdf::Document>, String> {
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    page: jint,
+    filename: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        let filename: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
+        let doc = pdf(id)?;
+        let page = usize::try_from(page).map_err(|e| e.to_string())?;
+        let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
+        let location = reader_core::citation::pdf_location(page, &label, doc.contents());
+        let book = reader_core::citation::bibliography(doc.details(), &filename, true);
+        env.new_string(format!("{book} · {location}"))
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_epubSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    start: jint,
+    end: jint,
+    page: jint,
+    paragraph: jint,
+    filename: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        let filename: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
+        let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+        let book = books.get(&id).ok_or("Document closed")?;
+        let view = book
+            .view
+            .as_ref()
+            .filter(|v| v.index == index as usize)
+            .ok_or("Chapter has changed")?;
+        let location = view.locations.location(
+            start as usize,
+            end as usize,
+            (page > 0).then_some(page as usize),
+            paragraph as usize,
+        );
+        let source = reader_core::citation::bibliography(&book.epub.fields, &filename, false);
+        env.new_string(format!("{source} · {location}"))
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_writeMetadata(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    is_pdf: jni::sys::jboolean,
+    name: jni::objects::JString,
+    library: jni::objects::JString,
+    output: jni::objects::JString,
+) {
+    let result = (|| {
+        if fd < 0 {
+            return Err("Invalid document descriptor".into());
+        }
+        // The export worker owns a fresh descriptor for the duration of this call.
+        let owned = unsafe { BorrowedFd::borrow_raw(fd) }
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?;
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let library: String = env.get_string(&library).map_err(|e| e.to_string())?.into();
+        let target: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
+        let report = reader_core::record::Report::read(owned.into(), name, |file| {
+            if is_pdf != 0 {
+                reader_pdf::Document::from_file(file, std::path::Path::new(&library))?
+                    .metadata_record(false)
+            } else {
+                reader_core::epub_record(file, false)
+            }
+        })?;
+        let out = std::fs::File::create(target).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(out, &report).map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_pdfInfo(
     mut env: JNIEnv,
     _: JClass,
@@ -332,12 +449,11 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfMatch(
     _: JClass,
     id: jlong,
     index: jint,
-    query: jni::objects::JString,
-    occurrence: jint,
+    start: jint,
+    end: jint,
 ) -> jni::sys::jfloatArray {
     let result = (|| {
-        let term: String = env.get_string(&query).map_err(|e| e.to_string())?.into();
-        let bounds = pdf(id)?.match_bounds(index as usize, &term, occurrence as usize)?;
+        let bounds = pdf(id)?.text_range_bounds(index as usize, start as usize..end as usize)?;
         let values: Vec<_> = bounds.into_iter().flatten().collect();
         let array = env
             .new_float_array(values.len() as i32)
@@ -346,6 +462,80 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfMatch(
             .map_err(|e| e.to_string())?;
         Ok(array.into_raw())
     })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfPageInfo(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jstring {
+    let result = pdf(id)
+        .and_then(|b| b.page_info(index as usize))
+        .and_then(|info| {
+            env.new_string(serde_json::json!([info.label, info.links]).to_string())
+                .map(|s| s.into_raw())
+                .map_err(|e| e.to_string())
+        });
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfLink(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    x: f32,
+    y: f32,
+) -> jstring {
+    let result = pdf(id)
+        .and_then(|b| b.link_at(index as usize, [x, y]))
+        .and_then(|dest| {
+            env.new_string(serde_json::json!(dest.map(|d| (d.page, d.point))).to_string())
+                .map(|s| s.into_raw())
+                .map_err(|e| e.to_string())
+        });
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfPageNumber(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    query: jni::objects::JString,
+) -> jint {
+    let result = env
+        .get_string(&query)
+        .map(|s| String::from(s))
+        .map_err(|e| e.to_string())
+        .and_then(|s| pdf(id)?.resolve_page(&s))
+        .map(|n| n as jint);
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfSelect(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    x: f32,
+    y: f32,
+    end_x: f32,
+    end_y: f32,
+) -> jstring {
+    let result = pdf(id)
+        .and_then(|book| book.select(index as usize, [x, y], [end_x, end_y]))
+        .and_then(|selection| {
+            let value = selection
+                .map(|s| serde_json::json!([s.text, s.boxes]))
+                .unwrap_or(serde_json::Value::Null);
+            env.new_string(value.to_string())
+                .map(|v| v.into_raw())
+                .map_err(|e| e.to_string())
+        });
     deliver(&mut env, result)
 }
 
@@ -391,6 +581,11 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
                     u8::from(style.bold) | (u8::from(style.italic) << 1),
                     style.heading,
                     style.link.map_or(-1, |n| n as i32),
+                    style.ink,
+                    style
+                        .paper
+                        .filter(|p| Some(*p) != style.block_paper.or(chapter.paper)),
+                    style.block_paper.filter(|p| Some(*p) != chapter.paper),
                 )
             })
             .collect();
@@ -412,9 +607,21 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
             .map(|&b| chapter.text[..b].encode_utf16().count())
             .unwrap_or(0);
         let info =
-            serde_json::json!({"figures":entries,"imageOnly":chapter.image_only,"anchor":anchor,"spans":spans,"links":links,"headings":headings})
+            serde_json::json!({"paper":chapter.paper,"ink":chapter.ink,"figures":entries,"imageOnly":chapter.image_only,"anchor":anchor,"spans":spans,"links":links,"headings":headings})
                 .to_string();
-        book.view = Some((index as usize, chapter.figures, info));
+        let mut locations = chapter.locations;
+        for labels in [&mut locations.pages, &mut locations.sections] {
+            let mut to_utf16 = utf16_cursor(&chapter.text);
+            for (offset, _) in labels {
+                *offset = to_utf16(*offset);
+            }
+        }
+        book.view = Some(ChapterView {
+            index: index as usize,
+            figures: chapter.figures,
+            info,
+            locations,
+        });
         env.new_string(chapter.text.as_str())
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
@@ -433,8 +640,89 @@ pub extern "system" fn Java_org_rustreader_app_Native_figures(
             .get(&id)
             .and_then(|b| b.view.as_ref())
             .ok_or("No chapter loaded")?
-            .2;
+            .info;
         env.new_string(info)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_imageSizes(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    page: jint,
+) -> jintArray {
+    let result = pdf(id)
+        .and_then(|b| b.image_sizes(page as usize))
+        .and_then(|sizes| {
+            let values = sizes.as_flattened();
+            let arr = env
+                .new_int_array(values.len() as i32)
+                .map_err(|e| e.to_string())?;
+            env.set_int_array_region(&arr, 0, values)
+                .map_err(|e| e.to_string())?;
+            Ok(arr.into_raw())
+        });
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_extractFile(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    is_pdf: jni::sys::jboolean,
+    section: jint,
+    item: jint,
+    output: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        let section = usize::try_from(section).map_err(|e| e.to_string())?;
+        let (ext, bytes) = if is_pdf != 0 {
+            let book = pdf(id)?;
+            match item {
+                -2 => ("png", book.page_png(section)?),
+                -1 => {
+                    let text = book.text(section)?;
+                    if text.trim().is_empty() {
+                        return Err(
+                            "This page has no embedded text. Choose Save page as PNG.".into()
+                        );
+                    }
+                    ("txt", text.into_bytes())
+                }
+                n if n >= 0 => ("png", book.image_png(section, n as usize)?),
+                _ => return Err("Invalid image".into()),
+            }
+        } else if item == -1 {
+            (
+                "txt",
+                with_book(id, |e| Ok(e.chapter(section)?.text.into_bytes()))?,
+            )
+        } else {
+            let (resources, path) = {
+                let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+                let book = books.get(&id).ok_or("Document closed")?;
+                let view = book.view.as_ref().ok_or("No chapter loaded")?;
+                if view.index != section {
+                    return Err("Chapter has changed".into());
+                }
+                (
+                    book.epub.resources.clone(),
+                    view.figures
+                        .get(item as usize)
+                        .ok_or("Invalid illustration")?
+                        .path
+                        .clone(),
+                )
+            };
+            resources.original_image(&path)?
+        };
+        let path: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
+        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        env.new_string(ext)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     })();
@@ -452,13 +740,13 @@ pub extern "system" fn Java_org_rustreader_app_Native_figure(
         let (resources, path) = {
             let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
             let book = books.get(&id).ok_or("Document closed")?;
-            let (current, figures, _) = book.view.as_ref().ok_or("No chapter loaded")?;
-            if *current != chapter as usize {
+            let view = book.view.as_ref().ok_or("No chapter loaded")?;
+            if view.index != chapter as usize {
                 return Err("Chapter has changed".into());
             }
             (
                 book.epub.resources.clone(),
-                figures
+                view.figures
                     .get(index as usize)
                     .ok_or("Invalid illustration")?
                     .path

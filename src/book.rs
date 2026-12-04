@@ -8,7 +8,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+struct PendingCopy {
+    page: usize,
+    quote: String,
+    label: mpsc::Receiver<String>,
+}
 pub struct Pdf {
+    copy: Option<PendingCopy>,
     pub path: PathBuf,
     pub fields: Fields,
     pub count: usize,
@@ -43,6 +49,7 @@ impl Pdf {
                 fields: document.fields.clone(),
                 engine: Some(std::sync::Arc::new(std::sync::Mutex::new(document))),
                 details_loaded: false,
+                copy: None,
                 details_job: None,
                 contents_job: None,
                 contents: None,
@@ -63,6 +70,7 @@ impl Pdf {
         Ok(Self {
             path: path.to_owned(),
             fields,
+            copy: None,
             count,
             details_loaded: false,
             details_job: None,
@@ -71,6 +79,66 @@ impl Pdf {
             contents: None,
         })
     }
+    pub fn copy_passage(
+        &mut self,
+        ctx: &egui::Context,
+        page: usize,
+        label: Option<&str>,
+        quote: &str,
+        with_source: bool,
+    ) {
+        self.copy = None;
+        if !with_source {
+            ctx.copy_text(quote.to_owned());
+            return;
+        }
+        let (send, recv) = mpsc::channel();
+        if let Some(label) = label {
+            let _ = send.send(label.to_owned());
+        } else {
+            let engine = self.engine.clone();
+            let wake = ctx.clone();
+            std::thread::spawn(move || {
+                let label = engine
+                    .and_then(|e| e.lock().ok()?.page_info(page).ok())
+                    .map(|p| p.label)
+                    .unwrap_or_default();
+                let _ = send.send(label);
+                wake.request_repaint();
+            });
+        }
+        self.copy = Some(PendingCopy {
+            page,
+            quote: quote.to_owned(),
+            label: recv,
+        });
+        self.poll_copy(ctx);
+    }
+
+    pub fn poll_copy(&mut self, ctx: &egui::Context) {
+        if self.copy.is_none() {
+            return;
+        }
+        self.load_details(ctx);
+        self.load_contents(ctx);
+        let Some(contents) = &self.contents else {
+            return;
+        };
+        if !self.details_loaded {
+            return;
+        }
+        let label = match self.copy.as_ref().unwrap().label.try_recv() {
+            Ok(label) => label,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => String::new(),
+        };
+        let request = self.copy.take().unwrap();
+        let filename = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let book = reader_core::citation::bibliography(&self.fields, &filename, true);
+        let place = reader_core::citation::pdf_location(request.page, &label, contents);
+        ctx.copy_text(format!("{}\n\n— {book} · {place}", request.quote));
+    }
+
     pub fn load_contents(&mut self, ctx: &egui::Context) {
         if self.contents.is_some() {
             return;
@@ -167,10 +235,21 @@ impl Pdf {
         }
     }
     pub fn render(path: &Path, page: usize) -> Result<eframe::egui::ColorImage> {
+        Self::render_at(path, page, 2000)
+    }
+    pub fn render_at(path: &Path, page: usize, edge: usize) -> Result<eframe::egui::ColorImage> {
         let n = (page + 1).to_string();
         let data = run(
             "pdftoppm",
-            &["-f", &n, "-l", &n, "-singlefile", "-scale-to", "2000"],
+            &[
+                "-f",
+                &n,
+                "-l",
+                &n,
+                "-singlefile",
+                "-scale-to",
+                &edge.to_string(),
+            ],
             path,
         )?;
         // pdftoppm emits binary RGB (P6) by default. Keep the raster lossless

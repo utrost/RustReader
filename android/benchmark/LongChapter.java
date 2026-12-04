@@ -9,15 +9,17 @@ import org.json.JSONObject;
 // Exercise the actual reading view with identical figure offsets on both sides
 // of layout boundaries. Bookmarks and search selections use chapter-wide UTF-16.
 final class LongChapter implements ReadingPage.Listener {
-  private int illustration;
+  private final java.util.Set<Integer> displayed = new java.util.HashSet<>();
+
+  public void inlineIllustration(int index) {
+    displayed.add(index);
+  }
 
   public void turn(boolean forward) {}
 
   public void pageChanged(int number, int total) {}
 
-  public void illustrationChanged(int index) {
-    illustration = index;
-  }
+  public void illustrationChanged(int index) {}
 
   public void toggleControls() {}
 
@@ -63,22 +65,17 @@ final class LongChapter implements ReadingPage.Listener {
     page.layout(0, 0, 1400, 1872);
     page.show(chapter, 0, -1, 1, 21);
     ArrayList<int[]> visits = new ArrayList<>();
-    int offset = 0, figure = 0;
+    int offset = 0;
     do {
       int start = page.anchor(), image = page.figure();
       visits.add(new int[] {start, image});
       if (visits.size() > 2000) throw new AssertionError("Page sequence did not terminate");
-      if (image >= 0) {
-        if (image != figure++ || image != listener.illustration || start != chapter.offsets[image])
-          throw new AssertionError("Wrong chapter-wide figure at " + start);
-      } else {
-        String actual = page.getContentDescription().toString();
-        if (start != offset || actual.isEmpty() || !text.startsWith(actual, offset))
-          throw new AssertionError("Gap or duplicate at UTF-16 offset " + offset);
-        offset += actual.length();
-      }
+      String actual = page.getContentDescription().toString();
+      if (start != offset || !text.startsWith(actual, offset))
+        throw new AssertionError("Gap or duplicate at UTF-16 offset " + offset);
+      offset += actual.length();
     } while (page.step(true));
-    if (offset != text.length() || figure != figures.length())
+    if (offset != text.length() || listener.displayed.size() != figures.length())
       throw new AssertionError("Missing end of chapter");
     for (int i = visits.size() - 2; i >= 0; i--) {
       if (!page.step(false)
@@ -95,6 +92,12 @@ final class LongChapter implements ReadingPage.Listener {
         throw new AssertionError("Reflow moved chapter-wide location");
     }
   }
+
+  @Override
+  public void copy(int start, int end, String quote) {}
+
+  @Override
+  public void annotate(int offset, String quote, boolean note) {}
 
   private LongChapter() {}
 }

@@ -78,6 +78,19 @@ impl MetadataReader {
             .as_ref()
     }
 
+    pub(crate) fn record(&self) -> Result<reader_core::record::Record, String> {
+        let recovered;
+        let file = match self.syntax() {
+            Some(file) => file,
+            None => {
+                recovered = open(Arc::clone(&self.source), Strictness::Lenient)
+                    .ok_or("Could not read the PDF cross-reference table")?;
+                &recovered
+            }
+        };
+        Ok(crate::record::embedded(file))
+    }
+
     pub fn read(&self, common: &[(String, String)]) -> Vec<(String, String)> {
         if let Some(file) = self.syntax() {
             return load(Some(file), common);
@@ -117,24 +130,41 @@ pub(crate) fn load(file: Option<&File>, common: &[(String, String)]) -> Fields {
             "no"
         },
     );
-    if let Some(info) = file
-        .trailer()
-        .get(b"Info")
-        .and_then(|o| file.resolve_dict(o))
-    {
-        for (key, value) in info.iter() {
-            if let Some(v) = info_value(&file.resolve(value)) {
-                add(&mut fields, &String::from_utf8_lossy(key.as_bytes()), &v);
+    let record = crate::record::embedded(file);
+    let catalog_fields = record.reader_fields();
+    for o in record.occurrences {
+        use reader_core::record::{Shape, Source, PDF};
+        let label = match o.source {
+            Source::Xmp { .. } if o.field.namespace.as_deref() == Some(PDF) => {
+                format!("pdf:{}", o.field.local)
             }
+            _ => o.field.local,
+        };
+        let value = match o.value {
+            Shape::Text(s) | Shape::PdfName(s) | Shape::Xml(s) => s,
+            Shape::Null => "null".into(),
+            Shape::Seq(items) | Shape::Bag(items) | Shape::Alt(items) => items
+                .into_iter()
+                .map(|item| item.value)
+                .collect::<Vec<_>>()
+                .join(" · "),
+            Shape::Integer(n) => n.to_string(),
+            Shape::Real(n) => n.to_string(),
+            Shape::Boolean(b) => b.to_string(),
+            Shape::PdfObject(_) | Shape::Resource(_) => continue,
+        };
+        if value.is_empty() {
+            fields.push((label, value));
+        } else {
+            add(&mut fields, &label, &value);
         }
     }
-    if let Some(ids) = file.trailer().get_array(b"ID") {
-        for (entry, name) in ids.iter().zip(["Document ID", "Revision ID"]) {
-            if let Some(id) = entry.as_string() {
-                let hex = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                add(&mut fields, name, &hex);
-            }
-        }
+    for (id, label) in record
+        .trailer_ids
+        .iter()
+        .zip(["Document ID", "Revision ID"])
+    {
+        add(&mut fields, label, id);
     }
     let Some(catalog) = file
         .trailer()
@@ -162,44 +192,7 @@ pub(crate) fn load(file: Option<&File>, common: &[(String, String)]) -> Fields {
     {
         add(&mut fields, "Language", &lang);
     }
-    if let Some(packet) = catalog.get(b"Metadata").map(|o| file.resolve(o)) {
-        if let Some(stream) = packet.as_stream() {
-            if let Ok(decoded) = file.decode_stream(stream) {
-                if decoded.remaining.is_empty() {
-                    let bytes = &decoded.data;
-                    let packet =
-                        if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-                            text(bytes)
-                        } else {
-                            String::from_utf8_lossy(bytes).into_owned()
-                        };
-                    read_xmp(&mut fields, &packet);
-                }
-            }
-        }
-    }
-    fields
-}
-
-fn read_xmp(fields: &mut Fields, packet: &str) {
-    let Ok(xml) = roxmltree::Document::parse(packet) else {
-        return;
-    };
-    for desc in xml.descendants().filter(|n| n.has_tag_name("Description")) {
-        for attr in desc.attributes().filter(|a| a.name() != "about") {
-            add(fields, attr.name(), attr.value());
-        }
-        for field in desc.children().filter(|n| n.is_element()) {
-            let values: Vec<_> = field
-                .descendants()
-                .filter(|n| n.is_text())
-                .filter_map(|n| n.text())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            add(fields, field.tag_name().name(), &values.join(" · "));
-        }
-    }
+    reader_core::record::combine_fields(catalog_fields, fields)
 }
 
 #[cfg(test)]

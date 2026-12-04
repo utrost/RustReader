@@ -1,0 +1,35 @@
+<package xmlns="http://www.idpf.org/2007/opf"
+    xmlns:opf="http://www.idpf.org/2007/opf"
+    xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0" unique-identifier="book-id" prefix="ebooksorter: urn:ebook-sorter:metadata:">
+  <metadata>
+    <dc:identifier id="book-id">urn:uuid:256789ab-1234-4567-89ab-cdef00000001</dc:identifier>
+    <dc:title id="ebooksorter-2">Marsh Atlas</dc:title>
+    <dc:language>en</dc:language>
+    <dc:subject>Garden shelf</dc:subject>
+    <dc:identifier>isbn:9780000000002</dc:identifier>
+    <meta property="ebooksorter:display-labels">["Dewey 580"]</meta>
+    <dc:creator id="ebooksorter-4">Ada Reed</dc:creator>
+    <dc:creator id="ebooksorter-5">Leo Fen</dc:creator>
+    <dc:description>A field guide to marsh plants.</dc:description>
+    <dc:publisher>Reed Press</dc:publisher>
+    <dc:date>2024-05</dc:date>
+    <dc:subject>Dewey 580</dc:subject>
+    <meta property="belongs-to-collection" id="ebooksorter-1">Field Notes</meta>
+    <meta refines="#ebooksorter-1" property="collection-type">series</meta>
+    <meta refines="#ebooksorter-1" property="group-position">2.5</meta>
+    <meta refines="#ebooksorter-2" property="title-type">main</meta>
+    <dc:title id="ebooksorter-3">Plants at the Waterline</dc:title>
+    <meta refines="#ebooksorter-3" property="title-type">subtitle</meta>
+    <meta refines="#ebooksorter-4" property="file-as">Reed, Ada</meta>
+    <meta refines="#ebooksorter-5" property="file-as">Fen, Leo</meta>
+    <meta property="ebooksorter:bibliography">{
+      "author_sort": "Reed, Ada &amp; Fen, Leo",
+      "dewey_decimal_class": ["580"],
+      "national_catalogs": {"dnb": {"record": "DNB-WORK-7", "scope": "work"}},
+      "series": "Field Notes",
+      "series_index": "2.5",
+      "subtitle": "Plants at the Waterline"
+    }</meta>
+    <meta property="dcterms:modified">2026-12-04T20:09:44Z</meta>
+  </metadata>
+<manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="page"/></spine></package>

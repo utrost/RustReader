@@ -3,36 +3,88 @@ package org.rustreader.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
-import android.os.Build;
 import android.view.KeyEvent;
 import android.view.View;
-import java.util.Locale;
+import android.view.ViewGroup;
+import android.widget.TextView;
 
 // Both reading surfaces use the same local preferences and page-turn keys.
 final class ReadingWindow {
   interface Listener {
     void turn(boolean forward);
 
-    void contrast(boolean high);
+    void styleChanged(ReadingStyle style);
+
+    void openBook();
+
+    void findText();
+
+    void pageActions();
+
+    void readerBack();
+
+    default void goTo() {}
+
+    default boolean adjustView(int key) {
+      return false;
+    }
+
+    default boolean rightToLeft() {
+      return false;
+    }
   }
 
   private final Activity activity;
-  private final View top, bottom;
+  private final ViewGroup top;
+  private final View bottom, surface;
   private final Listener listener;
   private final SharedPreferences prefs;
   private boolean hidden;
+  private int copyRequest;
+  private int commandKey = KeyEvent.KEYCODE_UNKNOWN;
+  private Runnable command;
+  final ReadingStyle style;
 
-  ReadingWindow(Activity activity, View top, View bottom, Listener listener) {
+  ReadingWindow(Activity activity, ViewGroup top, View bottom, View surface, Listener listener) {
     this.activity = activity;
     this.top = top;
     this.bottom = bottom;
     this.listener = listener;
+    this.surface = surface;
+    surface.setFocusableInTouchMode(true);
+    surface.requestFocus();
     prefs = activity.getSharedPreferences("appearance", Activity.MODE_PRIVATE);
+    style = new ReadingStyle(activity, this::applyStyle);
+    applyStyle();
   }
 
-  boolean highContrast() {
-    String brand = (Build.MANUFACTURER + " " + Build.BRAND).toLowerCase(Locale.ROOT);
-    return prefs.getBoolean("highContrast", brand.contains("onyx") || brand.contains("boox"));
+  void applyStyle() {
+    int paper = style.paper(), ink = style.ink();
+    top.setBackgroundColor(paper);
+    bottom.setBackgroundColor(paper);
+    int buttonColor = new int[] {0xffece9df, 0xffe3ce9e, 0xff37383b, 0xffe8e8e8}[style.theme()];
+    colorControls((ViewGroup) top, ink, buttonColor);
+    colorControls((ViewGroup) bottom, ink, buttonColor);
+    activity.setTheme(
+        style.theme() == ReadingStyle.DARK
+            ? android.R.style.Theme_Material_NoActionBar
+            : android.R.style.Theme_Material_Light_NoActionBar);
+    listener.styleChanged(style);
+  }
+
+  private static void colorControls(ViewGroup bar, int ink, int paper) {
+    for (int i = 0; i < bar.getChildCount(); i++) {
+      View view = bar.getChildAt(i);
+      if (view instanceof TextView) ((TextView) view).setTextColor(ink);
+      if (view instanceof android.widget.Button) {
+        view.setBackgroundTintList(
+            new android.content.res.ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
+                new int[] {
+                  android.graphics.Color.luminance(ink) > 0.5 ? 0xff325276 : 0xff99c7f5, paper
+                }));
+      }
+    }
   }
 
   boolean hidden() {
@@ -43,6 +95,7 @@ final class ReadingWindow {
     hidden = !hidden;
     top.setVisibility(hidden ? View.GONE : View.VISIBLE);
     bottom.setVisibility(hidden ? View.GONE : View.VISIBLE);
+    if (hidden) surface.requestFocus();
     View decor = activity.getWindow().getDecorView();
     if (hidden)
       decor.setSystemUiVisibility(
@@ -58,42 +111,127 @@ final class ReadingWindow {
                   | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY));
   }
 
+  boolean copyWithSource() {
+    return prefs.getBoolean("copyWithSource", false);
+  }
+
+  java.util.function.Consumer<String> copyPassage(String quote) {
+    int request = ++copyRequest;
+    return source -> {
+      if (request != copyRequest || activity.isFinishing() || activity.isDestroyed()) return;
+      android.content.ClipboardManager clipboard =
+          activity.getSystemService(android.content.ClipboardManager.class);
+      String text = source == null ? quote : quote + "\n\n— " + source;
+      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Book passage", text));
+    };
+  }
+
   void options() {
-    boolean[] checked = {highContrast(), prefs.getBoolean("volumeTurns", false)};
+    boolean volume = prefs.getBoolean("volumeTurns", false);
     new AlertDialog.Builder(activity)
         .setTitle("Reading options")
         .setMultiChoiceItems(
-            new String[] {"High contrast for e-ink", "Volume buttons turn pages"},
-            checked,
-            (dialog, i, enabled) -> {
-              prefs.edit().putBoolean(i == 0 ? "highContrast" : "volumeTurns", enabled).apply();
-              if (i == 0) listener.contrast(enabled);
-            })
+            new String[] {"Volume buttons turn pages", "Copy with source reference"},
+            new boolean[] {volume, copyWithSource()},
+            (d, i, enabled) ->
+                prefs.edit().putBoolean(i == 0 ? "volumeTurns" : "copyWithSource", enabled).apply())
+        .setNeutralButton("Appearance", (d, w) -> style.options(activity instanceof ReaderActivity))
         .setPositiveButton("Done", null)
         .show();
   }
 
-  boolean key(KeyEvent event) {
-    boolean forward;
-    switch (event.getKeyCode()) {
-      case KeyEvent.KEYCODE_PAGE_DOWN:
-      case KeyEvent.KEYCODE_DPAD_RIGHT:
-        forward = true;
-        break;
-      case KeyEvent.KEYCODE_PAGE_UP:
-      case KeyEvent.KEYCODE_DPAD_LEFT:
-        forward = false;
-        break;
-      case KeyEvent.KEYCODE_VOLUME_DOWN:
-      case KeyEvent.KEYCODE_VOLUME_UP:
-        if (!prefs.getBoolean("volumeTurns", false)) return false;
-        forward = event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN;
-        break;
-      default:
-        return false;
+  void help() {
+    new AlertDialog.Builder(activity)
+        .setTitle("Keyboard controls")
+        .setMessage(
+            "Tab and Shift+Tab move between controls. Enter activates them. F6 switches between the"
+                + " toolbar and the page. Page Up and Page Down turn pages. Left and Right also"
+                + " turn pages while reading. F7 opens page actions. Use Shift and the arrow keys"
+                + " to select text. F9 hides or shows controls. Ctrl+O opens a book, Ctrl+F finds"
+                + " text and Alt+Left returns to the previous place. In a PDF or comic, Ctrl+G goes"
+                + " to a page, + and − zoom, and Shift+arrows pan.")
+        .setPositiveButton("Close", null)
+        .show();
+  }
+
+  boolean key(KeyEvent event, boolean ready) {
+    int code = event.getKeyCode();
+    if (command != null && code == commandKey && event.getAction() == KeyEvent.ACTION_UP) {
+      Runnable finish = command;
+      command = null;
+      if (!event.isCanceled()) finish.run();
+      return true;
     }
-    // Android may consume the first navigation key-down when leaving touch mode.
-    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) listener.turn(forward);
+    Runnable action;
+    boolean reading = surface.hasFocus() || activity.getCurrentFocus() == null || hidden;
+    if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_O)
+      action = listener::openBook;
+    else if (event.hasNoModifiers() && code == KeyEvent.KEYCODE_F1) action = this::help;
+    else if (event.hasNoModifiers() && code == KeyEvent.KEYCODE_F6)
+      action =
+          () -> {
+            if (reading) {
+              if (hidden) toggle();
+              top.getChildAt(0).requestFocusFromTouch();
+            } else surface.requestFocus();
+          };
+    else if (!ready) return false;
+    else if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_F)
+      action = listener::findText;
+    else if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_G)
+      action = listener::goTo;
+    else if (event.hasModifiers(KeyEvent.META_ALT_ON) && code == KeyEvent.KEYCODE_DPAD_LEFT)
+      action = listener::readerBack;
+    else if (reading
+        && !event.isCtrlPressed()
+        && !event.isAltPressed()
+        && (code == KeyEvent.KEYCODE_PLUS
+            || code == KeyEvent.KEYCODE_EQUALS
+            || code == KeyEvent.KEYCODE_MINUS
+            || (event.isShiftPressed()
+                && code >= KeyEvent.KEYCODE_DPAD_UP
+                && code <= KeyEvent.KEYCODE_DPAD_RIGHT))) {
+      if (event.getAction() == KeyEvent.ACTION_DOWN) return listener.adjustView(code);
+      return true;
+    } else if (!event.hasNoModifiers()) return false;
+    else
+      switch (code) {
+        case KeyEvent.KEYCODE_F7:
+          action = listener::pageActions;
+          break;
+        case KeyEvent.KEYCODE_F9:
+          action = this::toggle;
+          break;
+        case KeyEvent.KEYCODE_ESCAPE:
+          if (!hidden && reading) return false;
+          action =
+              () -> {
+                if (hidden) toggle();
+                surface.requestFocus();
+              };
+          break;
+        case KeyEvent.KEYCODE_DPAD_RIGHT:
+        case KeyEvent.KEYCODE_DPAD_LEFT:
+          if (!reading) return false;
+          action =
+              () -> listener.turn((code == KeyEvent.KEYCODE_DPAD_RIGHT) != listener.rightToLeft());
+          break;
+        case KeyEvent.KEYCODE_PAGE_DOWN:
+        case KeyEvent.KEYCODE_PAGE_UP:
+          action = () -> listener.turn(code == KeyEvent.KEYCODE_PAGE_DOWN);
+          break;
+        case KeyEvent.KEYCODE_VOLUME_DOWN:
+        case KeyEvent.KEYCODE_VOLUME_UP:
+          if (!prefs.getBoolean("volumeTurns", false)) return false;
+          action = () -> listener.turn(code == KeyEvent.KEYCODE_VOLUME_DOWN);
+          break;
+        default:
+          return false;
+      }
+    if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+      commandKey = code;
+      command = action;
+    }
     return true;
   }
 }

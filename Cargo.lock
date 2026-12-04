@@ -2474,16 +2474,22 @@ dependencies = [
 
 [[package]]
 name = "reader-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "crc32fast",
  "html-escape",
  "natord",
  "percent-encoding",
+ "regex",
  "resvg",
  "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
+ "simplecss",
+ "svgtypes",
  "tempfile",
  "unrar",
  "xmlparser",
@@ -2492,10 +2498,12 @@ dependencies = [
 
 [[package]]
 name = "reader-pdf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otf-pdf-syntax",
  "pdfium-render",
+ "png",
+ "reader-core",
  "roxmltree 0.20.0",
 ]
 
@@ -2662,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "rustreader"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cc",
  "directories",
@@ -2671,7 +2679,6 @@ dependencies = [
  "image",
  "reader-core",
  "reader-pdf",
- "regex",
  "roxmltree 0.20.0",
  "serde",
  "serde_json",

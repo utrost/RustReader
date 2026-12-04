@@ -116,12 +116,16 @@ public final class TabletBenchmark extends Instrumentation {
 
   private void reset() {
     SharedPreferences.Editor legacy = getTargetContext().getSharedPreferences("reader", 0).edit();
-    for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
-      legacy.remove(uri + "#" + key);
+    for (String key :
+        new String[] {
+          "page", "spread", "fitPage", "x", "y", "zoom", "autoSpread", "pairCover", "rtl"
+        }) legacy.remove(uri + "#" + key);
     legacy.commit();
     SharedPreferences.Editor reset = Positions.book(getTargetContext(), uri.toString()).edit();
-    for (String key : new String[] {"page", "spread", "fitPage", "x", "y", "zoom"})
-      reset.remove(key);
+    for (String key :
+        new String[] {
+          "page", "spread", "fitPage", "x", "y", "zoom", "autoSpread", "pairCover", "rtl"
+        }) reset.remove(key);
     reset.commit();
   }
 
@@ -320,6 +324,16 @@ public final class TabletBenchmark extends Instrumentation {
     float zoom = values(view)[0];
     if (zoom < 1.4f)
       throw new AssertionError("Two-finger pinch did not enlarge the spread: " + zoom);
+    float[] beforeJump = values(view);
+    runOnMainSync(() -> activity.goToPage(1));
+    await("1");
+    click("Fit width");
+    click("Back");
+    await("2–3");
+    float[] afterBack = values(view);
+    for (int i = 0; i < beforeJump.length; i++)
+      if (Math.abs(beforeJump[i] - afterBack[i]) > .015f)
+        throw new AssertionError("Back did not restore zoom and pan on the original spread");
     int prior = activity.getResources().getConfiguration().orientation;
     int next =
         prior == android.content.res.Configuration.ORIENTATION_LANDSCAPE

@@ -43,64 +43,68 @@ pub(super) fn read(
     archive: &mut ZipArchive<File>,
     path: &str,
     indices: &HashMap<String, usize>,
-) -> Vec<TocEntry> {
+) -> (Vec<TocEntry>, Vec<TocEntry>) {
     let Ok(source) = entry(archive, path) else {
-        return Vec::new();
+        return Default::default();
     };
     let Ok(xml) = source.parse() else {
-        return Vec::new();
+        return Default::default();
     };
-    let navs: Vec<_> = xml
-        .descendants()
-        .filter(|n| n.has_tag_name("nav"))
-        .collect();
-    let nav = navs
-        .iter()
-        .copied()
-        .find(|n| {
-            n.attributes()
-                .any(|a| a.name() == "type" && a.value().split_whitespace().any(|v| v == "toc"))
+    let nav = |kind: &str| {
+        xml.descendants().find(|n| {
+            n.has_tag_name("nav")
+                && n.attributes()
+                    .any(|a| a.name() == "type" && a.value().split_whitespace().any(|t| t == kind))
         })
-        .or_else(|| navs.first().copied());
-    let root = nav.or_else(|| xml.descendants().find(|n| n.has_tag_name("navMap")));
-    let Some(root) = root else { return Vec::new() };
-    root.descendants()
-        .filter_map(|n| {
-            let (href, label, depth) = if n.has_tag_name("a") {
-                (
-                    n.attribute("href")?,
-                    content(n),
-                    n.ancestors()
-                        .filter(|a| a.has_tag_name("li"))
-                        .count()
-                        .saturating_sub(1),
-                )
-            } else if n.has_tag_name("navPoint") {
-                (
-                    n.children()
-                        .find(|c| c.has_tag_name("content"))?
-                        .attribute("src")?,
-                    content(n.children().find(|c| c.has_tag_name("navLabel"))?),
-                    n.ancestors()
-                        .filter(|a| a.has_tag_name("navPoint"))
-                        .count()
-                        .saturating_sub(1),
-                )
-            } else {
-                return None;
-            };
-            if label.is_empty() {
-                return None;
-            }
-            let link = destination(path, href, indices)?;
-            Some(TocEntry {
-                chapter: link.chapter,
-                fragment: link.fragment,
-                label,
-                depth,
+    };
+    let toc = nav("toc").or_else(|| {
+        xml.descendants().find(|n| {
+            n.has_tag_name("navMap")
+                || n.has_tag_name("nav") && !n.attributes().any(|a| a.name() == "type")
+        })
+    });
+    let pages = nav("page-list").or_else(|| xml.descendants().find(|n| n.has_tag_name("pageList")));
+    let entries = |root: Option<roxmltree::Node<'_, '_>>| {
+        let Some(root) = root else { return Vec::new() };
+        root.descendants()
+            .filter_map(|n| {
+                let (href, label, depth) = if n.has_tag_name("a") {
+                    (
+                        n.attribute("href")?,
+                        content(n),
+                        n.ancestors()
+                            .filter(|a| a.has_tag_name("li"))
+                            .count()
+                            .saturating_sub(1),
+                    )
+                } else if n.has_tag_name("navPoint") || n.has_tag_name("pageTarget") {
+                    (
+                        n.children()
+                            .find(|c| c.has_tag_name("content"))?
+                            .attribute("src")?,
+                        content(n.children().find(|c| c.has_tag_name("navLabel"))?),
+                        n.ancestors()
+                            .filter(|a| a.has_tag_name("navPoint"))
+                            .count()
+                            .saturating_sub(1),
+                    )
+                } else {
+                    return None;
+                };
+                if label.is_empty() {
+                    return None;
+                }
+                let link = destination(path, href, indices)?;
+                Some(TocEntry {
+                    chapter: link.chapter,
+                    fragment: link.fragment,
+                    label,
+                    depth,
+                })
             })
-        })
-        .collect()
+            .collect()
+    };
+    (entries(toc), entries(pages))
 }
 
 #[cfg(test)]
@@ -122,7 +126,7 @@ mod tests {
         </navMap></ncx>"#).unwrap();
         let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
         let chapters = HashMap::from([("OPS/ch.xhtml".into(), 0)]);
-        let entries = read(&mut archive, "OPS/toc.ncx", &chapters);
+        let (entries, _) = read(&mut archive, "OPS/toc.ncx", &chapters);
         assert_eq!(entries.len(), 2);
         assert_eq!((entries[0].label.as_str(), entries[0].depth), ("Garden", 0));
         assert_eq!(

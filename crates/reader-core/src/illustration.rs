@@ -110,6 +110,28 @@ impl Resources {
         Ok(bytes)
     }
 
+    /// Preserve the source illustration, including vector data and animated frames.
+    pub fn original_image(&self, path: &str) -> Result<(&'static str, Vec<u8>)> {
+        let bytes = self.bytes(path)?;
+        let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(&[0xff, 0xd8]) {
+            "jpg"
+        } else if bytes.starts_with(b"GIF8") {
+            "gif"
+        } else if bytes.starts_with(b"BM") {
+            "bmp"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "webp"
+        } else if path.to_ascii_lowercase().ends_with(".svg") || path.starts_with("data:image/svg")
+        {
+            "svg"
+        } else {
+            return Err("Unknown illustration format".into());
+        };
+        Ok((ext, bytes))
+    }
+
     /// Return a platform-decodable image; resolve SVG dependencies inside this book.
     pub fn image(&self, path: &str) -> Result<Vec<u8>> {
         let bytes = self.bytes(path)?;

@@ -1,7 +1,18 @@
 mod chapter_text;
+mod catalog;
+pub mod citation;
 pub mod comic;
 mod metadata;
+pub mod record;
+mod epub_record;
+mod front_matter;
+pub use epub_record::epub_record;
+pub mod editing;
 mod navigation;
+mod progress;
+mod publisher;
+pub mod search;
+pub use progress::book_percent;
 mod solid;
 pub use chapter_text::{Span, TextStyle};
 pub use navigation::{Link, TocEntry};
@@ -56,11 +67,26 @@ fn relative(base: &str, href: &str) -> Result<String> {
     }
     Ok(parts.join("/"))
 }
+#[derive(Default)]
+struct SearchText {
+    bytes: usize,
+    chapters: HashMap<usize, std::sync::Arc<str>>,
+}
+
+#[derive(Default)]
+struct SourceTargets {
+    previous_page: Option<String>,
+    sections: Vec<(String, String)>,
+    pages: Vec<(String, String)>,
+}
+
 pub struct Epub {
+    search: std::sync::Mutex<SearchText>,
     pub resources: Resources,
     pub chapters: Vec<(String, String)>,
     pub contents: Vec<TocEntry>,
     spine_index: HashMap<String, usize>,
+    source_targets: HashMap<usize, SourceTargets>,
     pub fields: Fields,
 }
 impl Epub {
@@ -78,7 +104,7 @@ impl Epub {
             .ok_or("Missing EPUB package")?;
         let opf = entry(&mut archive, package)?;
         let doc = opf.parse()?;
-        let fields = metadata::read(doc.root_element());
+        let fields = epub_record::reader_fields(doc.root_element(),package,metadata::read(doc.root_element()));
         let mut items = HashMap::new();
         let mut nav = None;
         let mut ncx = None;
@@ -114,12 +140,47 @@ impl Epub {
         for (i, (file, _)) in chapters.iter().enumerate() {
             spine_index.entry(file.clone()).or_insert(i);
         }
-        let mut contents = [nav, ncx]
-            .into_iter()
-            .flatten()
-            .map(|path| navigation::read(&mut archive, &path, &spine_index))
-            .find(|entries| !entries.is_empty())
-            .unwrap_or_default();
+        let mut contents = Vec::new();
+        let mut printed = Vec::new();
+        for path in [nav, ncx].into_iter().flatten() {
+            let (toc, pages) = navigation::read(&mut archive, &path, &spine_index);
+            if contents.is_empty() {
+                contents = toc;
+            }
+            if printed.is_empty() {
+                printed = pages;
+            }
+            if !contents.is_empty() && !printed.is_empty() {
+                break;
+            }
+        }
+        let mut source_targets = HashMap::<_, SourceTargets>::new();
+        for entry in &contents {
+            source_targets
+                .entry(entry.chapter)
+                .or_default()
+                .sections
+                .push((entry.fragment.clone(), entry.label.clone()));
+        }
+        // A print page can continue past a spine boundary before its next marker.
+        let mut last_printed: Option<String> = None;
+        let mut by_chapter = printed;
+        by_chapter.sort_by_key(|e| e.chapter);
+        let mut markers = by_chapter.into_iter().peekable();
+        for index in 0..chapters.len() {
+            if last_printed.is_some() {
+                source_targets.entry(index).or_default().previous_page = last_printed.clone();
+            }
+            while markers.peek().is_some_and(|e| e.chapter == index) {
+                let entry = markers.next().unwrap();
+                last_printed = Some(entry.label.clone());
+                source_targets
+                    .entry(index)
+                    .or_default()
+                    .pages
+                    .push((entry.fragment, entry.label));
+            }
+        }
         if contents.is_empty() {
             contents = chapters
                 .iter()
@@ -153,14 +214,43 @@ impl Epub {
             return Err("EPUB has no readable spine entries".into());
         }
         Ok(Self {
+            search: Default::default(),
             resources: Resources(std::sync::Arc::new(std::sync::Mutex::new(archive))),
             chapters,
             contents,
             spine_index,
+            source_targets,
             fields,
         })
     }
-    pub fn chapter(&mut self, chapter: usize) -> Result<Chapter> {
+    pub fn search_text(&self, index: usize) -> Result<std::sync::Arc<str>> {
+        if let Some(text) = self
+            .search
+            .lock()
+            .map_err(|e| e.to_string())?
+            .chapters
+            .get(&index)
+            .cloned()
+        {
+            return Ok(text);
+        }
+        let text: std::sync::Arc<str> = self.read_chapter(index, false)?.text.into();
+        let mut stored = self.search.lock().map_err(|e| e.to_string())?;
+        if let Some(other) = stored.chapters.get(&index) {
+            return Ok(other.clone());
+        }
+        if stored.chapters.len() < 2048 && stored.bytes + text.len() <= 32 << 20 {
+            stored.bytes += text.len();
+            stored.chapters.insert(index, text.clone());
+        }
+        Ok(text)
+    }
+
+    pub fn chapter(&self, chapter: usize) -> Result<Chapter> {
+        self.read_chapter(chapter, true)
+    }
+
+    fn read_chapter(&self, chapter: usize, styled: bool) -> Result<Chapter> {
         let (path, title) = self.chapters.get(chapter).ok_or("Invalid EPUB chapter")?;
         if illustration::is_image(path) {
             let mut chapter = Chapter::from_legacy(vec![title.clone()]);
@@ -181,7 +271,44 @@ impl Epub {
             .descendants()
             .find(|n| n.has_tag_name("body"))
             .ok_or("Chapter has no body")?;
-        Ok(chapter_text::parse(body, path, &self.spine_index))
+        let css = if styled {
+            publisher::sheets(&doc, path, &self.resources)
+        } else {
+            String::new()
+        };
+        let mut parsed = chapter_text::parse(body, path, &self.spine_index, &css);
+        let fallback = parsed
+            .headings
+            .first()
+            .filter(|(start, _)| *start == 0)
+            .and_then(|&(a, b)| parsed.text.get(a..b))
+            .map(str::trim)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Chapter {}", chapter + 1));
+        parsed.locations.sections.push((0, fallback));
+        if let Some(targets) = self.source_targets.get(&chapter) {
+            if let Some(previous) = &targets.previous_page {
+                parsed.locations.pages.insert(0, (0, previous.clone()));
+            }
+            for (targets, labels) in [
+                (&targets.sections, &mut parsed.locations.sections),
+                (&targets.pages, &mut parsed.locations.pages),
+            ] {
+                for (fragment, label) in targets {
+                    let at = if fragment.is_empty() {
+                        Some(0)
+                    } else {
+                        parsed.anchors.get(fragment).copied()
+                    };
+                    if let Some(offset) = at {
+                        labels.push((offset, label.clone()));
+                    }
+                }
+            }
+        }
+        parsed.locations.pages.sort_by_key(|entry| entry.0);
+        parsed.locations.sections.sort_by_key(|entry| entry.0);
+        Ok(parsed)
     }
 }
 #[cfg(test)]
@@ -203,7 +330,11 @@ mod tests {
             archive.write_all(text.as_bytes()).unwrap();
         }
         archive.finish().unwrap();
-        let mut epub = Epub::open(temp.path()).unwrap();
+        let epub = Epub::open(temp.path()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &epub.search_text(0).unwrap(),
+            &epub.search_text(0).unwrap()
+        ));
         assert_eq!(epub.chapters[0].1, "Erstes Kapitel");
         assert!(epub.fields.contains(&("custom".into(), "Botanik".into())));
         assert_eq!(
@@ -216,6 +347,8 @@ mod tests {
 // Keep old passage boundaries solely to translate positions from versions through 0.1.1.
 #[derive(Default)]
 pub struct Chapter {
+    pub paper: Option<u32>,
+    pub ink: Option<u32>,
     pub text: String,
     pub legacy_starts: Vec<usize>,
     pub figures: Vec<Figure>,
@@ -224,6 +357,7 @@ pub struct Chapter {
     pub spans: Vec<Span>,
     pub links: Vec<Link>,
     pub headings: Vec<(usize, usize)>,
+    pub locations: citation::ChapterLocations,
 }
 impl Chapter {
     pub fn from_legacy(parts: Vec<String>) -> Self {

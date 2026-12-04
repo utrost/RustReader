@@ -16,6 +16,11 @@ final class PdfTools implements Closeable {
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private long handle;
   private volatile int generation;
+  private volatile int navigation;
+  private int visibleFirst, visibleLast;
+  private final android.util.LruCache<Integer, JSONArray> pageInfo =
+      new android.util.LruCache<>(12);
+  private final java.util.Set<Integer> requested = new java.util.HashSet<>();
 
   PdfTools(FixedActivity activity, ParcelFileDescriptor fd) {
     this.activity = activity;
@@ -43,7 +48,7 @@ final class PdfTools implements Closeable {
     java.util.function.Consumer<JSONArray> details =
         contents
             ? null
-            : BookDetails.show(activity, file, new JSONArray(), "Reading PDF metadata…");
+            : BookDetails.show(activity, file, new JSONArray(), "Reading PDF metadata…", activity::saveMetadata);
     worker.execute(
         () -> {
           try {
@@ -79,7 +84,66 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void find(int count) {
+  void actions(int page) {
+    int token = ++generation, visit = navigation;
+    worker.execute(
+        () -> {
+          try {
+            String text = Native.pdfText(document(), page);
+            JSONArray links = new JSONArray(Native.pdfPageInfo(document(), page)).getJSONArray(1);
+            post(
+                token,
+                () -> {
+                  if (visit != navigation) return;
+                  PageActions actions = new PageActions(activity);
+                  actions.text(
+                      text,
+                      (choice, a, b, quote) -> {
+                        if (choice == PageActions.Action.COPY) {
+                          activity.applySelection(page, choice, quote, null);
+                          return;
+                        }
+                        worker.execute(
+                            () -> {
+                              try {
+                                float[] boxes = Native.pdfMatch(document(), page, a, b);
+                                JSONArray bounds = new JSONArray();
+                                for (int i = 0; i < boxes.length; i += 4)
+                                  bounds.put(
+                                      new JSONArray()
+                                          .put(boxes[i])
+                                          .put(boxes[i + 1])
+                                          .put(boxes[i + 2])
+                                          .put(boxes[i + 3]));
+                                post(
+                                    token,
+                                    () -> {
+                                      if (visit == navigation)
+                                        activity.applySelection(page, choice, quote, bounds);
+                                    });
+                              } catch (Exception e) {
+                                post(token, () -> message(e));
+                              }
+                            });
+                      });
+                  for (int i = 0; i < links.length(); i++) {
+                    JSONArray box = links.optJSONArray(i);
+                    if (box == null) continue;
+                    float[] point = {
+                      (float) (box.optDouble(0) + box.optDouble(2)) / 2,
+                      (float) (box.optDouble(1) + box.optDouble(3)) / 2
+                    };
+                    actions.add("Follow link " + (i + 1), () -> link(page, point, () -> {}));
+                  }
+                  actions.show("Page " + (page + 1) + " actions");
+                });
+          } catch (Exception e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void find(int count, int pageAtStart) {
     int token = ++generation;
     BookSearch.prompt(
         activity,
@@ -87,19 +151,248 @@ final class PdfTools implements Closeable {
         "Find in PDF",
         "Page",
         count,
+        pageAtStart,
         () -> token == generation,
-        page -> Native.pdfText(document(), page),
-        (page, start, end, term, occurrence) -> {
+        true,
+        this::document,
+        (page, start, end) -> {
           activity.goToPage(page + 1);
+          int visit = navigation;
           worker.execute(
               () -> {
                 try {
-                  float[] bounds = Native.pdfMatch(document(), page, term, occurrence);
-                  post(token, () -> activity.highlight(page, bounds));
+                  float[] bounds = Native.pdfMatch(document(), page, start, end);
+                  post(
+                      token,
+                      () -> {
+                        if (visit == navigation) activity.highlight(page, bounds);
+                      });
                 } catch (IOException ignored) {
                   // Extracted text may have no corresponding visible glyphs.
                 }
               });
+        });
+  }
+
+  String label(int page) {
+    JSONArray info = pageInfo.get(page);
+    return info == null ? "" : info.optString(0);
+  }
+
+  void visible(int first, int last) {
+    visibleFirst = first;
+    visibleLast = last;
+    int visit = navigation;
+    for (int i = first; i < last; i++) {
+      final int page = i;
+      if (pageInfo.get(page) != null || !requested.add(page)) continue;
+      worker.execute(
+          () -> {
+            JSONArray info = null;
+            try {
+              if (navigation == visit) info = new JSONArray(Native.pdfPageInfo(document(), page));
+            } catch (IOException | JSONException ignored) {
+              info = new JSONArray();
+            }
+            final JSONArray result = info;
+            activity.runOnUiThread(
+                () -> {
+                  requested.remove(page);
+                  if (!activity.isDestroyed() && !activity.isFinishing()) {
+                    if (result != null) {
+                      pageInfo.put(page, result);
+                      activity.updatePageLabel();
+                    } else if (page >= visibleFirst && page < visibleLast) {
+                      visible(visibleFirst, visibleLast);
+                    }
+                  }
+                });
+          });
+    }
+  }
+
+  void pageNumber(String text) {
+    int visit = navigation, token = ++generation;
+    worker.execute(
+        () -> {
+          try {
+            int page = Native.pdfPageNumber(document(), text);
+            post(
+                token,
+                () -> {
+                  if (visit == navigation) activity.goToPage(page + 1);
+                });
+          } catch (IOException e) {
+            post(
+                token,
+                () ->
+                    android.widget.Toast.makeText(
+                            activity, e.getMessage(), android.widget.Toast.LENGTH_LONG)
+                        .show());
+          }
+        });
+  }
+
+  void link(int page, float[] point, Runnable miss) {
+    JSONArray info = pageInfo.get(page);
+    if (info != null && info.optJSONArray(1) != null) {
+      JSONArray rects = info.optJSONArray(1);
+      boolean hit = false;
+      for (int i = 0; i < rects.length(); i++) {
+        JSONArray rect = rects.optJSONArray(i);
+        if (rect != null
+            && point[0] >= rect.optDouble(0)
+            && point[1] >= rect.optDouble(1)
+            && point[0] <= rect.optDouble(2)
+            && point[1] <= rect.optDouble(3)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        miss.run();
+        return;
+      }
+    }
+    int visit = navigation, token = ++generation;
+    worker.execute(
+        () -> {
+          try {
+            String value = Native.pdfLink(document(), page, point[0], point[1]);
+            JSONArray target = "null".equals(value) ? null : new JSONArray(value);
+            post(
+                token,
+                () -> {
+                  if (visit != navigation) return;
+                  if (target == null) miss.run();
+                  else activity.followLink(target.optInt(0), target.optJSONArray(1));
+                });
+          } catch (IOException | JSONException e) {
+            post(
+                token,
+                () -> {
+                  if (visit == navigation) miss.run();
+                });
+          }
+        });
+  }
+
+  void navigated() {
+    navigation++;
+  }
+
+  void select(int page, float[] from, float[] to) {
+    int token = ++generation;
+    int visit = navigation;
+    worker.execute(
+        () -> {
+          try {
+            String result = Native.pdfSelect(document(), page, from[0], from[1], to[0], to[1]);
+            if ("null".equals(result)) {
+              post(
+                  token,
+                  () ->
+                      android.widget.Toast.makeText(
+                              activity,
+                              "Start and end on words in the PDF text layer",
+                              android.widget.Toast.LENGTH_LONG)
+                          .show());
+              return;
+            }
+            JSONArray selected = new JSONArray(result);
+            String quote = selected.getString(0);
+            JSONArray bounds = selected.getJSONArray(1);
+            post(
+                token,
+                () -> {
+                  if (visit == navigation) activity.offerSelection(page, quote, bounds);
+                });
+          } catch (Exception e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void extract(int page, String filename, FileExport export) {
+    final int token = ++generation;
+    worker.execute(
+        () -> {
+          try {
+            long id = document();
+            int[] sizes;
+            try {
+              sizes = Native.imageSizes(id, page);
+            } catch (IOException unavailable) {
+              sizes = new int[0];
+              post(
+                  token,
+                  () ->
+                      android.widget.Toast.makeText(
+                              activity,
+                              "Could not list embedded images. Page export is available.",
+                              android.widget.Toast.LENGTH_LONG)
+                          .show());
+            }
+            String[] items = new String[2 + sizes.length / 2];
+            items[0] = "Save page text";
+            items[1] = "Save page as PNG";
+            for (int i = 2; i < items.length; i++)
+              items[i] =
+                  "Save image "
+                      + (i - 1)
+                      + " · "
+                      + sizes[(i - 2) * 2]
+                      + " × "
+                      + sizes[(i - 2) * 2 + 1];
+            post(
+                token,
+                () ->
+                    new AlertDialog.Builder(activity)
+                        .setTitle("Extract from page " + (page + 1))
+                        .setItems(
+                            items,
+                            (d, i) -> {
+                              String name =
+                                  "Page " + (page + 1) + (i < 2 ? "" : " image " + (i - 1));
+                              int item = i == 0 ? -1 : i == 1 ? -2 : i - 2;
+                              export.extract(
+                                  worker,
+                                  FileExport.name(filename, name),
+                                  file ->
+                                      Native.extractFile(
+                                          id, true, page, item, file.getAbsolutePath()));
+                            })
+                        .setNegativeButton("Cancel", null)
+                        .show());
+          } catch (IOException e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void copySource(int page, String filename, java.util.function.Consumer<String> copy) {
+    int token = generation;
+    worker.execute(
+        () -> {
+          try {
+            String source = Native.pdfSource(document(), page, filename);
+            activity.runOnUiThread(() -> copy.accept(source));
+          } catch (IOException e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void exportMetadata(java.util.function.Consumer<JSONArray> export) {
+    int token = ++generation;
+    worker.execute(
+        () -> {
+          try {
+            JSONArray fields = new JSONArray(Native.pdfInfo(document(), false));
+            post(token, () -> export.accept(fields));
+          } catch (Exception e) {
+            post(token, () -> message(e));
+          }
         });
   }
 

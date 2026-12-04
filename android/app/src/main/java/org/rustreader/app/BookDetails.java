@@ -32,6 +32,11 @@ final class BookDetails {
 
   static java.util.function.Consumer<JSONArray> show(
       Activity activity, String file, JSONArray fields, String loadingMessage) {
+    return show(activity, file, fields, loadingMessage, null);
+  }
+
+  static java.util.function.Consumer<JSONArray> show(
+      Activity activity, String file, JSONArray fields, String loadingMessage, Runnable saveMetadata) {
     ArrayList<String[]> values = new ArrayList<>();
     populate(values, file, fields);
     LinearLayout body = new LinearLayout(activity);
@@ -64,12 +69,13 @@ final class BookDetails {
     list.setDivider(null);
     list.setAdapter(data);
     body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-    AlertDialog dialog =
+    AlertDialog.Builder builder =
         new AlertDialog.Builder(activity)
             .setTitle("Book details")
             .setView(body)
-            .setNegativeButton("Close", null)
-            .create();
+            .setNegativeButton("Close", null);
+    if (saveMetadata != null) builder.setNeutralButton("Save metadata JSON", (d, w) -> saveMetadata.run());
+    AlertDialog dialog = builder.create();
     dialog.show();
     Window window = dialog.getWindow();
     window.setSoftInputMode(

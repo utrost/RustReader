@@ -15,8 +15,13 @@ import java.util.Arrays;
 
 final class ReadingPage extends View {
   private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-  private final int margin;
+  private int margin;
+  private float spacing = 1;
+  private final int swipeThreshold;
   private ChapterText chapter;
+  private InlineFigures flow;
+  private boolean publisher = true;
+  private int paper = 0xfffaf9f4, ink = 0xff171717;
   private int block, firstFigure;
   private android.text.Spanned text = new android.text.SpannableString("");
   private StaticLayout layout;
@@ -31,7 +36,11 @@ final class ReadingPage extends View {
   private String imageError;
   private final Paint imagePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
   private final RectF imageBox = new RectF();
+  private final Paint paperPaint = new Paint();
   private final Paint marker = new Paint();
+  private final Paint highlighter = new Paint();
+  private final PassageSelection selected;
+  private final java.util.ArrayList<int[]> highlighted = new java.util.ArrayList<>();
   private final android.graphics.Path selection = new android.graphics.Path();
   private int matchStart, matchEnd = -1;
   private float downX;
@@ -44,11 +53,17 @@ final class ReadingPage extends View {
 
     void illustrationChanged(int index);
 
+    void inlineIllustration(int index);
+
     void toggleControls();
 
     void reportFullyDrawn();
 
     void follow(ChapterText.Link link);
+
+    void copy(int start, int end, String quote);
+
+    void annotate(int offset, String quote, boolean note);
   }
 
   private final Listener listener;
@@ -56,31 +71,59 @@ final class ReadingPage extends View {
   ReadingPage(Context context, Listener listener) {
     super(context);
     this.listener = listener;
+    selected = new PassageSelection(this);
     margin = Math.round(18 * getResources().getDisplayMetrics().density);
+    swipeThreshold = margin;
     paint.setColor(0xff171717);
     paint.setTypeface(Typeface.SERIF);
     setBackgroundColor(0xfffaf9f4);
     setClickable(true);
   }
 
-  void contrast(boolean high) {
-    setBackgroundColor(high ? 0xffffffff : 0xfffaf9f4);
-    marker.setColor(high ? 0xffc7c7c7 : 0xffffdc7d);
-    paint.setColor(high ? 0xff000000 : 0xff171717);
+  void applyStyle(ReadingStyle style) {
+    publisher = style.theme() == ReadingStyle.LIGHT;
+    paper = style.paper();
+    ink = style.ink();
+    applyColors();
+    marker.setColor(
+        style.theme() == ReadingStyle.DARK
+            ? 0xff695014
+            : style.theme() == ReadingStyle.CONTRAST ? 0xffc7c7c7 : 0xffffdc7d);
+
+    highlighter.setColor(
+        style.theme() == ReadingStyle.DARK
+            ? 0xff495325
+            : style.theme() == ReadingStyle.CONTRAST ? 0xffcccccc : 0xffdce89d);
+    int inset = Math.round(style.marginDp() * getResources().getDisplayMetrics().density);
+    float size = style.size() * getResources().getDisplayMetrics().scaledDensity;
+    Typeface face = style.sans() ? Typeface.SANS_SERIF : Typeface.SERIF;
+    if (size != paint.getTextSize()
+        || face != paint.getTypeface()
+        || spacing != style.lineSpacing()
+        || margin != inset) {
+      paint.setTextSize(size);
+      paint.setTypeface(face);
+      margin = inset;
+      spacing = style.lineSpacing();
+      reflow();
+    }
     invalidate();
   }
 
-  void font(int sp) {
-    float size = sp * getResources().getDisplayMetrics().scaledDensity;
-    if (size == paint.getTextSize()) return;
-    paint.setTextSize(size);
-    reflow();
+  private void applyColors() {
+    if (chapter != null) chapter.publisher = publisher;
+    setBackgroundColor(
+        publisher && chapter != null && chapter.paper != null ? chapter.paper : paper);
+    paint.setColor(publisher && chapter != null && chapter.ink != null ? chapter.ink : ink);
   }
 
   void show(ChapterText chapter, int offset, int figure, int direction, int sp) {
     paint.setTextSize(sp * getResources().getDisplayMetrics().scaledDensity);
     loaded = true;
+    selected.end();
+    highlighted.clear();
     this.chapter = chapter;
+    applyColors();
     only = chapter.imageOnly;
     int location =
         figure >= 0 && figure < chapter.offsets.length ? chapter.offsets[figure] : offset;
@@ -110,14 +153,23 @@ final class ReadingPage extends View {
       for (int i = 0; i < headings.length; i++)
         headings[i] = Math.max(0, Math.min(end - start, headings[i] - start));
     }
+    flow = new InlineFigures(only ? new int[0] : offsets, firstFigure, chapter.captions);
+    text = flow.layout(text);
+    headings = headings.clone();
+    for (int i = 0; i < headings.length; i++)
+      headings[i] = i % 2 == 0 ? flow.after(headings[i]) : flow.before(headings[i]);
     activeFigure =
-        figure >= firstFigure && figure - firstFigure < offsets.length ? figure - firstFigure : -1;
+        only && figure >= firstFigure && figure - firstFigure < offsets.length
+            ? figure - firstFigure
+            : -1;
     landing = direction;
     requested = Integer.MIN_VALUE;
     image = null;
     imageError = null;
     matchEnd = -1;
-    anchor = Math.max(0, Math.min(end, offset) - start);
+    anchor = flow.after(Math.max(0, Math.min(end, offset) - start));
+    if (!only && figure >= firstFigure && figure < firstFigure + offsets.length)
+      anchor = flow.marker(figure);
     reflow();
   }
 
@@ -135,16 +187,136 @@ final class ReadingPage extends View {
     int base = chapter.blocks[block];
     start -= base;
     end = end < 0 ? -1 : end - base;
-    matchStart = Math.max(0, start);
-    matchEnd = Math.min(end, text.length());
+    matchStart = flow.after(Math.max(0, start));
+    matchEnd = end < 0 ? -1 : flow.before(Math.max(0, end));
     invalidate();
   }
 
+  String reference(String title, int offset, int figure) {
+    if (figure >= 0) return title + " · Illustration " + (figure + 1);
+    return title + " · Paragraph " + paragraph(offset);
+  }
+
+  int paragraph(int offset) {
+    int paragraph = 1, end = Math.min(offset, chapter.text.length());
+    for (int i = 1; i < end; i++)
+      if (chapter.text.charAt(i - 1) == '\n' && chapter.text.charAt(i) == '\n') {
+        paragraph++;
+        i++;
+      }
+    return paragraph;
+  }
+
+  String bookmarkLabel(String chapterName) {
+    if (activeFigure >= 0) return chapterName + " · Illustration " + (figure() + 1);
+    int start = anchor(), end = Math.min(chapter.text.length(), start + 55);
+    if (end < chapter.text.length() && Character.isLowSurrogate(chapter.text.charAt(end))) end--;
+    String excerpt = chapter.text.subSequence(start, end).toString().trim();
+    int newline = excerpt.indexOf('\n');
+    if (newline >= 0) excerpt = excerpt.substring(0, newline);
+    return excerpt.isEmpty() ? chapterName : excerpt;
+  }
+
+  void highlights(java.util.List<Bookmarks.Entry> entries, String spine) {
+    highlighted.clear();
+    if (chapter != null)
+      for (Bookmarks.Entry entry : entries) {
+        if (!entry.place.optString(0).equals(spine) || entry.quote.isEmpty()) continue;
+        int start = entry.place.optInt(1, -1);
+        if (start >= 0
+            && start <= chapter.text.length() - entry.quote.length()
+            && android.text.TextUtils.indexOf(
+                    chapter.text, entry.quote, start, start + entry.quote.length())
+                == start) {
+          highlighted.add(new int[] {start, start + entry.quote.length()});
+        }
+      }
+    invalidate();
+  }
+
+  int visibleStart() {
+    return starts[page];
+  }
+
+  private int visibleEnd() {
+    return page + 1 == starts.length ? text.length() : starts[page + 1];
+  }
+
+  void actions(android.app.Activity activity) {
+    if (chapter == null || flow == null || layout == null) return;
+    PageActions actions = new PageActions(activity);
+    int start = visibleStart(), end = visibleEnd();
+    int base = chapter.blocks[block] + flow.source(start);
+    if (activeFigure < 0) {
+      actions.text(
+          selectedText(start, end),
+          (choice, a, b, quote) -> {
+            if (choice == PageActions.Action.COPY) listener.copy(base + a, base + b, quote);
+            else listener.annotate(base + a, quote, choice == PageActions.Action.NOTE);
+          });
+      for (ChapterText.Link link : text.getSpans(start, end, ChapterText.Link.class)) {
+        int a = Math.max(start, text.getSpanStart(link)), b = Math.min(end, text.getSpanEnd(link));
+        if (a < b) actions.add("Follow link · " + selectedText(a, b), () -> listener.follow(link));
+      }
+      flow.actions(activity, start, end, actions);
+    }
+    actions.show("Page actions");
+  }
+
+  String visibleText() {
+    return text.subSequence(visibleStart(), visibleEnd()).toString();
+  }
+
+  String selectedText(int start, int end) {
+    int base = chapter.blocks[block];
+    return chapter.text.subSequence(base + flow.source(start), base + flow.source(end)).toString();
+  }
+
+  void copy(int start, int end, String quote) {
+    int base = chapter.blocks[block];
+    listener.copy(base + flow.source(start), base + flow.source(end), quote);
+  }
+
+  int readerPageInChapter() {
+    return block == 0 ? page + 1 : 0;
+  }
+
+  void annotate(int start, String quote, boolean note) {
+    listener.annotate(chapter.blocks[block] + flow.source(start), quote, note);
+  }
+
+  int selectableOffset(float x, float y, boolean clamp) {
+    if (layout == null || activeFigure >= 0) return -1;
+    int top = layout.getLineTop(layout.getLineForOffset(visibleStart()));
+    float local = y - margin + top;
+    int line = layout.getLineForVertical((int) local);
+    float horizontal = x - margin;
+    if (!clamp
+        && (y < margin
+            || y > getHeight() - margin
+            || local >= layout.getHeight()
+            || horizontal < layout.getLineLeft(line)
+            || horizontal > layout.getLineRight(line))) return -1;
+    int offset = layout.getOffsetForHorizontal(line, horizontal);
+    if (!clamp && (flow.figureAt(offset) >= 0 || offset < visibleStart() || offset > visibleEnd()))
+      return -1;
+    return Math.max(visibleStart(), Math.min(visibleEnd(), offset));
+  }
+
+  android.graphics.Rect cursorRect(int offset) {
+    int line = layout.getLineForOffset(offset);
+    int top = margin - layout.getLineTop(layout.getLineForOffset(visibleStart()));
+    int x = margin + Math.round(layout.getPrimaryHorizontal(offset));
+    return new android.graphics.Rect(
+        x, top + layout.getLineTop(line), x + 1, top + layout.getLineBottom(line));
+  }
+
   int anchor() {
-    return chapter == null ? 0 : chapter.blocks[block] + anchor;
+    return chapter == null ? 0 : chapter.blocks[block] + flow.source(anchor);
   }
 
   boolean step(boolean forward) {
+    selected.end();
     int next = slot + (forward ? 1 : -1);
     if (next < 0 || next >= items.length) {
       int adjacent = block + (forward ? 1 : -1);
@@ -158,8 +330,14 @@ final class ReadingPage extends View {
     return true;
   }
 
+  String[] captions() {
+    return chapter.captions;
+  }
+
   int figure() {
-    return activeFigure < 0 ? -1 : activeFigure + firstFigure;
+    return activeFigure < 0
+        ? (flow == null ? -1 : flow.figureAt(anchor))
+        : activeFigure + firstFigure;
   }
 
   private void select(int next) {
@@ -180,6 +358,11 @@ final class ReadingPage extends View {
     return index >= 0 ? index : Math.max(0, -index - 2);
   }
 
+  void inlineResult(int index, Bitmap value) {
+    if (flow != null) flow.result(index, value);
+    invalidate();
+  }
+
   void imageResult(Bitmap value, String error) {
     image = value;
     imageError = error;
@@ -196,8 +379,10 @@ final class ReadingPage extends View {
     if (!loaded) return;
     int width = getWidth() - 2 * margin, height = getHeight() - 2 * margin;
     if (width <= 0 || height <= 0) return;
+    flow.size(width, height);
     layout =
         StaticLayout.Builder.obtain(text, 0, text.length(), paint, width)
+            .setLineSpacing(0, spacing)
             .setIncludePad(false)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .build();
@@ -214,7 +399,11 @@ final class ReadingPage extends View {
       int count = Math.max(1, lowerBound(starts, end));
       if (count < starts.length) starts = Arrays.copyOf(starts, count);
     }
-    items = Native.pageItems(starts, offsets, text.length(), only);
+    if (only) items = Native.pageItems(starts, offsets, text.length(), true);
+    else {
+      items = new int[starts.length];
+      for (int i = 0; i < items.length; i++) items[i] = ~i;
+    }
     page = textPage(anchor);
     int target = activeFigure >= 0 && activeFigure < offsets.length ? activeFigure : ~page;
     slot = 0;
@@ -223,7 +412,7 @@ final class ReadingPage extends View {
         slot = i;
         break;
       }
-    if (landing != 0 || only) {
+    if (landing != 0 || (only && activeFigure < 0)) {
       if (landing != 0) slot = landing > 0 ? 0 : items.length - 1;
       select(slot);
     } else {
@@ -232,6 +421,19 @@ final class ReadingPage extends View {
     }
     landing = 0;
     update();
+  }
+
+  void endOfBook() {
+    anchor = flow.after(chapter.text.length() - chapter.blocks[block]);
+    refreshStatus();
+  }
+
+  double chapterFraction() {
+    return chapter == null ? 0 : (double) anchor() / Math.max(1, chapter.text.length());
+  }
+
+  void refreshStatus() {
+    listener.pageChanged(slot + 1, items.length);
   }
 
   int chapterPercent() {
@@ -246,13 +448,14 @@ final class ReadingPage extends View {
       requested = activeFigure;
       image = null;
       imageError = null;
-      listener.illustrationChanged(figure());
+      listener.illustrationChanged(activeFigure < 0 ? -1 : figure());
     }
     int end = page + 1 < starts.length ? starts[page + 1] : text.length();
+    if (!only) flow.visible(starts[page], end, listener);
     setContentDescription(
         activeFigure >= 0
             ? (image == null ? imageError : chapter.captions[figure()])
-            : text.subSequence(starts[page], end).toString());
+            : selectedText(starts[page], end));
     invalidate();
   }
 
@@ -297,6 +500,7 @@ final class ReadingPage extends View {
     canvas.translate(margin, margin);
     canvas.clipRect(0, 0, layout.getWidth(), Math.min(getHeight() - 2 * margin, bottom - top));
     canvas.translate(0, -top);
+    if (publisher) drawBackgrounds(canvas);
     if (matchEnd > matchStart
         && matchEnd > starts[page]
         && (page + 1 == starts.length || matchStart < starts[page + 1])) {
@@ -304,8 +508,44 @@ final class ReadingPage extends View {
       layout.getSelectionPath(matchStart, matchEnd, selection);
       canvas.drawPath(selection, marker);
     }
+    int base = chapter.blocks[block];
+    for (int[] range : highlighted) {
+      int a = Math.max(visibleStart(), flow.after(Math.max(0, range[0] - base))),
+          b = Math.min(visibleEnd(), flow.before(range[1] - base));
+      if (a < b) {
+        selection.reset();
+        layout.getSelectionPath(a, b, selection);
+        canvas.drawPath(selection, highlighter);
+      }
+    }
+    selected.draw(canvas, layout);
     layout.draw(canvas);
     canvas.restore();
+  }
+
+  private void drawBackgrounds(Canvas canvas) {
+    int from = visibleStart(), to = visibleEnd();
+    ChapterText.Colors[] colors = text.getSpans(from, to, ChapterText.Colors.class);
+    for (int pass = 0; pass < 2; pass++)
+      for (ChapterText.Colors span : colors) {
+        Integer color = pass == 0 ? span.block : span.bg;
+        if (color == null) continue;
+        int a = Math.max(from, text.getSpanStart(span)), b = Math.min(to, text.getSpanEnd(span));
+        if (a >= b) continue;
+        paperPaint.setColor(color);
+        if (pass == 0) {
+          canvas.drawRect(
+              0,
+              layout.getLineTop(layout.getLineForOffset(a)),
+              layout.getWidth(),
+              layout.getLineBottom(layout.getLineForOffset(b - 1)),
+              paperPaint);
+        } else {
+          selection.reset();
+          layout.getSelectionPath(a, b, selection);
+          canvas.drawPath(selection, paperPaint);
+        }
+      }
   }
 
   private boolean followAt(float x, float y) {
@@ -320,6 +560,7 @@ final class ReadingPage extends View {
     int offset = layout.getOffsetForHorizontal(line, horizontal);
     int end = page + 1 == starts.length ? text.length() : starts[page + 1];
     if (offset < starts[page] || offset > end) return false;
+    if (flow.enlarge(getContext(), offset)) return true;
     for (ChapterText.Link link : text.getSpans(offset, offset, ChapterText.Link.class)) {
       int a = Math.max(layout.getLineStart(line), text.getSpanStart(link));
       int b = Math.min(layout.getLineEnd(line), text.getSpanEnd(link));
@@ -336,19 +577,20 @@ final class ReadingPage extends View {
 
   @Override
   public boolean onTouchEvent(MotionEvent event) {
+    if (selected.touch(event)) return true;
     if (event.getAction() == MotionEvent.ACTION_DOWN) {
       downX = event.getX();
       downY = event.getY();
       return true;
     }
     if (event.getAction() == MotionEvent.ACTION_UP) {
-      if (Math.abs(event.getY() - downY) < margin * 2) {
+      if (Math.abs(event.getY() - downY) < swipeThreshold * 2) {
         performClick();
         float dx = event.getX() - downX;
         float x = event.getX() / Math.max(1, getWidth());
-        if (Math.abs(dx) <= margin && followAt(event.getX(), event.getY())) return true;
-        if (Math.abs(dx) <= margin && x >= 0.4f && x <= 0.6f) listener.toggleControls();
-        else listener.turn(Math.abs(dx) > margin ? dx < 0 : x >= 0.5f);
+        if (Math.abs(dx) <= swipeThreshold && followAt(event.getX(), event.getY())) return true;
+        if (Math.abs(dx) <= swipeThreshold && x >= 0.4f && x <= 0.6f) listener.toggleControls();
+        else listener.turn(Math.abs(dx) > swipeThreshold ? dx < 0 : x >= 0.5f);
       }
       return true;
     }

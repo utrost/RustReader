@@ -5,7 +5,12 @@ use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
-type Geometry = [f32; 4];
+#[derive(Copy, Clone, PartialEq, Serialize, Deserialize)]
+struct Geometry {
+    viewport: [f32; 4],
+    spacing: f32,
+    sans: bool,
+}
 const MAX_SAVED_STARTS: usize = 8192;
 static FONTS: OnceLock<u64> = OnceLock::new();
 
@@ -23,9 +28,43 @@ pub fn register_fonts(fonts: &egui::FontDefinitions) {
 
 #[derive(Serialize, Deserialize)]
 pub struct SavedPages {
-    geometry: Geometry,
+    #[serde(default, deserialize_with = "read_geometry")]
+    geometry: Option<Geometry>,
     signature: u64,
     starts: Vec<usize>,
+}
+
+// A stale or damaged pagination hint must never discard the authoritative passage.
+pub fn read_hint<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SavedPages>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Hint {
+        Pages(SavedPages),
+        Invalid(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Hint>::deserialize(input)? {
+        Some(Hint::Pages(pages)) => Some(pages),
+        _ => None,
+    })
+}
+
+fn read_geometry<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Geometry>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Current(Geometry),
+        Legacy([f32; 4]),
+    }
+    Ok(Some(match Stored::deserialize(input)? {
+        Stored::Current(value) => value,
+        Stored::Legacy(viewport) => Geometry {
+            viewport,
+            spacing: 1.,
+            sans: false,
+        },
+    }))
 }
 
 // Keep the previous viewport as well: closing a side panel often restores it.
@@ -62,7 +101,7 @@ impl Pages {
             return None;
         }
         Some(SavedPages {
-            geometry: self.geometry?,
+            geometry: Some(self.geometry?),
             signature: self.signature(chapter),
             starts: self.starts[..self.starts.len().min(MAX_SAVED_STARTS)].to_vec(),
         })
@@ -73,12 +112,17 @@ impl Pages {
         ctx: &Context,
         chapter: &reader_core::Chapter,
         font: &FontId,
-        width: f32,
-        height: f32,
+        viewport: egui::Vec2,
+        spacing: f32,
         anchor: usize,
     ) -> usize {
+        let (width, height) = (viewport.x, viewport.y);
         let text = &chapter.text;
-        let geometry = [width, height, font.size, ctx.pixels_per_point()];
+        let geometry = Geometry {
+            viewport: [width, height, font.size, ctx.pixels_per_point()],
+            spacing,
+            sans: font.family == egui::FontFamily::Proportional,
+        };
         if self.geometry != Some(geometry) {
             let old = std::mem::take(&mut self.starts);
             self.starts = if self
@@ -87,7 +131,7 @@ impl Pages {
                 .is_some_and(|(key, _)| *key == geometry)
             {
                 self.previous.take().unwrap().1
-            } else if let Some(saved) = self.saved.take().filter(|s| s.geometry == geometry) {
+            } else if let Some(saved) = self.saved.take().filter(|s| s.geometry == Some(geometry)) {
                 // A book, application or OS font update can change line breaks.
                 // The text anchor is authoritative even when this hint is stale.
                 if saved.signature == self.signature(chapter)
@@ -113,7 +157,7 @@ impl Pages {
             if start > anchor || start >= text.len() {
                 break;
             }
-            let end = measure(ctx, chapter, start, font, width, height);
+            let end = measure(ctx, chapter, start, font, width, height, spacing);
             let candidate = start + end;
             self.starts.push(if candidate < text.len() {
                 reader_core::heading_break(start, candidate, &chapter.headings)
@@ -134,6 +178,7 @@ fn measure(
     font: &FontId,
     width: f32,
     height: f32,
+    spacing: f32,
 ) -> usize {
     let text = &chapter.text[start..];
     let mut limit = 4096;
@@ -142,7 +187,18 @@ fn measure(
         while !text.is_char_boundary(n) {
             n -= 1
         }
-        let job = crate::passage::layout(chapter, start..start + n, font, width, Color32::BLACK);
+        let job = crate::passage::layout(
+            chapter,
+            start..start + n,
+            font,
+            width,
+            spacing,
+            crate::passage::Paint {
+                ink: Color32::BLACK,
+                publisher: false,
+                image_height: crate::epub_flow::image_height(width, height),
+            },
+        );
         let galley = ctx.fonts(|f| f.layout_job(job));
         let mut chars = text.char_indices();
         let mut end = 0;
@@ -174,25 +230,25 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             let mut first = Pages::default();
             let anchor = chapter.text.len() * 3 / 4;
-            let number = first.locate(ctx, &chapter, &font, 160., 120., anchor);
+            let number = first.locate(ctx, &chapter, &font, egui::vec2(160., 120.), 1., anchor);
             let mut same = Pages::resume(first.snapshot(&chapter));
-            same.locate(ctx, &chapter, &font, 160., 120., 0);
+            same.locate(ctx, &chapter, &font, egui::vec2(160., 120.), 1., 0);
             assert_eq!(same.starts, first.starts);
             assert_eq!(
-                same.locate(ctx, &chapter, &font, 160., 120., anchor),
+                same.locate(ctx, &chapter, &font, egui::vec2(160., 120.), 1., anchor),
                 number
             );
 
             let mut changed = Pages::resume(first.snapshot(&chapter));
-            changed.locate(ctx, &other, &font, 160., 120., 0);
+            changed.locate(ctx, &other, &font, egui::vec2(160., 120.), 1., 0);
             assert_eq!(changed.starts.len(), 2);
 
             let mut changed = Pages::resume(first.snapshot(&chapter));
-            changed.locate(ctx, &chapter, &font, 220., 120., 0);
+            changed.locate(ctx, &chapter, &font, egui::vec2(220., 120.), 1., 0);
             assert_eq!(changed.starts.len(), 2);
 
-            same.locate(ctx, &chapter, &font, 220., 120., 0);
-            same.locate(ctx, &chapter, &font, 160., 120., 0);
+            same.locate(ctx, &chapter, &font, egui::vec2(220., 120.), 1., 0);
+            same.locate(ctx, &chapter, &font, egui::vec2(160., 120.), 1., 0);
             assert_eq!(same.starts, first.starts);
         });
     }
@@ -206,14 +262,21 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             for (width, height, size) in [(160., 140., 17.), (490., 220., 22.), (75., 63., 28.)] {
                 let font = FontId::proportional(size);
-                pages.locate(ctx, &chapter, &font, width, height, text.len() - 1);
+                pages.locate(
+                    ctx,
+                    &chapter,
+                    &font,
+                    egui::vec2(width, height),
+                    1.,
+                    text.len() - 1,
+                );
                 assert_eq!(pages.starts.last(), Some(&text.len()));
                 assert!(pages
                     .starts
                     .windows(2)
                     .all(|w| w[0] < w[1] && text.is_char_boundary(w[0])));
                 let anchor = text.match_indices("über").nth(52).unwrap().0;
-                let n = pages.locate(ctx, &chapter, &font, width, height, anchor);
+                let n = pages.locate(ctx, &chapter, &font, egui::vec2(width, height), 1., anchor);
                 assert!(pages.starts[n] <= anchor && anchor < pages.starts[n + 1]);
             }
         });

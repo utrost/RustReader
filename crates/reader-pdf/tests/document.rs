@@ -18,6 +18,8 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     )
     .unwrap();
     assert_eq!(pdf.count, 3);
+    assert_eq!(pdf.resolve_page("2").unwrap(), 1);
+    assert!(pdf.resolve_page("missing").is_err());
     for field in [
         ("Shelf", "Astronomy"),
         ("identifier", "urn:rustreader:atlas"),
@@ -71,6 +73,29 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
             "The selected occurrence must cover visible glyphs: {area:?}"
         );
     }
+    for (page, word, occurrence) in [(1, "Nordlicht", 0), (2, "comet", 1)] {
+        let bounds = pdf.match_bounds(page, word, occurrence).unwrap()[0];
+        let [l, t, r, b] = bounds;
+        let (from, to) = if page == 1 {
+            (
+                [l + (r - l) * 0.02, (t + b) / 2.],
+                [r - (r - l) * 0.02, (t + b) / 2.],
+            )
+        } else {
+            (
+                [(l + r) / 2., t + (b - t) * 0.02],
+                [(l + r) / 2., b - (b - t) * 0.02],
+            )
+        };
+        let selection = pdf.select(page, to, from).unwrap().unwrap();
+        assert_eq!(
+            selection.text.to_lowercase(),
+            word.to_lowercase(),
+            "{bounds:?}"
+        );
+        assert_eq!(selection.boxes, vec![bounds]);
+        assert!(pdf.select(page, [0.99, 0.99], from).unwrap().is_none());
+    }
     assert!(pdf.text(3).is_err());
 }
 
@@ -97,4 +122,121 @@ fn many_gradient_fills_publish_one_preview_and_the_exact_full_size_raster() {
     );
     assert_eq!((full.width, full.height), (1024, 1024));
     assert!(full.rgba == book.render(0, 1024).unwrap().rgba);
+}
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn printed_labels_and_local_links_follow_document_coordinates() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = reader_pdf::desktop_library().unwrap();
+    let pdf = reader_pdf::Document::from_file(
+        std::fs::File::open(root.join("tests/fixtures/references.pdf")).unwrap(),
+        &root.join("target/release").join(name.file_name().unwrap()),
+    )
+    .unwrap();
+    for (input, expected) in [
+        ("i", 0),
+        ("ii", 1),
+        ("1", 2),
+        (" 2 ", 3),
+        ("A-1", 4),
+        ("#1", 0),
+        ("#6", 5),
+        ("6", 5),
+    ] {
+        assert_eq!(pdf.resolve_page(input).unwrap(), expected);
+    }
+    for input in ["0", "#7", "iii", ""] {
+        assert!(pdf.resolve_page(input).is_err());
+    }
+    for origin in [0, 2, 3] {
+        let info = pdf.page_info(origin).unwrap();
+        assert_eq!(info.links.len(), 1);
+        let [l, t, r, b] = info.links[0];
+        let dest = pdf
+            .link_at(origin, [(l + r) / 2., (t + b) / 2.])
+            .unwrap()
+            .unwrap();
+        if origin == 3 {
+            assert_eq!(dest.page, 0);
+            assert!(dest.point.is_none());
+        } else {
+            assert_eq!(dest.page, 2);
+            let [x, y] = dest.point.unwrap();
+            assert!(
+                (x - 0.15).abs() < 0.002 && (y - 580. / 700.).abs() < 0.002,
+                "{x} {y}"
+            );
+        }
+    }
+    assert!(pdf.link_at(0, [0.25, 0.31]).unwrap().is_none());
+    assert_eq!(pdf.page_info(4).unwrap().label, "A-1");
+}
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn extracts_nested_pdf_images_at_source_dimensions() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = reader_pdf::desktop_library().unwrap();
+    let pdf = Document::from_file(
+        File::open(root.join("tests/fixtures/extraction.pdf")).unwrap(),
+        &root.join("target/release").join(name.file_name().unwrap()),
+    )
+    .unwrap();
+    assert_eq!(pdf.image_sizes(0).unwrap(), [[2, 1], [3, 2]]);
+    for (i, (w, h)) in [(2, 1), (3, 2)].into_iter().enumerate() {
+        let bytes = pdf.image_png(0, i).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!((info.width, info.height), (w, h));
+        let channels = info.color_type.samples();
+        if i == 0 {
+            assert_eq!(&decoded[..3], &[255, 0, 0]);
+            assert_eq!(&decoded[channels..channels + 3], &[0, 0, 255]);
+        } else {
+            assert_eq!(
+                decoded
+                    .chunks_exact(channels)
+                    .map(|p| p[0])
+                    .collect::<Vec<_>>(),
+                [0, 31, 255, 255, 63, 0]
+            );
+        }
+    }
+    assert!(pdf.image_png(0, 2).is_err());
+    let bytes = pdf.page_png(0).unwrap();
+    let frame = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    assert_eq!((frame.info().width, frame.info().height), (1536, 2048));
+}
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn search_offsets_highlight_the_chosen_pair_of_lines() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = reader_pdf::desktop_library().unwrap();
+    let pdf = Document::from_file(
+        File::open(root.join("tests/fixtures/search-lines.pdf")).unwrap(),
+        &root.join("target/release").join(name.file_name().unwrap()),
+    )
+    .unwrap();
+    let text = pdf.search_text(0).unwrap();
+    assert!(text.contains("Sommer\u{ad}zeit"), "{text:?}");
+    let starts: Vec<_> = text.match_indices("Winter").map(|(i, _)| i).collect();
+    assert_eq!(starts.len(), 2, "{text:?}");
+    let mut previous = 0.;
+    for (i, digits) in starts.into_iter().zip(["12", "34"]) {
+        let j = i + text[i..].find(digits).unwrap() + 2;
+        assert!(text[i..j].contains('\n'), "{text:?}");
+        let a = text[..i].encode_utf16().count();
+        let b = a + text[i..j].encode_utf16().count();
+        let boxes = pdf.text_range_bounds(0, a..b).unwrap();
+        assert!(boxes.len() >= 2, "{boxes:?}");
+        assert!(boxes[0][1] > previous);
+        previous = boxes.last().unwrap()[1];
+    }
 }
