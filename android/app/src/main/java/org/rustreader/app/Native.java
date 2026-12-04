@@ -9,12 +9,46 @@ final class Native {
 
   static native long openPdf(int fd, String library) throws IOException;
 
+  static native String pdfSource(long book, int page, String filename) throws IOException;
+
+  static native String epubSource(
+      long book, int chapter, int start, int end, int readerPage, int paragraph, String filename)
+      throws IOException;
+
+  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output) throws IOException;
+
   static native String pdfInfo(long book, boolean contents) throws IOException;
 
   static native String pdfText(long book, int page) throws IOException;
 
-  static native float[] pdfMatch(long book, int page, String term, int occurrence)
+  static native int[] imageSizes(long book, int page) throws IOException;
+
+  static native String extractFile(long book, boolean pdf, int section, int item, String output)
       throws IOException;
+
+  static native String pdfPageInfo(long book, int page) throws IOException;
+
+  static native int pdfPageNumber(long book, String query) throws IOException;
+
+  static native String pdfLink(long book, int page, float x, float y) throws IOException;
+
+  static native String pdfSelect(long book, int page, float x, float y, float endX, float endY)
+      throws IOException;
+
+  static native void checkSearch(String term, boolean regex) throws IOException;
+
+  static native String searchBatch(
+      long book,
+      boolean pdf,
+      int section,
+      String term,
+      boolean regex,
+      int from,
+      int units,
+      int limit)
+      throws IOException;
+
+  static native float[] pdfMatch(long book, int page, int start, int end) throws IOException;
 
   static native long openComic(int fd, boolean zip, String cache) throws IOException;
 
@@ -23,6 +57,8 @@ final class Native {
   static native byte[] comicPage(long book, int index) throws IOException;
 
   static native long open(int fd) throws IOException;
+
+  static native long[] progressIndex(long book) throws IOException;
 
   static native String outline(long book) throws IOException;
 

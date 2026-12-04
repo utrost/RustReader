@@ -1,6 +1,10 @@
 //! Keep fixed-layout pages at a stable logical size while rendering enough pixels
 //! for the current monitor, spread and zoom. All decoding runs off the UI thread.
-use crate::{book::Pdf, comic, Document, Position};
+use crate::{
+    book::Pdf,
+    bookmarks::{Bookmark, Bookmarks, Place},
+    comic, Document, Position,
+};
 use eframe::egui::{self, ColorImage, Context, TextureHandle, Vec2};
 use reader_core::Result;
 use std::{collections::BTreeMap, ops::Range, path::Path, sync::mpsc};
@@ -103,20 +107,109 @@ struct Match {
 
 #[derive(Default)]
 pub struct FixedPages {
+    pub navigation: crate::pdf_navigation::Navigation,
     cache: BTreeMap<usize, Page>,
     job: Option<mpsc::Receiver<RenderUpdate>>,
     failed: Option<Range<usize>>,
     found: Option<Match>,
+    focus_page: Option<usize>,
+    focus_point: Option<[f32; 2]>,
     finding: Option<mpsc::Receiver<Match>>,
+    pub select_text: bool,
+    drag: Option<(usize, egui::Pos2)>,
+    selecting: Option<mpsc::Receiver<Result<Option<Bookmark>>>>,
+    pub selected: Option<Bookmark>,
+    pub annotate_selection: Option<bool>,
+    pub fitted_zoom: Option<f32>,
 }
 
 impl FixedPages {
+    pub fn cancel_selection(&mut self) {
+        self.select_text = false;
+        self.drag = None;
+        self.selected = None;
+        self.selecting = None;
+        self.annotate_selection = None;
+    }
+
+    fn select(
+        &mut self,
+        engine: crate::book::Engine,
+        page: usize,
+        from: [f32; 2],
+        to: [f32; 2],
+        ctx: &Context,
+    ) {
+        self.annotate_selection = None;
+        self.selected = None;
+        self.selecting = Some(crate::pdf_navigation::task(ctx, move || {
+            engine
+                .lock()
+                .map_err(|e| e.to_string())
+                .and_then(|doc| doc.select(page, from, to))
+                .map(|selection| {
+                    selection.map(|s| {
+                        let mut mark = Bookmark::quotation(Place::Page(page), s.text);
+                        mark.boxes = s.boxes;
+                        mark
+                    })
+                })
+        }));
+    }
+
+    pub fn select_range(
+        &mut self,
+        engine: crate::book::Engine,
+        page: usize,
+        units: Range<usize>,
+        mut mark: Bookmark,
+        note: bool,
+        ctx: &Context,
+    ) {
+        self.annotate_selection = Some(note);
+        self.selected = None;
+        self.selecting = Some(crate::pdf_navigation::task(ctx, move || {
+            engine
+                .lock()
+                .map_err(|e| e.to_string())
+                .and_then(|doc| doc.text_range_bounds(page, units))
+                .map(|boxes| {
+                    mark.boxes = boxes;
+                    Some(mark)
+                })
+        }));
+    }
+
     pub fn retry(&mut self) {
+        self.cancel_selection();
+        self.fitted_zoom = None;
+        self.navigation.cancel();
+        self.focus_page = None;
+        self.focus_point = None;
         self.failed = None;
         self.cache.retain(|_, page| page.texture.is_ok());
     }
 
+    pub fn reveal(&mut self, page: usize, boxes: Vec<[f32; 4]>) {
+        if boxes.is_empty() {
+            self.focus_page = Some(page);
+        } else {
+            self.found = Some(Match {
+                page,
+                boxes,
+                reveal: true,
+            });
+        }
+    }
+
+    pub fn destination_point(&mut self, page: usize, point: [f32; 2]) {
+        self.focus_page = Some(page);
+        self.focus_point = Some(point);
+    }
+
     pub fn clear_match(&mut self) {
+        self.focus_point = None;
+        self.focus_page = None;
         self.found = None;
         self.finding = None;
     }
@@ -125,7 +218,8 @@ impl FixedPages {
         &mut self,
         engine: crate::book::Engine,
         page: usize,
-        query: String,
+        query: reader_core::search::SearchQuery,
+        first: Range<usize>,
         occurrence: usize,
         ctx: &Context,
     ) {
@@ -137,7 +231,13 @@ impl FixedPages {
             let boxes = engine
                 .lock()
                 .ok()
-                .and_then(|doc| doc.match_bounds(page, &query, occurrence).ok())
+                .and_then(|doc| {
+                    let text = doc.search_text(page).ok()?;
+                    let range = query.occurrence(&text, first, occurrence)?;
+                    let start = text[..range.start].encode_utf16().count();
+                    let end = start + text[range].encode_utf16().count();
+                    doc.text_range_bounds(page, start..end).ok()
+                })
                 .unwrap_or_default();
             let _ = tx.send(Match {
                 page,
@@ -174,11 +274,20 @@ impl FixedPages {
         ui: &mut egui::Ui,
         doc: &Document,
         path: &Path,
-        visible: Range<usize>,
         pos: &mut Position,
         restore: &mut bool,
+        marks: &Bookmarks,
     ) -> Result<bool> {
+        let visible = crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover);
         let ctx = ui.ctx();
+        if let Some(result) = self.selecting.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.selecting = None;
+            self.selected = result?;
+            if self.selected.is_none() {
+                return Err("No embedded text at those points. Start and end on a word.".into());
+            }
+            self.select_text = false;
+        }
         if let Some(found) = self.finding.as_ref().and_then(|job| job.try_recv().ok()) {
             self.finding = None;
             self.found = Some(found);
@@ -240,6 +349,17 @@ impl FixedPages {
         let pdf = matches!(doc, Document::Pdf(_));
         let scale = view.scale(&sizes, pdf);
         let ready = sizes.len() == visible.len();
+        if ready && pos.fit {
+            self.fitted_zoom = Some(
+                scale
+                    / View {
+                        fit: false,
+                        zoom: 1.,
+                        ..view
+                    }
+                    .scale(&sizes, pdf),
+            );
+        }
         let sharp = ready
             && visible.clone().all(|i| {
                 let page = &self.cache[&i];
@@ -248,24 +368,121 @@ impl FixedPages {
         if !sharp && self.job.is_none() && self.failed.as_ref() != Some(&visible) {
             self.start(ctx, doc, path, visible.clone(), view);
         }
+        if let Document::Pdf(pdf) = doc {
+            if let Some(engine) = &pdf.engine {
+                self.navigation.visible(ctx, engine, visible.clone());
+            }
+        }
         if !ready {
             if self.job.is_some() {
                 ui.spinner();
             }
             return Ok(false);
         }
-        let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+        let mut scroll = egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .drag_to_scroll(!self.select_text);
         if *restore {
             scroll = scroll.scroll_offset(pos.scroll.into());
             *restore = false;
         }
+        let mut selection = None;
         let area = scroll.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
                 let used: f32 = sizes.iter().map(|s| s.x * scale).sum();
                 ui.add_space(((view.size.x - used) / 2.).max(0.));
-                for (i, size) in visible.zip(sizes) {
+                for slot in 0..visible.len() {
+                    let logical = if pos.rtl {
+                        visible.len() - slot - 1
+                    } else {
+                        slot
+                    };
+                    let i = visible.start + logical;
+                    let size = sizes[logical];
                     let page = self.cache[&i].show(ui, size * scale, i + 1);
+                    if self.focus_page == Some(i) {
+                        ui.scroll_to_rect(
+                            egui::Rect::from_min_size(
+                                page.min
+                                    + page.size()
+                                        * Vec2::from(self.focus_point.take().unwrap_or([0.; 2])),
+                                Vec2::splat(1.),
+                            ),
+                            Some(egui::Align::Min),
+                        );
+                        self.focus_page = None;
+                    }
+                    let screen_rect = |[left, top, right, bottom]: [f32; 4]| {
+                        egui::Rect::from_min_max(
+                            page.min + page.size() * egui::vec2(left, top),
+                            page.min + page.size() * egui::vec2(right, bottom),
+                        )
+                    };
+                    if !self.select_text {
+                        if let Document::Pdf(pdf) = doc {
+                            if let Some(engine) = &pdf.engine {
+                                self.navigation.link_area(ui, engine, i, page);
+                            }
+                        }
+                    }
+                    for entry in &marks.entries {
+                        if entry.bookmark.place == Place::Page(i) {
+                            for &b in &entry.bookmark.boxes {
+                                ui.painter().rect_filled(
+                                    screen_rect(b),
+                                    1.,
+                                    egui::Color32::from_rgba_unmultiplied(174, 209, 59, 90),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(mark) = &self.selected {
+                        if mark.place == Place::Page(i) {
+                            for &b in &mark.boxes {
+                                ui.painter().rect_filled(
+                                    screen_rect(b),
+                                    1.,
+                                    egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
+                                );
+                            }
+                        }
+                    }
+                    if self.select_text {
+                        let input = ui
+                            .interact(
+                                page,
+                                ui.id().with(("select pdf text", i)),
+                                egui::Sense::click_and_drag(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Text);
+                        if input.drag_started() {
+                            if let Some(start) = ui.input(|k| k.pointer.press_origin()) {
+                                self.drag = Some((i, start));
+                            }
+                        }
+                        if let (Some((index, from)), Some(to)) =
+                            (self.drag, input.interact_pointer_pos())
+                        {
+                            if index == i {
+                                ui.painter().line_segment(
+                                    [from, to],
+                                    egui::Stroke::new(
+                                        1.5_f32,
+                                        egui::Color32::from_rgb(73, 134, 220),
+                                    ),
+                                );
+                                if input.drag_stopped() {
+                                    let normalized = |p: egui::Pos2| {
+                                        let n = (p - page.min) / page.size();
+                                        [n.x, n.y]
+                                    };
+                                    selection = Some((i, normalized(from), normalized(to)));
+                                    self.drag = None;
+                                }
+                            }
+                        }
+                    }
                     if let Some(hit) = self.found.as_mut().filter(|hit| hit.page == i) {
                         for &[left, top, right, bottom] in &hit.boxes {
                             let rect = egui::Rect::from_min_max(
@@ -286,6 +503,11 @@ impl FixedPages {
                 }
             });
         });
+        if let (Some((page, from, to)), Document::Pdf(pdf)) = (selection, doc) {
+            if let Some(engine) = &pdf.engine {
+                self.select(engine.clone(), page, from, to, ui.ctx());
+            }
+        }
         let offset = [area.state.offset.x, area.state.offset.y];
         let changed = pos.scroll != offset;
         pos.scroll = offset;

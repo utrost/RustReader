@@ -109,7 +109,19 @@ public final class EpubBenchmark extends Instrumentation {
   private void reset() {
     SharedPreferences.Editor legacy = getTargetContext().getSharedPreferences("reader", 0).edit();
     SharedPreferences.Editor reset = Positions.book(getTargetContext(), uri.toString()).edit();
-    for (String field : new String[] {"spine", "offset", "figure", "font"}) {
+    for (String field :
+        new String[] {
+          "spine",
+          "offset",
+          "figure",
+          "font",
+          "textSize",
+          "family",
+          "leading",
+          "margin",
+          "theme",
+          "readingStyleVersion"
+        }) {
       legacy.remove(uri + "#" + field);
       reset.remove(field);
     }

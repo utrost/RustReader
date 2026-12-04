@@ -1,7 +1,13 @@
 //! File-backed PDF text, rendering and navigation for the desktop and Android readers.
+mod extraction;
 mod input;
 mod metadata;
+mod record;
+pub mod editing;
+mod navigation;
 mod outline;
+mod search;
+pub use navigation::{Destination, PageInfo};
 use pdfium_render::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -41,10 +47,16 @@ pub struct Document {
     inner: PdfDocument<'static>,
     metadata: Arc<metadata::MetadataReader>,
     outline: OnceLock<Vec<(usize, String)>>,
+    labels: OnceLock<HashMap<String, usize>>,
     details: OnceLock<Vec<(String, String)>>,
     text_cache: Mutex<TextCache>,
     pub fields: Vec<(String, String)>,
     pub count: usize,
+}
+
+pub struct Selection {
+    pub text: String,
+    pub boxes: Vec<[f32; 4]>,
 }
 
 pub struct Raster {
@@ -81,6 +93,7 @@ impl Document {
         Ok(Self {
             metadata: Arc::new(metadata::MetadataReader::new(source)),
             outline: OnceLock::new(),
+            labels: OnceLock::new(),
             details: OnceLock::new(),
             text_cache: Mutex::default(),
             inner,
@@ -195,7 +208,7 @@ impl Document {
         {
             return Ok(Arc::clone(text));
         }
-        let text: Arc<str> = self.text(index)?.into();
+        let text: Arc<str> = self.indexed_text(index)?.into();
         let mut cache = self.text_cache.lock().map_err(|e| e.to_string())?;
         if cache.bytes + text.len() <= 16 * 1024 * 1024
             && cache.pages.len() < 16_384
@@ -229,13 +242,67 @@ impl Document {
         else {
             return Ok(Vec::new());
         };
+        Self::boxes(&page, hit.iter().map(|segment| segment.bounds()))
+    }
+
+    /// The endpoints are relative to the rendered page, including its intrinsic rotation.
+    pub fn select(&self, index: usize, from: [f32; 2], to: [f32; 2]) -> Result<Option<Selection>> {
+        let page = self.page(index)?;
+        let text = page.text().map_err(|e| e.to_string())?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let chars = text.chars();
+        let (config, width, height) = Self::coordinates(&page);
+        let hit = |point: [f32; 2]| -> Result<Option<usize>> {
+            if !point.iter().all(|n| (0.0..=1.0).contains(n)) {
+                return Ok(None);
+            }
+            let (x, y) = page
+                .pixels_to_points(
+                    (point[0] * width).round() as i32,
+                    (point[1] * height).round() as i32,
+                    &config,
+                )
+                .map_err(|e| e.to_string())?;
+            let tolerance = PdfPoints::new(4.);
+            Ok(chars
+                .get_char_near_point(x, tolerance, y, tolerance)
+                .map(|c| c.index()))
+        };
+        let (Some(a), Some(b)) = (hit(from)?, hit(to)?) else {
+            return Ok(None);
+        };
+        let (start, end) = (a.min(b), a.max(b));
+        let quote: String = (start..=end)
+            .filter_map(|i| chars.get(i).ok()?.unicode_char())
+            .collect();
+        if quote.trim().is_empty() {
+            return Ok(None);
+        }
+        let segments = text.segments_subset(start, end - start + 1);
+        let boxes = Self::boxes(&page, segments.iter().map(|s| s.bounds()))?;
+        Ok(Some(Selection {
+            text: quote.replace("\r\n", "\n"),
+            boxes,
+        }))
+    }
+
+    fn coordinates(page: &PdfPage<'_>) -> (PdfRenderConfig, f32, f32) {
         let scale = 4096. / page.width().value.max(page.height().value);
         let width = (page.width().value * scale).round().max(1.);
         let height = (page.height().value * scale).round().max(1.);
-        let config = PdfRenderConfig::new().scale_page_by_factor(scale);
+        (
+            PdfRenderConfig::new().scale_page_by_factor(scale),
+            width,
+            height,
+        )
+    }
+
+    fn boxes(page: &PdfPage<'_>, rects: impl Iterator<Item = PdfRect>) -> Result<Vec<[f32; 4]>> {
+        let (config, width, height) = Self::coordinates(page);
         let mut boxes = Vec::new();
-        for segment in hit.iter() {
-            let rect = segment.bounds();
+        for rect in rects {
             let (ax, ay) = page
                 .points_to_pixels(rect.left(), rect.top(), &config)
                 .map_err(|e| e.to_string())?;

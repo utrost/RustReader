@@ -6,7 +6,7 @@ final class FixedPosition {
   final int count;
   private final SharedPreferences store;
   int page;
-  boolean spread, fitPage;
+  boolean spread, fitPage, autoSpread, pairCover, rtl;
   float zoom, x, y;
 
   FixedPosition(SharedPreferences store, int count) {
@@ -14,19 +14,56 @@ final class FixedPosition {
     this.count = count;
     page = Math.max(0, Math.min(count - 1, store.getInt("page", 0)));
     spread = store.getBoolean("spread", false);
+    autoSpread = store.getBoolean("autoSpread", false);
+    pairCover = store.getBoolean("pairCover", false);
+    rtl = store.getBoolean("rtl", false);
     fitPage = store.getBoolean("fitPage", false);
     zoom = Math.max(1, Math.min(4, store.getFloat("zoom", 1)));
     x = store.getFloat("x", 0);
     y = store.getFloat("y", 0);
   }
 
+  android.os.Bundle snapshot() {
+    android.os.Bundle place = new android.os.Bundle();
+    place.putInt("page", page);
+    place.putBoolean("spread", spread);
+    place.putBoolean("autoSpread", autoSpread);
+    place.putBoolean("pairCover", pairCover);
+    place.putBoolean("rtl", rtl);
+    place.putBoolean("fitPage", fitPage);
+    place.putFloat("zoom", zoom);
+    place.putFloat("x", x);
+    place.putFloat("y", y);
+    return place;
+  }
+
+  void restore(android.os.Bundle place) {
+    page = Math.max(0, Math.min(count - 1, place.getInt("page")));
+    spread = place.getBoolean("spread");
+    autoSpread = place.getBoolean("autoSpread");
+    pairCover = place.getBoolean("pairCover");
+    rtl = place.getBoolean("rtl");
+    fitPage = place.getBoolean("fitPage");
+    zoom = place.getFloat("zoom");
+    x = place.getFloat("x");
+    y = place.getFloat("y");
+  }
+
   int start() {
-    return !spread || page == 0 ? page : 1 + 2 * ((page - 1) / 2);
+    int firstPair = pairCover ? 0 : 1;
+    return !spread || page < firstPair ? page : firstPair + 2 * ((page - firstPair) / 2);
   }
 
   int end() {
     int first = start();
-    return Math.min(count, first + (spread && first != 0 ? 2 : 1));
+    return Math.min(count, first + (spread && (pairCover || first != 0) ? 2 : 1));
+  }
+
+  boolean orient(int width, int height) {
+    if (!autoSpread || spread == (width > height)) return false;
+    spread = width > height;
+    resetPan();
+    return true;
   }
 
   void resetPan() {
@@ -43,6 +80,9 @@ final class FixedPosition {
         .edit()
         .putInt("page", page)
         .putBoolean("spread", spread)
+        .putBoolean("autoSpread", autoSpread)
+        .putBoolean("pairCover", pairCover)
+        .putBoolean("rtl", rtl)
         .putBoolean("fitPage", fitPage)
         .putFloat("zoom", zoom)
         .putFloat("x", x)

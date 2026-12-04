@@ -1,0 +1,113 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 2 << /S /D >> 4 << /S /D /P (A-) >> 5 << /S /D >>] >> /Names << /Dests << /Names [(note) [5 0 R /XYZ 60 120 null]] >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 6 /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 10 0 R /Annots [16 0 R 17 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 11 0 R >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 12 0 R /Annots [18 0 R] >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 13 0 R /Annots [19 0 R] /Rotate 90 >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 14 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 700] /Resources << /Font << /F1 9 0 R >> >> /Contents 15 0 R >>
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+10 0 obj
+<< /Length 80 >>
+stream
+BT /F1 20 Tf 40 640 Td (Contents) Tj ET
+BT /F1 16 Tf 42 585 Td (Footnote) Tj ET
+
+endstream
+endobj
+11 0 obj
+<< /Length 39 >>
+stream
+BT /F1 20 Tf 40 640 Td (Preface) Tj ET
+
+endstream
+endobj
+12 0 obj
+<< /Length 129 >>
+stream
+BT /F1 20 Tf 40 640 Td (Chapter one) Tj ET
+BT /F1 16 Tf 42 585 Td (Footnote) Tj ET
+BT /F1 16 Tf 62 110 Td (Note on winter) Tj ET
+
+endstream
+endobj
+13 0 obj
+<< /Length 81 >>
+stream
+BT /F1 20 Tf 40 640 Td (Landscape) Tj ET
+BT /F1 16 Tf 42 585 Td (Footnote) Tj ET
+
+endstream
+endobj
+14 0 obj
+<< /Length 40 >>
+stream
+BT /F1 20 Tf 40 640 Td (Appendix) Tj ET
+
+endstream
+endobj
+15 0 obj
+<< /Length 37 >>
+stream
+BT /F1 20 Tf 40 640 Td (Index) Tj ET
+
+endstream
+endobj
+16 0 obj
+<< /Type /Annot /Subtype /Link /Rect [40 575 150 610] /Border [0 0 0] /Dest [5 0 R /XYZ 60 120 null] >>
+endobj
+17 0 obj
+<< /Type /Annot /Subtype /Link /Rect [40 460 180 500] /Border [0 0 0] /A << /S /URI /URI (https://example.org) >> >>
+endobj
+18 0 obj
+<< /Type /Annot /Subtype /Link /Rect [40 575 150 610] /Border [0 0 0] /A << /S /GoTo /D (note) >> >>
+endobj
+19 0 obj
+<< /Type /Annot /Subtype /Link /Rect [40 575 150 610] /Border [0 0 0] /Dest [3 0 R /Fit] >>
+endobj
+xref
+0 20
+0000000000 65535 f 
+0000000009 00000 n 
+0000000215 00000 n 
+0000000302 00000 n 
+0000000453 00000 n 
+0000000580 00000 n 
+0000000724 00000 n 
+0000000879 00000 n 
+0000001006 00000 n 
+0000001133 00000 n 
+0000001203 00000 n 
+0000001334 00000 n 
+0000001424 00000 n 
+0000001605 00000 n 
+0000001737 00000 n 
+0000001828 00000 n 
+0000001916 00000 n 
+0000002036 00000 n 
+0000002169 00000 n 
+0000002286 00000 n 
+trailer
+<< /Size 20 /Root 1 0 R >>
+startxref
+2394
+%%EOF

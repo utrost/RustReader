@@ -231,6 +231,34 @@ final class FixedDocument implements Closeable {
     return new PageImage(bitmap, logicalWidth(size), logicalHeight(size));
   }
 
+  Bitmap thumbnail(int index, int edge) throws IOException {
+    if (pdf != null) {
+      try (PdfRenderer.Page page = pdf.openPage(index)) {
+        float scale = (float) edge / Math.max(page.getWidth(), page.getHeight());
+        Bitmap bitmap =
+            Bitmap.createBitmap(
+                Math.max(1, Math.round(page.getWidth() * scale)),
+                Math.max(1, Math.round(page.getHeight() * scale)),
+                Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(Color.WHITE);
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        return bitmap;
+      }
+    }
+    byte[] data = Native.comicPage(comic, index);
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(data, 0, data.length, options);
+    if (options.outWidth < 1 || options.outHeight < 1) throw new IOException("Unreadable page");
+    options.inJustDecodeBounds = false;
+    options.inSampleSize = 1;
+    while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > edge)
+      options.inSampleSize *= 2;
+    Bitmap image = BitmapFactory.decodeByteArray(data, 0, data.length, options);
+    if (image == null) throw new IOException("Unreadable page");
+    return image;
+  }
+
   JSONArray readComicDetails() throws Exception {
     return new JSONObject(Native.comicInfo(comic, true)).getJSONArray("fields");
   }

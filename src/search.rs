@@ -1,6 +1,6 @@
 use eframe::egui;
+use reader_core::search::{excerpt, SearchQuery};
 use reader_core::{Epub, Result};
-use regex::Regex;
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -14,25 +14,11 @@ use std::{
 pub struct Hit {
     pub section: usize,
     pub range: std::ops::Range<usize>,
-    pub occurrence: usize,
     pub count: usize,
-    line_end: usize,
     pub label: String,
+    pub snippet: String,
+    pub emphasis: std::ops::Range<usize>,
 }
-impl Hit {
-    pub fn passage(&self, text: &str, pattern: &Regex, number: usize) -> std::ops::Range<usize> {
-        if number == 0 {
-            return self.range.clone();
-        }
-        text.get(self.range.start..self.line_end)
-            .and_then(|line| pattern.find_iter(line).nth(number))
-            .map_or_else(
-                || self.range.clone(),
-                |m| self.range.start + m.start()..self.range.start + m.end(),
-            )
-    }
-}
-
 // Rows group matches from the same printed line or paragraph. Keyboard find
 // still visits individual occurrences, with constant storage per result row.
 pub fn step(
@@ -64,7 +50,7 @@ struct Cancellation {
 }
 
 pub enum Source {
-    Epub,
+    Epub(Arc<Epub>),
     Pdf(Option<Arc<Mutex<reader_pdf::Document>>>),
 }
 
@@ -83,7 +69,13 @@ impl Drop for Search {
 }
 
 impl Search {
-    pub fn start(path: PathBuf, source: Source, pattern: Regex, ctx: egui::Context) -> Self {
+    pub fn start(
+        path: PathBuf,
+        source: Source,
+        start: usize,
+        pattern: SearchQuery,
+        ctx: egui::Context,
+    ) -> Self {
         let (send, results) = mpsc::channel();
         let cancellation = Arc::new(Cancellation::default());
         let task = Arc::clone(&cancellation);
@@ -100,9 +92,9 @@ impl Search {
                 delivered
             };
             let result = match source {
-                Source::Pdf(Some(engine)) => search_native_pdf(&engine, &pattern, &emit),
+                Source::Pdf(Some(engine)) => search_native_pdf(&engine, start, &pattern, &emit),
                 Source::Pdf(None) => search_pdf(&path, &pattern, &task, &emit),
-                Source::Epub => search_epub(&path, &pattern, &emit),
+                Source::Epub(book) => search_epub(&book, start, &pattern, &emit),
             };
             if let Err(e) = result {
                 emit(Err(e));
@@ -117,36 +109,45 @@ impl Search {
     }
 }
 
-fn lines(text: &str, index: usize, label: &str, pattern: &Regex) -> Hits {
-    let mut hits = Vec::new();
-    let mut start = 0;
-    let mut occurrence = 0;
-    for line in text.split_inclusive('\n') {
-        let mut matches = pattern.find_iter(line);
-        if let Some(found) = matches.next() {
-            let snippet: String = line[found.start()..].trim_end().chars().take(55).collect();
-            let count = 1 + matches.count();
-            hits.push(Hit {
-                section: index,
-                range: start + found.start()..start + found.end(),
-                occurrence,
-                count,
-                line_end: start + line.len(),
-                label: format!("{label} · {snippet}"),
-            });
-            occurrence += count;
+fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
+    let mut hits: Hits = Vec::new();
+    let mut line_end = 0;
+    for range in pattern.ranges(text, 0) {
+        if range.start < line_end {
+            hits.last_mut().unwrap().count += 1;
+            continue;
         }
-        start += line.len();
+        line_end = text[range.start..]
+            .find(['\n', '\r'])
+            .map_or(text.len(), |i| range.start + i + 1);
+        let (snippet, emphasis) = excerpt(text, range.clone());
+        hits.push(Hit {
+            section: index,
+            range,
+            count: 1,
+            label: label.to_owned(),
+            snippet,
+            emphasis,
+        });
     }
     hits
 }
 
-fn search_epub(path: &Path, pattern: &Regex, emit: &impl Fn(Result<Hits>) -> bool) -> Result<()> {
-    let mut book = Epub::open(path)?;
-    for index in 0..book.chapters.len() {
+fn reading_order(start: usize, count: usize) -> impl Iterator<Item = usize> {
+    let first = start.min(count.saturating_sub(1));
+    (first..count).chain(0..first)
+}
+
+fn search_epub(
+    book: &Epub,
+    start: usize,
+    pattern: &SearchQuery,
+    emit: &impl Fn(Result<Hits>) -> bool,
+) -> Result<()> {
+    for index in reading_order(start, book.chapters.len()) {
         let hits = book
-            .chapter(index)
-            .map(|chapter| lines(&chapter.text, index, &book.chapters[index].1, pattern));
+            .search_text(index)
+            .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
         if !emit(hits) {
             break;
         }
@@ -156,11 +157,12 @@ fn search_epub(path: &Path, pattern: &Regex, emit: &impl Fn(Result<Hits>) -> boo
 
 fn search_native_pdf(
     engine: &Mutex<reader_pdf::Document>,
-    pattern: &Regex,
+    start: usize,
+    pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
-    for index in 0..count {
+    for index in reading_order(start, count) {
         let text = engine.lock().map_err(|e| e.to_string())?.search_text(index);
         let hits = text.map(|s| lines(&s, index, &format!("Page {}", index + 1), pattern));
         if !emit(hits) {
@@ -172,7 +174,7 @@ fn search_native_pdf(
 
 fn search_pdf(
     path: &Path,
-    pattern: &Regex,
+    pattern: &SearchQuery,
     cancellation: &Cancellation,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
@@ -237,8 +239,14 @@ fn search_pdf(
 mod tests {
     use super::*;
     #[test]
+    fn search_visits_the_open_section_first_and_wraps_once() {
+        assert_eq!(reading_order(2, 5).collect::<Vec<_>>(), [2, 3, 4, 0, 1]);
+        assert_eq!(reading_order(17, 1).collect::<Vec<_>>(), [0]);
+        assert_eq!(reading_order(0, 0).count(), 0);
+    }
+    #[test]
     fn next_and_previous_visit_repeated_words_in_one_line_and_wrap() {
-        let term = Regex::new("(?i)grün").unwrap();
+        let term = SearchQuery::new("grün", false).unwrap();
         let text = "Grün, grün und GRÜN.\nWieder grün.";
         let hits = lines(text, 0, "One", &term);
         let mut selected = None;
@@ -247,17 +255,24 @@ mod tests {
             assert_eq!(selected, Some(expected));
             let (row, number) = expected;
             assert_eq!(
-                text[hits[row].passage(text, &term, number)].to_lowercase(),
+                text[term
+                    .occurrence(text, hits[row].range.clone(), number)
+                    .unwrap()]
+                .to_lowercase(),
                 "grün"
             );
         }
         assert_eq!(step(&hits, selected, false), Some((1, 0)));
-        assert_eq!(hits[1].occurrence, 3);
     }
     #[test]
     fn search_offsets_address_utf8_text_and_preserve_page_numbers() {
         let text = "Frühling\nGroße Bäume blühen.\n";
-        let hits = lines(text, 19, "Page 20", &Regex::new("(?i)bäume").unwrap());
+        let hits = lines(
+            text,
+            19,
+            "Page 20",
+            &SearchQuery::new("bäume", false).unwrap(),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].section, 19);
         assert!(text[hits[0].range.start..].starts_with("Bäume"));

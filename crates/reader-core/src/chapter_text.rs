@@ -4,6 +4,10 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash)]
 pub struct TextStyle {
+    pub ink: Option<u32>,
+    pub paper: Option<u32>,
+    pub block_paper: Option<u32>,
+    pub illustration: bool,
     pub bold: bool,
     pub italic: bool,
     pub heading: u8,
@@ -29,6 +33,7 @@ struct Builder {
     buffer: String,
     figures: Vec<(Figure, Mark)>,
     anchors: HashMap<String, Mark>,
+    pages: Vec<(Mark, String)>,
     prose: bool,
     space: bool,
     links: Vec<Link>,
@@ -81,6 +86,7 @@ impl Builder {
         path: &str,
         spine: &HashMap<String, usize>,
         mut style: TextStyle,
+        sheet: &simplecss::StyleSheet,
     ) {
         if n.is_text() {
             let text = n.text().unwrap_or("");
@@ -133,6 +139,10 @@ impl Builder {
             }
             _ => (),
         }
+        super::publisher::apply(n, sheet, &mut style);
+        if block || matches!(tag, "body" | "figure" | "aside" | "article") {
+            style.block_paper = style.paper;
+        }
         let id = n
             .attribute("id")
             .or_else(|| n.attribute(("http://www.w3.org/XML/1998/namespace", "id")))
@@ -146,6 +156,20 @@ impl Builder {
         if let Some(id) = id {
             let position = self.mark();
             self.anchors.entry(id.to_owned()).or_insert(position);
+        }
+        if n.attribute(("http://www.idpf.org/2007/ops", "type"))
+            .is_some_and(|v| v.split_whitespace().any(|t| t == "pagebreak"))
+            || n.attribute("role")
+                .is_some_and(|v| v.split_whitespace().any(|t| t == "doc-pagebreak"))
+        {
+            let label = n
+                .attribute("title")
+                .or_else(|| n.attribute("aria-label"))
+                .map(str::to_owned)
+                .unwrap_or_else(|| content(n));
+            if !label.trim().is_empty() {
+                self.pages.push((self.mark(), label.trim().to_owned()));
+            }
         }
         let href = match tag {
             "img" => n.attribute("src"),
@@ -186,7 +210,7 @@ impl Builder {
             }
         }
         for child in n.children() {
-            self.walk(child, path, spine, style);
+            self.walk(child, path, spine, style, sheet);
         }
         if block {
             self.flush();
@@ -194,9 +218,21 @@ impl Builder {
     }
 }
 
-pub(super) fn parse(body: Node<'_, '_>, path: &str, spine: &HashMap<String, usize>) -> Chapter {
+pub(super) fn parse(
+    body: Node<'_, '_>,
+    path: &str,
+    spine: &HashMap<String, usize>,
+    css: &str,
+) -> Chapter {
     let mut b = Builder::default();
-    b.walk(body, path, spine, TextStyle::default());
+    let sheet = simplecss::StyleSheet::parse(css);
+    let mut inherited = TextStyle::default();
+    if let Some(html) = body.parent_element() {
+        super::publisher::apply(html, &sheet, &mut inherited);
+    }
+    let mut body_style = inherited;
+    super::publisher::apply(body, &sheet, &mut body_style);
+    b.walk(body, path, spine, inherited, &sheet);
     b.flush();
     let mut pages = Vec::new();
     let mut page = String::new();
@@ -219,8 +255,11 @@ pub(super) fn parse(body: Node<'_, '_>, path: &str, spine: &HashMap<String, usiz
         pages.push("[This chapter contains no readable text.]".into());
     }
     let mut chapter = Chapter::from_legacy(pages);
+    chapter.paper = body_style.paper;
+    chapter.ink = body_style.ink;
     chapter.links = b.links;
-    if !b.figures.is_empty() || !b.anchors.is_empty() || !b.spans.is_empty() {
+    if !b.pages.is_empty() || !b.figures.is_empty() || !b.anchors.is_empty() || !b.spans.is_empty()
+    {
         let starts: Vec<_> = std::iter::once(0)
             .chain(chapter.text.match_indices("\n\n").map(|(i, _)| i + 2))
             .collect();
@@ -234,6 +273,11 @@ pub(super) fn parse(body: Node<'_, '_>, path: &str, spine: &HashMap<String, usiz
                 .map_or(chapter.text.len(), |i| i.saturating_sub(2));
             (start + mark.byte).min(end)
         };
+        chapter.locations.pages = b
+            .pages
+            .into_iter()
+            .map(|(mark, label)| (offset(mark), label))
+            .collect();
         chapter.spans = b
             .spans
             .into_iter()
@@ -282,7 +326,7 @@ mod tests {
         let source = r##"<body><h2>Winter</h2><p>Die   <strong>grüne <em>Tür</em></strong> <a href="../Text/n.xhtml#fu%C3%9F">[1]</a>.</p><p><a id="r" href="#r">Zurück</a> <a href="https://example.com">Website</a></p></body>"##;
         let xml = roxmltree::Document::parse(source).unwrap();
         let spine = HashMap::from([("Text/b.xhtml".into(), 0), ("Text/n.xhtml".into(), 1)]);
-        let chapter = parse(xml.root_element(), "Text/b.xhtml", &spine);
+        let chapter = parse(xml.root_element(), "Text/b.xhtml", &spine, "");
         assert_eq!(
             chapter.text,
             "Winter\n\nDie grüne Tür [1].\n\nZurück Website"
@@ -300,5 +344,23 @@ mod tests {
         assert!(runs.iter().any(|(s, f)| *s == "Tür" && f.bold && f.italic));
         assert!(runs.iter().any(|(s, f)| *s == "[1]" && f.link == Some(0)));
         assert!(chapter.text[chapter.anchors["r"]..].starts_with("Zurück"));
+    }
+}
+
+#[cfg(test)]
+mod publisher_tests {
+    use super::*;
+    #[test]
+    fn cascades_colors_and_block_fills_without_changing_source_offsets() {
+        let xml=roxmltree::Document::parse(r#"<html><body><p class="note">Blau <em id="leaf" style="color: red; background: pink">Grün</em></p></body></html>"#).unwrap();
+        let body = xml.descendants().find(|n| n.has_tag_name("body")).unwrap();
+        let book=parse(body,"ch.xhtml",&HashMap::new(),"html {background:#123456} body {color: navy} p.note {background: yellow} .note > #leaf {color: lime !important}");
+        assert_eq!(book.paper, Some(0xff123456));
+        assert_eq!(book.text, "Blau Grün");
+        let leaf = book.spans.iter().find(|s| s.style.italic).unwrap();
+        assert_eq!(book.anchors["leaf"], "Blau ".len());
+        assert_eq!(leaf.style.ink, Some(0xff00ff00));
+        assert_eq!(leaf.style.paper, Some(0xffffc0cb));
+        assert_eq!(leaf.style.block_paper, Some(0xffffff00));
     }
 }
