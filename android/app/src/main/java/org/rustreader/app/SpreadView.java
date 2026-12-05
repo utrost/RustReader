@@ -55,11 +55,18 @@ final class SpreadView extends View {
     selectable = true;
   }
 
-  float convertOffset(boolean toVertical) {
-    if (pages.length == 0) return 0;
-    if (toVertical) return scrollY / Math.max(1f, pageHeight(0) * scale());
-    int index = anchorPage() - first;
-    return y() * pageHeight(index) * scale() / Math.max(1f, getWidth());
+  float pageFraction(int page) {
+    int index = page - first;
+    if (index < 0 || index >= pages.length) return 0;
+    return Math.max(0, Math.min(1, (scrollY / scale() - pageTop(index)) / pageHeight(index)));
+  }
+
+  void alignPage(int page, float fraction) {
+    int index = page - first;
+    if (index < 0 || index >= pages.length) return;
+    scrollY = (pageTop(index) + fraction * pageHeight(index)) * scale();
+    clamp();
+    invalidate();
   }
 
   private float[] endpoint(boolean end) {
@@ -230,10 +237,11 @@ final class SpreadView extends View {
               public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
                 dragging = true;
                 if (!pinching) {
+                  int anchor = continuous ? anchorPage() : first;
                   scrollX += dx;
                   scrollY += dy;
                   clamp();
-                  if (continuous) listener.moved();
+                  if (continuous && anchor != anchorPage()) listener.moved();
                   invalidate();
                 }
                 return true;

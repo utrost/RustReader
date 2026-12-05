@@ -26,6 +26,7 @@ public final class FixedActivity extends Activity
   private volatile int ticket;
   private boolean ready;
   private int focusPage = -1;
+  private Float layoutFraction;
   private float[] focusBounds, linkPoint;
   private final java.util.ArrayDeque<Bundle> history = new java.util.ArrayDeque<>();
   private java.util.function.Consumer<org.json.JSONArray> updateFields;
@@ -231,11 +232,12 @@ public final class FixedActivity extends Activity
 
   void setLayout(int index) {
     if (position == null) return;
-    if (position.continuous != (index == 2) && ready) position.y = view.convertOffset(index == 2);
+    Float fraction = ready ? Float.valueOf(view.pageFraction(position.page)) : layoutFraction;
     position.continuous = index == 2;
     position.autoSpread = index == 3;
     position.spread = index == 1 || (position.autoSpread && view.getWidth() > view.getHeight());
     render();
+    layoutFraction = fraction;
   }
 
   private void viewOptions() {
@@ -327,6 +329,7 @@ public final class FixedActivity extends Activity
   }
 
   private void render() {
+    layoutFraction = null;
     focusPage = -1;
     focusBounds = null;
     linkPoint = null;
@@ -407,6 +410,10 @@ public final class FixedActivity extends Activity
           position.fitPage,
           position.continuous,
           position.page);
+    if (layoutFraction != null) {
+      view.alignPage(position.page, layoutFraction);
+      layoutFraction = null;
+    }
     ready = true;
     if (focusPage >= first && focusPage < last) {
       view.focusPage(focusPage, linkPoint);

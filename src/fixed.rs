@@ -426,19 +426,18 @@ impl FixedPages {
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
             .drag_to_scroll(!direct && !self.draw_region);
+        let ratio = if pos.page_height > 0. {
+            heights[target] / pos.page_height
+        } else {
+            1.
+        };
         if pos.continuous {
-            let ratio = if pos.strip_height > 0. {
-                heights[target] / pos.strip_height
-            } else {
-                1.
-            };
             let prefix: f32 = heights[..target].iter().sum();
             scroll =
                 scroll.scroll_offset(egui::vec2(pos.scroll[0], prefix + pos.scroll[1] * ratio));
             *restore = false;
         } else if *restore {
-            pos.strip_height = 0.;
-            scroll = scroll.scroll_offset(pos.scroll.into());
+            scroll = scroll.scroll_offset(egui::vec2(pos.scroll[0], pos.scroll[1] * ratio));
             *restore = false;
         }
         let mut selection = None;
@@ -635,10 +634,12 @@ impl FixedPages {
                 slot += 1;
             }
             pos.page = visible.start + slot;
-            pos.strip_height = heights[slot];
+            pos.page_height = heights[slot];
             if pos.page != old_page {
                 ui.ctx().request_repaint();
             }
+        } else {
+            pos.page_height = heights[target];
         }
         let changed = pos.scroll != offset || pos.page != old_page;
         pos.scroll = offset;

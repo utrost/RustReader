@@ -66,7 +66,7 @@ struct Position {
     fit_page: bool,
     spread: bool,
     continuous: bool,
-    strip_height: f32,
+    page_height: f32,
     auto_spread: bool,
     pair_cover: bool,
     rtl: bool,
@@ -89,7 +89,7 @@ impl Default for Position {
             fit_page: false,
             spread: false,
             continuous: false,
-            strip_height: 0.,
+            page_height: 0.,
             auto_spread: false,
             pair_cover: false,
             rtl: false,
@@ -136,7 +136,7 @@ struct ReturnPlace {
     fit_page: bool,
     spread: bool,
     continuous: bool,
-    strip_height: f32,
+    page_height: f32,
     auto_spread: bool,
     pair_cover: bool,
     rtl: bool,
@@ -378,7 +378,7 @@ impl Reader {
             fit_page: self.pos.fit_page,
             spread: self.pos.spread,
             continuous: self.pos.continuous,
-            strip_height: self.pos.strip_height,
+            page_height: self.pos.page_height,
             auto_spread: self.pos.auto_spread,
             pair_cover: self.pos.pair_cover,
             rtl: self.pos.rtl,
@@ -442,7 +442,7 @@ impl Reader {
             self.pos.fit_page = last.fit_page;
             self.pos.spread = last.spread;
             self.pos.continuous = last.continuous;
-            self.pos.strip_height = last.strip_height;
+            self.pos.page_height = last.page_height;
             self.pos.auto_spread = last.auto_spread;
             self.pos.pair_cover = last.pair_cover;
             self.pos.rtl = last.rtl;
