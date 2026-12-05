@@ -21,6 +21,16 @@ final class BookDetails {
     show(activity, file, fields, null);
   }
 
+  static String title(JSONArray fields, String fallback) {
+    for (int i = 0; fields != null && i < fields.length(); i++) {
+      JSONArray pair = fields.optJSONArray(i);
+      if (pair != null
+          && "title".equalsIgnoreCase(pair.optString(0))
+          && !pair.optString(1).trim().isEmpty()) return pair.optString(1);
+    }
+    return fallback;
+  }
+
   private static void populate(ArrayList<String[]> values, String file, JSONArray fields) {
     values.clear();
     for (int i = 0; i < fields.length(); i++) {

@@ -202,6 +202,11 @@ final class SpreadView extends View {
     return rtl ? pages.length - 1 - slot : slot;
   }
 
+  Bitmap visiblePage(int page) {
+    int index = page - first;
+    return index >= 0 && index < pages.length ? pages[index].bitmap : null;
+  }
+
   void show(
       int start, FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
     first = start;

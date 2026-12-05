@@ -125,7 +125,7 @@ public final class FixedActivity extends Activity
             // last book. An expired grant or corrupt download is recoverable.
             Positions.app(this).edit().putString("last", uri.toString()).apply();
             document = book;
-            toolbar.title(book.name);
+            toolbar.title(BookDetails.title(book.fields, book.name));
             position = restored;
             marks =
                 new Bookmarks(this, book.identity, worker, () -> view.highlights(marks.entries()));
@@ -161,6 +161,12 @@ public final class FixedActivity extends Activity
         || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
   }
 
+  void metadataReady(org.json.JSONArray fields) {
+    if (document == null) return;
+    document.fields = fields;
+    toolbar.title(BookDetails.title(fields, document.name));
+  }
+
   private void inspectComic() {
     FixedDocument book = document;
     if (!book.deferredFields) {
@@ -179,7 +185,7 @@ public final class FixedActivity extends Activity
                       if (isDestroyed() || isFinishing()) return;
                       inspectingComic = false;
                       book.deferredFields = false;
-                      book.fields = fields;
+                      metadataReady(fields);
                       updateFields.accept(fields);
                       updateFields = null;
                     });
@@ -539,7 +545,8 @@ public final class FixedActivity extends Activity
 
   @Override
   public void selectRegion(int page, float[] bounds) {
-    if (tools != null) tools.region(page, bounds, document.name, export, this::drawRegion);
+    if (tools != null)
+      tools.region(page, bounds, view.visiblePage(page), document.name, export, this::drawRegion);
   }
 
   void offerSelection(
@@ -577,6 +584,7 @@ public final class FixedActivity extends Activity
           if (!before.equals(getIntent().getData()) || document == null) return;
           setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
           document.name = name;
+          toolbar.title(BookDetails.title(document.fields, name));
         });
   }
 

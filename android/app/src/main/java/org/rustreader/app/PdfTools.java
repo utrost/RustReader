@@ -82,6 +82,7 @@ final class PdfTools implements Closeable {
                           titles,
                           (d, i) -> activity.goToPage(fields.optJSONArray(i).optInt(0) + 1));
                   } else {
+                    activity.metadataReady(fields);
                     details.accept(fields);
                     return;
                   }
@@ -409,11 +410,18 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void region(int page, float[] bounds, String name, FileExport export, Runnable draw) {
+  void region(
+      int page,
+      float[] bounds,
+      android.graphics.Bitmap image,
+      String name,
+      FileExport export,
+      Runnable draw) {
     PdfRegion.show(
         activity,
         page,
         bounds,
+        image,
         draw,
         (action, area) -> {
           if (action == PdfRegion.Action.SAVE) {

@@ -215,17 +215,30 @@ final class BookSearch {
       term = new EditText(activity);
       term.setSingleLine(true);
       term.setHint("Search this book");
-      term.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+      term.setImeOptions(
+          EditorInfo.IME_ACTION_SEARCH
+              | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+              | EditorInfo.IME_FLAG_NO_FULLSCREEN);
       term.setText(draft);
       term.selectAll();
       fields.addView(term);
       advanced = new CheckBox(activity);
       advanced.setText("Regular expression");
       advanced.setChecked(regex);
-      fields.addView(advanced);
+
       status = new TextView(activity);
       status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-      fields.addView(status);
+      boolean compact = activity.getResources().getConfiguration().screenHeightDp < 510;
+      if (compact) {
+        LinearLayout options = new LinearLayout(activity);
+        options.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        options.addView(advanced);
+        options.addView(status);
+        fields.addView(options);
+      } else {
+        fields.addView(advanced);
+        fields.addView(status);
+      }
       list = new ListView(activity);
       rows =
           new BaseAdapter() {
@@ -259,7 +272,7 @@ final class BookSearch {
       fields.addView(list, new LinearLayout.LayoutParams(-1, -2, 1));
       dialog =
           new AlertDialog.Builder(activity)
-              .setTitle(title)
+              .setTitle(compact ? null : title)
               .setView(fields)
               .setNeutralButton("More results", null)
               .setNegativeButton("Close", null)
@@ -275,6 +288,11 @@ final class BookSearch {
             if (showing == this) showing = null;
           });
       dialog.show();
+      if (activity.getResources().getConfiguration().screenHeightDp < 510)
+        dialog
+            .getWindow()
+            .setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
       dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submitFromKeyboard());
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> more());

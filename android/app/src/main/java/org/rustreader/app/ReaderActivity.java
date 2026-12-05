@@ -696,11 +696,7 @@ public final class ReaderActivity extends Activity
   }
 
   private String bookTitle() {
-    for (int i = 0; fields != null && i < fields.length(); i++) {
-      JSONArray pair = fields.optJSONArray(i);
-      if (pair != null && "title".equalsIgnoreCase(pair.optString(0))) return pair.optString(1);
-    }
-    return displayName;
+    return BookDetails.title(fields, displayName);
   }
 
   private void details() {

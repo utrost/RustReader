@@ -122,6 +122,10 @@ Press **F6** to switch between the page and the toolbar. Tab visits controls, Le
 **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
 
 
+## Crop a PDF page in the development build
+
+Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
+
 ## Offline OCR in the development build
 
 To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.

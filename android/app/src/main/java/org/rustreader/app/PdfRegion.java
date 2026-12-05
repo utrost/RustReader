@@ -17,7 +17,13 @@ final class PdfRegion {
     void accept(Action action, float[] bounds);
   }
 
-  static void show(Activity activity, int page, float[] initial, Runnable draw, Selected selected) {
+  static void show(
+      Activity activity,
+      int page,
+      float[] initial,
+      android.graphics.Bitmap image,
+      Runnable draw,
+      Selected selected) {
     LinearLayout form = new LinearLayout(activity);
     form.setOrientation(LinearLayout.VERTICAL);
     int pad = Math.round(16 * activity.getResources().getDisplayMetrics().density);
@@ -47,6 +53,34 @@ final class PdfRegion {
       column.addView(field);
       fields[i] = field;
     }
+    if (image != null) {
+      RegionPreview preview =
+          new RegionPreview(
+              activity,
+              image,
+              initial,
+              bounds -> {
+                for (int i = 0; i < fields.length; i++)
+                  fields[i].setText(String.format(Locale.ROOT, "%.2f", bounds[i] * 100));
+              });
+      int height =
+          Math.min(
+              Math.round(204 * activity.getResources().getDisplayMetrics().density),
+              activity.getResources().getDisplayMetrics().heightPixels / 5);
+      form.addView(preview, 0, new LinearLayout.LayoutParams(-1, height));
+      android.text.TextWatcher watcher =
+          new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+              float[] bounds = read(fields);
+              preview.bounds(invalid(bounds) < 0 ? bounds : null);
+            }
+
+            public void afterTextChanged(android.text.Editable value) {}
+          };
+      for (EditText field : fields) field.addTextChangedListener(watcher);
+    }
     ScrollView scroll = new ScrollView(activity);
     scroll.addView(form);
     AlertDialog dialog =
@@ -65,23 +99,13 @@ final class PdfRegion {
       form.addView(b);
       b.setOnClickListener(
           v -> {
-            float[] bounds = new float[4];
-            for (int i = 0; i < 4; i++) {
-              try {
-                bounds[i] =
-                    Float.parseFloat(fields[i].getText().toString().replace(',', '.')) / 100f;
-              } catch (NumberFormatException e) {
-                bounds[i] = Float.NaN;
-              }
-              if (!(bounds[i] >= 0 && bounds[i] <= 1)) {
-                fields[i].setError("Enter 0 through 100");
-                fields[i].requestFocus();
-                return;
-              }
-            }
-            if (bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) {
-              int i = bounds[0] >= bounds[2] ? 2 : 3;
-              fields[i].setError("Enter a value beyond the starting edge");
+            float[] bounds = read(fields);
+            int i = invalid(bounds);
+            if (i >= 0) {
+              fields[i].setError(
+                  bounds[i] >= 0 && bounds[i] <= 1
+                      ? "Enter a value beyond the starting edge"
+                      : "Enter 0 through 100");
               fields[i].requestFocus();
               return;
             }
@@ -90,5 +114,24 @@ final class PdfRegion {
           });
     }
     dialog.show();
+  }
+
+  private static float[] read(EditText[] fields) {
+    float[] bounds = new float[fields.length];
+    for (int i = 0; i < fields.length; i++) {
+      try {
+        bounds[i] = Float.parseFloat(fields[i].getText().toString().replace(',', '.')) / 100f;
+      } catch (NumberFormatException e) {
+        bounds[i] = Float.NaN;
+      }
+    }
+    return bounds;
+  }
+
+  private static int invalid(float[] area) {
+    for (int i = 0; i < area.length; i++) if (!(area[i] >= 0 && area[i] <= 1)) return i;
+    if (area[0] >= area[2]) return 2;
+    if (area[1] >= area[3]) return 3;
+    return -1;
   }
 }
