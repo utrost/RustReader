@@ -8,7 +8,7 @@ Tap **Find** in an EPUB or PDF. The toolbar keeps **More** visible when the wind
 
 In the development build, two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** step through the results while reading. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
 
-A plain phrase can cross line breaks and find words split by a line-end hyphen. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. If Find encounters pages without searchable text, tap **Recognize scanned pages**. The proposed range covers the missing pages found by that search. Choose English, German or both. Find refreshes the same query when recognition finishes. You can also start recognition from **Extract**.
+A plain phrase can cross line breaks and find words split by a line-end hyphen. Open **Find → Options** for **Match case** or **Whole words**. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. If Find encounters pages without searchable text, tap **Recognize scanned pages**. The proposed range covers the missing pages found by that search. Choose English, German or both. Find refreshes the same query when recognition finishes. You can also start recognition from **Extract**.
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.
 
@@ -68,6 +68,12 @@ adb install -r /path/to/RustReader-android.apk
 adb install -r RustReader-benchmark.apk
 python3 device.py --csv tablet.csv /path/to/book.pdf /path/to/comic.cbz
 python3 device.py --csv boox.csv /path/to/novel.epub
+```
+
+With a reader and benchmark kit built from the development branch, `--search` makes one empty-cache and one reopened-cache scan. It reports the time to the first result and the complete result set, and checks that every location agrees. Choose a term present in each book.
+
+```sh
+python3 device.py --search language /path/to/book.pdf /path/to/novel.epub
 ```
 
 On Windows use `py -3` in place of `python3`. With multiple connected devices, use `adb -s SERIAL install ...` and `device.py --serial SERIAL ...`. Each PDF, CBZ or CBR needs at least 23 pages. Each EPUB needs at least 20 readable pages. The script runs three trials per book, prints means and maxima, and can write observations with the device model, Android version, ABI and viewport. The CSV identifies each book by format and its position in the command line. Staging copies travel over USB before timing begins. The script reserves a temporary filename for each format, preserves existing files and removes its own copies on exit. The Android runner restores the app's previous last-book setting.

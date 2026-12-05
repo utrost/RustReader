@@ -5,6 +5,7 @@
         <activity android:name="org.rustreader.app.PasteImage" android:label="Paste PDF region" android:taskAffinity="org.rustreader.benchmark.clipboard" android:excludeFromRecents="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:exported="true"/>
         <provider android:name="org.rustreader.app.BenchmarkFiles" android:authorities="org.rustreader.benchmark.files" android:exported="false" android:grantUriPermissions="true"/>
     </application>
+    <instrumentation android:name="org.rustreader.app.SearchBenchmark" android:targetPackage="org.rustreader.app"/>
     <instrumentation android:name="org.rustreader.app.TabletBenchmark" android:targetPackage="org.rustreader.app"/>
     <instrumentation android:name="org.rustreader.app.EpubBenchmark" android:targetPackage="org.rustreader.app"/>
     <instrumentation android:name="org.rustreader.app.PositionBenchmark" android:targetPackage="org.rustreader.app"/>

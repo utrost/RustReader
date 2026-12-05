@@ -1,68 +1,90 @@
-//! Search a single section without changing its text or the offsets used by the reader.
+//! Search a single section without changing the offsets used by the reader.
+use crate::search_text::SearchText;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub regex: bool,
+    pub match_case: bool,
+    pub whole_words: bool,
+}
 
 #[derive(Clone)]
 pub struct SearchQuery {
     pattern: Regex,
-    wrapped: Option<Regex>,
+    options: Options,
+    keep_hyphens: bool,
 }
 
 impl SearchQuery {
     pub fn new(input: &str, regex_mode: bool) -> crate::Result<Self> {
+        Self::with_options(
+            input,
+            Options {
+                regex: regex_mode,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn with_options(input: &str, options: Options) -> crate::Result<Self> {
         if input.len() > 8192 {
             return Err("Search text exceeds 8 KiB".into());
         }
-        let compile = |s: &str| {
-            RegexBuilder::new(s)
-                .case_insensitive(true)
+        let keep_hyphens = !options.regex && input.contains(['-', '‐', '\u{ad}', '\x02']);
+        let mut literal = String::new();
+        let pattern = if options.regex {
+            input
+        } else {
+            let mut last = ' ';
+            for ch in input.trim().chars() {
+                if ch.is_whitespace() {
+                    if !last.is_whitespace() {
+                        literal.push_str(r"\s+");
+                    }
+                } else {
+                    if keep_hyphens && ch.is_alphabetic() && last.is_alphabetic() {
+                        literal.push_str(r"\x02?");
+                    }
+                    if matches!(ch, '-' | '‐' | '\u{ad}' | '\x02') {
+                        literal.push_str(r"[-‐\x02\u{ad}]");
+                    } else {
+                        literal.push_str(&regex::escape(&ch.to_string()));
+                    }
+                }
+                last = ch;
+            }
+            &literal
+        };
+        let build = |pattern: &str| {
+            RegexBuilder::new(pattern)
+                .case_insensitive(!options.match_case)
                 .crlf(true)
                 .size_limit(4 << 20)
                 .build()
                 .map_err(|e| e.to_string())
         };
-        if regex_mode {
-            return Ok(Self {
-                pattern: compile(input)?,
-                wrapped: None,
-            });
-        }
-        let mut plain = String::new();
-        let mut wrapped = String::new();
-        let mut previous = ' ';
-        // PDFium may encode a discretionary hyphen as U+0002 in extracted text.
-        const BREAK: &str = r"[^\S\r\n]*(?:\r\n|[\r\n])\s*";
-        let join = format!(r"(?:[\u{{ad}}\x02](?:{BREAK})?|[-‐]{BREAK})?");
-        let after_hyphen = format!("(?:{BREAK})?");
-        for ch in input.trim().chars() {
-            if ch.is_whitespace() {
-                if !previous.is_whitespace() {
-                    plain.push_str(r"\s+");
-                    wrapped.push_str(r"\s+");
+        let pattern = if options.whole_words {
+            // Half boundaries also surround terms with punctuation, e.g. C++.
+            let bounded = |p: &str| format!(r"\b{{start-half}}(?:{p})\b{{end-half}}");
+            match build(&bounded(pattern)) {
+                Ok(re) => re,
+                Err(_) if options.regex => {
+                    // Report errors against the user's expression. A valid expression with
+                    // a trailing verbose-mode comment needs a newline before the closing group.
+                    build(pattern)?;
+                    build(&bounded(&format!("{pattern}\n")))?
                 }
-            } else {
-                if previous.is_alphabetic() && ch.is_alphabetic() {
-                    wrapped.push_str(&join);
-                } else if matches!(previous, '-' | '‐') && ch.is_alphabetic() {
-                    wrapped.push_str(&after_hyphen);
-                }
-                let literal = regex::escape(&ch.to_string());
-                plain.push_str(&literal);
-                if matches!(ch, '-' | '‐') {
-                    wrapped.push_str(r"[-‐\u{ad}\x02]");
-                } else {
-                    wrapped.push_str(&literal);
-                }
+                Err(e) => return Err(e),
             }
-            previous = ch;
-        }
+        } else {
+            build(pattern)?
+        };
         Ok(Self {
-            pattern: compile(&plain)?,
-            wrapped: if wrapped != plain {
-                Some(compile(&wrapped)?)
-            } else {
-                None
-            },
+            pattern,
+            options,
+            keep_hyphens,
         })
     }
 
@@ -71,24 +93,24 @@ impl SearchQuery {
         text: &'a str,
         from: usize,
     ) -> impl Iterator<Item = Range<usize>> + 'a {
-        let mut cursor = from;
-        let regex = self
-            .wrapped
-            .as_ref()
-            .filter(|_| {
-                text.contains(['\u{ad}', '\x02'])
-                    || (text.contains(['-', '‐']) && text.contains(['\r', '\n']))
-            })
-            .unwrap_or(&self.pattern);
+        let view = if self.options.regex {
+            SearchText::raw(text)
+        } else {
+            SearchText::literal(text, self.keep_hyphens)
+        };
+        let mut cursor = view.cursor(from);
         std::iter::from_fn(move || {
-            while cursor <= text.len() {
-                let found = regex.find_at(text, cursor)?;
-                if !found.is_empty() {
+            let searchable = view.as_str();
+            while cursor <= searchable.len() {
+                let found = self.pattern.find_at(searchable, cursor)?;
+                if !found.is_empty()
+                    && !(self.options.whole_words && view.splits_joined_word(&found.range()))
+                {
                     cursor = found.end();
-                    return Some(found.range());
+                    return Some(view.original(found.range()));
                 }
-                // An insertion point has no text to display or highlight.
-                cursor = found.end() + text[found.end()..].chars().next()?.len_utf8();
+                // Retry after this start for an empty match or a partial word.
+                cursor = found.start() + searchable[found.start()..].chars().next()?.len_utf8();
             }
             None
         })
@@ -199,6 +221,85 @@ mod tests {
         );
         assert_eq!(matches("E-Mail", false, "E-\r\nMail"), ["E-\r\nMail"]);
         assert_eq!(matches("a.b", false, "acb a.b"), ["a.b"]);
+    }
+    #[test]
+    fn word_and_case_options_respect_german_compounds_and_source_boundaries() {
+        let run = |q: &str, text: &str, options: Options| {
+            SearchQuery::with_options(q, options)
+                .unwrap()
+                .ranges(text, 0)
+                .map(|r| text[r].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut options = Options {
+            whole_words: true,
+            ..Default::default()
+        };
+        let text = "Öl. öl Ölfeld Rapsöl Sommer-\r\nzeit Zeit; zEiT";
+        assert_eq!(run("Öl", text, options), ["Öl", "öl"]);
+        options.match_case = true;
+        assert_eq!(run("Öl", text, options), ["Öl"]);
+        assert!(run("Sommer", text, options).is_empty());
+        assert_eq!(run("Zeit", text, options), ["Zeit"]);
+        assert_eq!(run("Sommerzeit", text, options), ["Sommer-\r\nzeit"]);
+        assert_eq!(run("C++", "C++17 C++ Xc++", options), ["C++"]);
+        options.regex = true;
+        assert_eq!(
+            run(r"(?i)ö(?:l|fen)", "Öl Öfen ölig", options),
+            ["Öl", "Öfen"]
+        );
+        assert_eq!(
+            run(r"(?x) Öl \s+ Feld # two words", "Öl Feld", options),
+            ["Öl Feld"]
+        );
+        assert_eq!(run("Ö|Öl", "Öl", options), ["Öl"]);
+    }
+
+    #[test]
+    fn hyphenated_queries_map_glyphs_whitespace_and_resume_after_each_hit() {
+        for marker in ["-\n", "‐ \r\n  ", "\u{ad}", "\x02\n"] {
+            let text = format!("🌱 Som{marker}mer E{marker}Mail; E-Mail E‐Mail");
+            let query = SearchQuery::new("Sommer E-Mail", false).unwrap();
+            let found = query.ranges(&text, 0).next().unwrap();
+            assert_eq!(&text[found], format!("Som{marker}mer E{marker}Mail"));
+            let query = SearchQuery::new("E-Mail", false).unwrap();
+            let hits = query.ranges(&text, 0).collect::<Vec<_>>();
+            assert_eq!(hits.len(), 3);
+            assert_eq!(
+                query.ranges(&text, hits[0].end).next(),
+                Some(hits[1].clone())
+            );
+            let end = SearchQuery::new("E-", false)
+                .unwrap()
+                .ranges(&text, 0)
+                .next()
+                .unwrap();
+            assert_eq!(&text[end], format!("E{}", marker.chars().next().unwrap()));
+            let options = Options {
+                whole_words: true,
+                ..Default::default()
+            };
+            let text = format!("Vor{marker}E-Mail E-Mail{marker}Adresse E-Mail");
+            let hits = SearchQuery::with_options("E-Mail", options)
+                .unwrap()
+                .ranges(&text, 0)
+                .collect::<Vec<_>>();
+            assert_eq!(hits, [text.len() - 6..text.len()]);
+        }
+        let text = "123-\nDruck";
+        assert_eq!(matches("123-Druck", false, text), [text]);
+    }
+
+    #[test]
+    fn pasted_paragraphs_can_be_found_across_discretionary_hyphens() {
+        let query = "Geschichten aus dem Garten ".repeat(110);
+        let source = query.replace("Geschichten", "Geschich-\nten");
+        let matches = SearchQuery::new(&query, false)
+            .unwrap()
+            .ranges(&source, 0)
+            .collect::<Vec<_>>();
+        assert_eq!(matches, [0..source.trim_end().len()]);
+        assert!(SearchQuery::new(&"a".repeat(8193), false).is_err());
     }
     #[test]
     fn snippet_keeps_match_boundaries_and_starts_at_a_complete_line_or_word() {

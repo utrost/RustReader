@@ -1,6 +1,7 @@
 """Measure local books on one connected Android tablet or e-ink reader."""
 
 import argparse
+import base64
 import csv
 import os
 import shutil
@@ -46,14 +47,14 @@ def run(command, **kwargs):
     return result.stdout.strip()
 
 
-def timings(report, operations):
+def timings(report, operations, trials=(1, 2, 3)):
     if "INSTRUMENTATION_CODE: -1" not in report:
         raise RuntimeError(report[-2000:] or "Android returned no benchmark result.")
     values = {}
     for line in report.splitlines():
         row = line.removeprefix("INSTRUMENTATION_RESULT: timings=")
         trial, sep, values_text = row.partition(",")
-        if not (sep and trial in {"1", "2", "3"}):
+        if not (sep and trial.isascii() and trial.isdigit() and int(trial) in trials):
             continue
         op, _, elapsed = values_text.partition(",")
         ms = float(elapsed)
@@ -61,9 +62,9 @@ def timings(report, operations):
         if op not in operations or key in values or not 0 <= ms < float("inf"):
             raise RuntimeError(f"Invalid observation: {line}")
         values[key] = ms
-    expected = {(t, op) for t in (1, 2, 3) for op in operations}
+    expected = {(t, op) for t in trials for op in operations}
     if set(values) != expected:
-        raise RuntimeError("Android did not return all three trials for every operation.")
+        raise RuntimeError("Android did not return the expected trials for every operation.")
     return values
 
 
@@ -81,9 +82,9 @@ def device_session(adb):
         run([*adb, "shell", "rmdir", lock])
 
 
-def measure(adb, book):
+def measure(adb, book, search=None):
     extension = book.suffix.lower()
-    name = "benchmark" + extension
+    name = ("search-benchmark" if search is not None else "benchmark") + extension
     remote = f"{DIRECTORY}/{name}"
     # A noclobber creation claims the fixed filename required by the Android
     # runner. Existing fixtures and simultaneous runs must never be overwritten.
@@ -93,6 +94,17 @@ def measure(adb, book):
         raise RuntimeError(f"Could not reserve {remote}. Existing files are kept. {err}") from err
     try:
         run([*adb, "push", str(book), remote])
+        if search is not None:
+            encoded = base64.urlsafe_b64encode(search.encode("utf-8")).decode("ascii")
+            report = run([
+                *adb, "shell", "am", "instrument", "-w", "-e", "file", name,
+                "-e", "term", encoded, f"{RUNNER}/{APP}.SearchBenchmark",
+            ])
+            values = timings(report, ("first_empty", "full_empty", "first_reopened", "full_reopened"), (1,))
+            for line in report.splitlines():
+                if line.startswith("INSTRUMENTATION_RESULT: matches="):
+                    print(f"  {int(line.split('=', 1)[1])} matching passages on both runs", flush=True)
+            return values
         epub = extension == ".epub"
         suite = "EpubBenchmark" if epub else "TabletBenchmark"
         report = run([
@@ -112,7 +124,14 @@ def main():
     )
     parser.add_argument("--serial", help="adb device serial, required when more than one device is connected")
     parser.add_argument("--csv", type=Path, help="write observations to a new CSV file")
+    parser.add_argument("--search", metavar="TERM",
+                        help="measure first result and full Find in EPUB/PDF with an empty and reopened cache")
     args = parser.parse_args()
+    if args.search is not None:
+        if not args.search.strip() or len(args.search.encode("utf-8")) > 8192:
+            parser.error("--search requires a nonempty term of up to 8 KiB")
+        if any(book.suffix.lower() not in {".pdf", ".epub"} for book in args.books):
+            parser.error("--search requires EPUB or PDF samples")
     adb = [find_adb()]
     if args.serial:
         adb.extend(["-s", args.serial])
@@ -137,7 +156,7 @@ def main():
         for index, book in enumerate(args.books, 1):
             fmt = book.suffix[1:].upper()
             print(f"Measuring {fmt} sample {index} of {len(args.books)}", flush=True)
-            for (trial, op), ms in measure(adb, book).items():
+            for (trial, op), ms in measure(adb, book, args.search).items():
                 label = op
                 if op == "to20":
                     label = "19_page_turns" if fmt == "EPUB" else "jump_to_20"

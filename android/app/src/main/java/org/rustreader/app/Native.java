@@ -93,21 +93,14 @@ final class Native {
       long book, int page, float x, float y, int endPage, float endX, float endY)
       throws IOException;
 
-  static native void checkSearch(String term, boolean regex) throws IOException;
+  static native void checkSearch(String term, int flags) throws IOException;
 
   static native String searchBatch(
-      long book,
-      boolean pdf,
-      int section,
-      String term,
-      boolean regex,
-      int from,
-      int units,
-      int limit)
+      long book, boolean pdf, int section, String term, int flags, int from, int units, int limit)
       throws IOException;
 
   static native String neighborMatch(
-      long book, boolean pdf, int section, String term, boolean regex, int cursor, boolean forward)
+      long book, boolean pdf, int section, String term, int flags, int cursor, boolean forward)
       throws IOException;
 
   static native float[] pdfMatch(long book, int page, int start, int end) throws IOException;

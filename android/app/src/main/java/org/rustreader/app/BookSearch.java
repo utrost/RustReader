@@ -49,7 +49,12 @@ final class BookSearch {
 
   private static final int BATCH_SIZE = 200;
   private String draft = "";
-  private boolean regex;
+  private boolean regex, matchCase, wholeWords;
+
+  private int flags() {
+    return (regex ? 1 : 0) | (matchCase ? 2 : 0) | (wholeWords ? 4 : 0);
+  }
+
   private Results results;
   private Prompt showing;
   private volatile int visit;
@@ -74,16 +79,16 @@ final class BookSearch {
   // Positions, results and adapter changes are committed together on the UI thread.
   private static final class Results {
     final String query;
-    final boolean regex;
+    final int flags;
     final int origin;
     final ArrayList<Hit> hits = new ArrayList<>();
     int missing, firstMissing = Integer.MAX_VALUE, lastMissing;
     int scanned, fromByte, utf16, skipped, limit = BATCH_SIZE, selected = -1;
     Hit location;
 
-    Results(String query, boolean regex, int origin) {
+    Results(String query, int flags, int origin) {
       this.query = query;
-      this.regex = regex;
+      this.flags = flags;
       this.origin = origin;
     }
   }
@@ -142,7 +147,7 @@ final class BookSearch {
                         pdf,
                         section,
                         r.query,
-                        r.regex,
+                        r.flags,
                         i == 0 ? offset : -1,
                         forward);
                 if ("null".equals(row)) continue;
@@ -245,16 +250,18 @@ final class BookSearch {
       status = new TextView(activity);
       status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
       boolean compact = activity.getResources().getConfiguration().screenHeightDp < 510;
-      if (compact) {
-        LinearLayout options = new LinearLayout(activity);
-        options.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        options.addView(advanced);
+      LinearLayout options = new LinearLayout(activity);
+      options.setGravity(android.view.Gravity.CENTER_VERTICAL);
+      options.addView(advanced);
+      Button filters = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+      filters.setAllCaps(false);
+      labelOptions(filters);
+      filters.setOnClickListener(v -> showOptions(filters));
+      options.addView(filters);
+      fields.addView(options);
+      if (compact && activity.getResources().getConfiguration().screenWidthDp >= 600)
         options.addView(status);
-        fields.addView(options);
-      } else {
-        fields.addView(advanced);
-        fields.addView(status);
-      }
+      else fields.addView(status);
       ocrButton = new Button(activity);
       ocrButton.setAllCaps(false);
       ocrButton.setText("Recognize scanned pages…");
@@ -356,6 +363,36 @@ final class BookSearch {
       } else changed();
     }
 
+    private void labelOptions(Button button) {
+      int count = (matchCase ? 1 : 0) + (wholeWords ? 1 : 0);
+      button.setText(count == 0 ? "Options" : "Options (" + count + ")");
+      button.setContentDescription(
+          "Search options"
+              + (matchCase ? ", match case" : "")
+              + (wholeWords ? ", whole words" : ""));
+    }
+
+    private void showOptions(Button button) {
+      boolean[] selected = {matchCase, wholeWords};
+      new AlertDialog.Builder(activity)
+          .setTitle("Search options")
+          .setMultiChoiceItems(
+              new String[] {"Match case", "Whole words"}, selected, (d, i, on) -> selected[i] = on)
+          .setNegativeButton("Cancel", null)
+          .setPositiveButton(
+              "Apply",
+              (d, w) -> {
+                if (matchCase == selected[0] && wholeWords == selected[1]) return;
+                boolean repeat = results != null;
+                matchCase = selected[0];
+                wholeWords = selected[1];
+                labelOptions(button);
+                changed();
+                if (repeat) submit();
+              })
+          .show();
+    }
+
     private void submitFromKeyboard() {
       android.view.inputmethod.InputMethodManager keyboard =
           activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -399,9 +436,9 @@ final class BookSearch {
       if (!current.getAsBoolean()) return;
       String q = regex ? draft : draft.trim();
       if (q.isEmpty()) return;
-      if (results == null || !results.query.equals(q) || results.regex != regex) {
+      if (results == null || !results.query.equals(q) || results.flags != flags()) {
         int token = ++generation;
-        boolean advancedQuery = regex;
+        int searchFlags = flags();
         scanning = false;
         status.setText("Preparing search…");
         worker.execute(
@@ -409,7 +446,7 @@ final class BookSearch {
               if (generation != token || !current.getAsBoolean()) return;
               String invalid = null;
               try {
-                Native.checkSearch(q, advancedQuery);
+                Native.checkSearch(q, searchFlags);
               } catch (IOException e) {
                 invalid = e.getMessage() == null ? "Invalid search" : e.getMessage().trim();
               }
@@ -423,7 +460,7 @@ final class BookSearch {
                       term.requestFocus();
                       return;
                     }
-                    results = new Results(q, advancedQuery, first);
+                    results = new Results(q, searchFlags, first);
                     rows.notifyDataSetChanged();
                     resume();
                   });
@@ -492,7 +529,7 @@ final class BookSearch {
                       pdf,
                       section,
                       r.query,
-                      r.regex,
+                      r.flags,
                       from,
                       units,
                       remaining - batch.size()));

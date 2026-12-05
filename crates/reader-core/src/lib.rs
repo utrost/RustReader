@@ -15,6 +15,7 @@ mod progress;
 mod publisher;
 pub mod search;
 pub mod search_cache;
+mod search_text;
 pub use progress::book_percent;
 mod solid;
 pub use chapter_text::{Span, TextStyle};

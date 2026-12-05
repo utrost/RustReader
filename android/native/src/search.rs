@@ -4,29 +4,37 @@ use jni::{
     sys::{jboolean, jint, jlong, jstring},
     JNIEnv,
 };
-use reader_core::search::{excerpt, SearchQuery};
+use reader_core::search::{excerpt, Options, SearchQuery};
 use std::sync::Mutex;
 
 struct Compiled {
     input: String,
-    advanced: bool,
+    flags: jint,
     query: SearchQuery,
 }
 // Each scan takes its own cheap regex clone. Concurrent books can use different expressions.
 static LAST: Mutex<Option<Compiled>> = Mutex::new(None);
-fn compiled(input: String, advanced: bool) -> Result<SearchQuery, String> {
+fn compiled(input: String, flags: jint) -> Result<SearchQuery, String> {
     if let Some(hit) = LAST
         .lock()
         .map_err(|e| e.to_string())?
         .as_ref()
-        .filter(|c| c.input == input && c.advanced == advanced)
+        .filter(|c| c.input == input && c.flags == flags)
     {
         return Ok(hit.query.clone());
     }
-    let query = SearchQuery::new(&input, advanced)?;
+    if !(0..=7).contains(&flags) {
+        return Err("Unknown search options".into());
+    }
+    let options = Options {
+        regex: flags & 1 != 0,
+        match_case: flags & 2 != 0,
+        whole_words: flags & 4 != 0,
+    };
+    let query = SearchQuery::with_options(&input, options)?;
     *LAST.lock().map_err(|e| e.to_string())? = Some(Compiled {
         input,
-        advanced,
+        flags,
         query: query.clone(),
     });
     Ok(query)
@@ -65,12 +73,12 @@ pub extern "system" fn Java_org_rustreader_app_Native_checkSearch(
     mut env: JNIEnv,
     _: JClass,
     input: JString,
-    advanced: jboolean,
+    flags: jint,
 ) {
     let result = env
         .get_string(&input)
         .map_err(|e| e.to_string())
-        .and_then(|s| compiled(s.into(), advanced != 0))
+        .and_then(|s| compiled(s.into(), flags))
         .map(|_| ());
     deliver(&mut env, result)
 }
@@ -82,14 +90,14 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
     is_pdf: jboolean,
     section: jint,
     input: JString,
-    advanced: jboolean,
+    flags: jint,
     from: jint,
     units: jint,
     limit: jint,
 ) -> jstring {
     let result = (|| {
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
-        let query = compiled(term, advanced != 0)?;
+        let query = compiled(term, flags)?;
         let text = section_text(id, is_pdf != 0, section as usize)?;
         let (mut byte, mut utf16) = (from as usize, units as usize);
         if !text.is_char_boundary(byte) || units < 0 || !(1..=200).contains(&limit) {
@@ -126,13 +134,13 @@ pub extern "system" fn Java_org_rustreader_app_Native_neighborMatch(
     is_pdf: jboolean,
     section: jint,
     input: JString,
-    advanced: jboolean,
+    flags: jint,
     cursor: jint,
     forward: jboolean,
 ) -> jstring {
     let result = (|| {
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
-        let query = compiled(term, advanced != 0)?;
+        let query = compiled(term, flags)?;
         let text = section_text(id, is_pdf != 0, section as usize)?;
         // -1 searches the entire section. Other positions are native Android UTF-16 offsets.
         let byte = if cursor < 0 {

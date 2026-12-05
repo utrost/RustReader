@@ -38,6 +38,17 @@ One optimized Linux x64 run per book, measured from starting Find until the firs
 | 389-page PDF | 388 | 3.85 ms | 0.15 ms | 643.63 ms | 12.26 ms |
 | EPUB | 359 | 1.09 ms | 0.20 ms | 20.06 ms | 4.11 ms |
 
+A paired check using the same English term (`language`) and two editions returned identical counts on Linux x64 and the Android 15 x86_64 emulator. Each row represents one empty-cache and one reopened-cache scan. On Android this times the native Find batch calls and result decoding, with a freshly opened handle and an isolated text cache. The EPUB and PDF ran on the same emulator. On Linux this times the desktop Find worker. Opening, painting the result list and navigating to a hit are outside these numbers.
+
+| Platform | Sample | Matches | First hit, empty | First hit, reopened | Full scan, empty | Full scan, reopened |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Linux x64 | 389-page PDF | 517 | 9.2 ms | 0.34 ms | 805 ms | 18 ms |
+| Android 15 emulator | 389-page PDF | 517 | 60 ms | 1.0 ms | 4,141 ms | 102 ms |
+| Linux x64 | EPUB | 359 | 8.9 ms | 1.77 ms | 52 ms | 10 ms |
+| Android 15 emulator | EPUB | 359 | 15 ms | 4.8 ms | 1,435 ms | 134 ms |
+
+The emulator's first full PDF scan exceeded two seconds. Its first matching page was available in 60 ms. The same short paired check can run on BOOX and tablet hardware with the development benchmark kit.
+
 To repeat with a local book, set `RUSTREADER_SEARCH_BOOK` and `RUSTREADER_SEARCH_TERM` to a file and a term present in it. For PDFs, place the platform PDFium library in `target/release`.
 
 ```sh

@@ -10,7 +10,7 @@ use std::sync::mpsc;
 pub struct Panel {
     pub open: bool,
     query: String,
-    regex_mode: bool,
+    options: reader_core::search::Options,
     search_error: String,
     search_due: Option<std::time::Instant>,
     pub pattern: Option<reader_core::search::SearchQuery>,
@@ -26,7 +26,7 @@ pub struct Panel {
 impl Panel {
     pub fn reset(&mut self) {
         *self = Self {
-            regex_mode: self.regex_mode,
+            options: self.options,
             ..Default::default()
         };
     }
@@ -71,8 +71,20 @@ impl Panel {
         if focus_find {
             input.request_focus();
         }
-        let toggle = ui.checkbox(&mut self.regex_mode, "Regular expression");
-        if input.changed() || toggle.changed() {
+        let toggle = ui.checkbox(&mut self.options.regex, "Regular expression");
+        let filter_changed = ui
+            .horizontal_wrapped(|ui| {
+                let case = ui
+                    .checkbox(&mut self.options.match_case, "Match case")
+                    .changed();
+                let words = ui
+                    .checkbox(&mut self.options.whole_words, "Whole words")
+                    .changed();
+                case || words
+            })
+            .inner;
+        if input.changed() || toggle.changed() || filter_changed {
+            let repeat_search = filter_changed && self.pattern.is_some();
             self.search = None;
             self.compiling = None;
             self.missing = Default::default();
@@ -83,10 +95,11 @@ impl Panel {
             self.match_count = 0;
             r.fixed.clear_match();
             r.highlight = None;
-            self.search_due = (!self.regex_mode && self.query.trim().chars().take(2).count() == 2)
+            self.search_due = (repeat_search
+                || !self.options.regex && self.query.trim().chars().take(2).count() == 2)
                 .then(|| std::time::Instant::now() + std::time::Duration::from_millis(300));
         }
-        if self.regex_mode {
+        if self.options.regex {
             ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
         }
         if self.missing.count > 0 {
@@ -118,7 +131,7 @@ impl Panel {
             self.pattern = None;
             self.search = None;
             self.search_error.clear();
-            let term = if self.regex_mode {
+            let term = if self.options.regex {
                 self.query.as_str()
             } else {
                 self.query.trim()
@@ -126,9 +139,9 @@ impl Panel {
             self.missing = Default::default();
             self.compiling = None;
             if !term.is_empty() {
-                let (term, regex) = (term.to_owned(), self.regex_mode);
+                let (term, options) = (term.to_owned(), self.options);
                 self.compiling = Some(crate::pdf_navigation::task(ctx, move || {
-                    reader_core::search::SearchQuery::new(&term, regex)
+                    reader_core::search::SearchQuery::with_options(&term, options)
                 }));
             }
         }
