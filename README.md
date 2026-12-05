@@ -2,15 +2,17 @@
 
 RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Windows, Apple silicon Macs, Linux and Android. Double-click a book on desktop or open it from your Android file manager. The next time you open it on that device, you return to the same passage or page.
 
-![RustReader on Linux showing regular-expression search results beside an illustrated German PDF about forest soil](docs/screenshots/pdf-search.png)
+![RustReader on Linux showing search results beside an illustrated German PDF about forest soil](docs/screenshots/pdf-search.png)
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
+
+**New in 0.5.0.** Open **View → Continuous vertical** to scroll through a PDF or comic with one page below the next. Drag across PDF text on desktop or hold a word on Android to copy, highlight or add a note. **Navigate** groups contents, thumbnails and saved places. **More** contains book details, extraction and settings. The page counter opens page navigation.
 
 Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. A 389-page PDF returned 517 matches in 839 ms on an already-running Android 15 emulator, with the first match available in 14 ms. Reopening reduced the full search to 32 ms. On a freshly booted emulator, the same search took 4.14 s, with the first match available in 60 ms. These are individual runs. [Search measurements](docs/reading-roadmap.md#local-search-timings)
 
 ## Install
 
-Download the package for your system from [the 0.4.0 release](https://github.com/utrost/RustReader/releases/tag/v0.4.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [the 0.5.0 release](https://github.com/utrost/RustReader/releases/tag/v0.5.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -41,7 +43,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.4.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.5.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 
@@ -56,7 +58,7 @@ The desktop app also accepts a dropped file or a path on the command line.
 
 On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and Ctrl+F focuses Find. Use Command on a Mac. Enter runs the search, F3 and Shift+F3 visit the next and previous occurrence, and Escape closes the panel. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. For a scanned PDF, use **Recognize scanned pages** to make its text searchable. Android includes English and German language models. Desktop uses a local Tesseract installation.
 
-Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file. If a scan is damaged, its printed page number and the readable facing page remain visible.
+Choose **View → Facing pages** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file. If a scan is damaged, its printed page number and the readable facing page remain visible.
 
 EPUB pagination measures the available space. Changing type size or window size keeps your text location visible. The reader supports headings, bold, italics, internal links, and raster and SVG illustrations. Illustrations appear inline, and the light theme can show publisher colors. Fixed-layout EPUB, DRM and complex table layouts are outside this release. Comics support JPEG, PNG, WebP, GIF (first frame) and BMP.
 
@@ -70,7 +72,7 @@ Use **Saved** in Find to keep a query with its case, whole-word, regex and page 
 
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 
-**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. On desktop, **OCR setup** can locate a Tesseract installation or language-data folder, and the dialog shows which languages are available. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
+**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. On desktop, **OCR setup** can locate a Tesseract installation or language-data folder, and the dialog shows which languages are available. Find refreshes when recognition finishes. Open **More → Extract content** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
 
 The crop preview shows the exact output dimensions and remembers the chosen detail (1,024, 2,048 or 4,096 pixels on the full page’s long edge).
 
@@ -84,7 +86,7 @@ The crop preview shows the exact output dimensions and remembers the chosen deta
 
 ## Reading tools
 
-The screenshots show the Linux reader and the Android app on a tablet emulator.
+The screenshots in this section show the 0.4.0 Linux reader and Android tablet emulator. The menu paths describe 0.5.0.
 
 ### Read with a keyboard
 
@@ -110,10 +112,10 @@ On desktop, tab to a scroll area and use arrows or Page Up / Page Down to browse
 
 ### Copy passages and extract images
 
-- **Extract content.** Choose **Extract** on desktop or **More → Extract content** on Android to save an EPUB chapter or PDF page as UTF-8 text. EPUB illustrations keep their original format, including SVG. In PDFs you can save an individual embedded raster as PNG at its own dimensions, or save the whole page as a PNG with a 2,048-pixel long edge for diagrams and scans. In a spread, choose the source page first. For a short quotation, select text and choose **Copy**.
-- **Keep a quotation.** Drag across EPUB text on desktop. On Android, hold a word and drag the selection handles. Choose **Copy**, **Highlight** or **Add note**. For a PDF with embedded text, choose **Select text** on desktop or **More → Select PDF text** on Android, then drag between words on one page. Notes can also belong to a page in a scan or comic.
+- **Extract content.** Choose **More → Extract content** to save an EPUB chapter or PDF page as UTF-8 text. EPUB illustrations keep their original format, including SVG. In PDFs you can save an individual embedded raster as PNG at its own dimensions, or save the whole page as a PNG with a 2,048-pixel long edge for diagrams and scans. In a spread, choose the source page first. For a short quotation, select text and choose **Copy**.
+- **Keep a quotation.** Drag across EPUB text on desktop. On Android, hold a word and drag the selection handles. Choose **Copy**, **Highlight** or **Add note**. PDF selection works directly on embedded or recognized words. On a scan, start recognition from the selection prompt. Notes can also belong to a page in a scan or comic.
 - **Copy with source reference.** Enable this in **Options** on desktop or **More → Reading options** on Android. Copy a selection as usual to append the available title, authors, ISBN, chapter or section, and page. The setting is off by default and applies to all books on this device. PDF uses the printed page label when available. EPUB uses publisher page markers or a page list. For unnumbered EPUB passages, the reference gives a paragraph and, when known, the reader page within the chapter.
-- **Export notes.** Open **Bookmarks → Notes & highlights** on desktop or **More → Notes & highlights** on Android. Choose a note to revisit it, or export Markdown with the book title, available authors, quotations and notes. EPUB exports include the chapter and paragraph or illustration. PDF and comic exports use the page number.
+- **Export notes.** Open **Navigate → Bookmarks, notes & highlights** on desktop or **Navigate → Notes & highlights** on Android. Choose a note to revisit it, or export Markdown with the book title, available authors, quotations and notes. EPUB exports include the chapter and paragraph or illustration. PDF and comic exports use the page number.
 
 ![A selected sentence in The Surveyor’s Garden, with chapter contents beside the text and Copy, Highlight and Add note below](docs/screenshots/epub-selection.png)
 
@@ -134,9 +136,9 @@ With **Copy with source reference** enabled, the selection above pastes as follo
 
 - **Read illustrated EPUBs.** Images in a text chapter appear between the surrounding passages. Click or tap an image to enlarge it, then return to the same page. Covers and image-only chapters still fill their own reading area.
 - **See publisher colors.** The **Light** appearance uses solid page, paragraph and inline backgrounds and text colors from the EPUB’s linked local stylesheets, embedded styles and inline declarations. Sepia, Dark and High contrast use the reader’s palette. Text still reflows, and floats, background images, gradients and complex publisher layouts are unsupported.
-- **Save a place.** Press Ctrl+D (Command+D on Mac) or open **Bookmarks**. Give the passage or page a name. On Android use **More → Bookmarks → Add here**. A spread offers a separate bookmark for each page. Choose a saved name to revisit it. **Back** returns to the position before a bookmark, contents entry, search result or page jump. Desktop also supports Alt+Left.
-- **Adjust the page.** Open **Aa** in an EPUB for type size, serif or sans serif, line spacing, margins and appearance. Choose light, sepia, dark or high contrast. Changes apply to the current book. **Set as device defaults** makes them available to other books, and **Use device defaults** clears this book’s overrides. Desktop **F9** hides the controls. Press F9 or Escape to bring them back, or move the pointer to the top edge and choose **Show controls**.
-- **Navigate illustrated books.** On desktop use **View → Page thumbnails**. On Android use **More → Page thumbnails**. Choose a preview to jump there. Desktop **View** and Android **More → Page layout** offer automatic landscape spreads and a choice of cover pairing. Comics also support right-to-left reading. Left and right keys follow reading direction, while Page Down always moves forward.
+- **Save a place.** Press Ctrl+D (Command+D on Mac) or open **Bookmarks**. Give the passage or page a name. On Android use **Navigate → Bookmarks → Add here**. A spread offers a separate bookmark for each page. Choose a saved name to revisit it. **Back** returns to the position before a bookmark, contents entry, search result or page jump. Desktop also supports Alt+Left.
+- **Adjust the page.** Open **View** in an EPUB for type size, serif or sans serif, line spacing, margins and appearance. Choose light, sepia, dark or high contrast. Changes apply to the current book. **Set as device defaults** makes them available to other books, and **Use device defaults** clears this book’s overrides. Desktop **F9** hides the controls. Press F9 or Escape to bring them back, or move the pointer to the top edge and choose **Show controls**.
+- **Navigate illustrated books.** Use **Navigate → Page thumbnails**. Choose a preview to jump there. Desktop and Android **View** offer automatic landscape spreads and a choice of cover pairing. Comics also support right-to-left reading. Left and right keys follow reading direction, while Page Down always moves forward.
 - **Follow PDF references.** Click a linked contents entry or footnote on the page. **Back** restores the original zoom and scroll. **Go to…** (Ctrl+G or Command+G) accepts printed labels such as `xiv` and `A-1`. Printed labels take precedence over file page numbers. Use `#12` to open the twelfth file page. Repeated labels open their first occurrence. These controls use the bundled PDF engine.
 - **See EPUB progress.** The footer shows the current chapter and an estimated percentage of the whole book. Longer chapters carry more weight. The percentage follows the saved text position through font changes, resizing and reopening. On the final page, advancing once more records the end of the book.
 

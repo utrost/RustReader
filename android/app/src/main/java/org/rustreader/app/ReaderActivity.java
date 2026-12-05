@@ -20,6 +20,7 @@ public final class ReaderActivity extends Activity
     implements ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
   private ReaderToolbar toolbar;
+  private Button openBook;
   private EpubSelection extended;
   private BookSearch search = new BookSearch();
   private Bookmarks marks;
@@ -58,12 +59,11 @@ public final class ReaderActivity extends Activity
           return insets;
         });
     toolbar = new ReaderToolbar(this);
-    toolbar.add("Open", "Open book", 0, this::pick);
-    controls.add(toolbar.add("Contents", "Contents", 3, this::contents));
-    controls.add(toolbar.add("Find", "Find in book", 1, this::findInBook));
-    controls.add(toolbar.add("Extract", "Extract content", 2, this::extractContent));
-    controls.add(toolbar.add("Aa", "Appearance", 4, this::typeSize));
-    controls.add(toolbar.add("Book details", "Book details", 5, this::details));
+    Button open = toolbar.add("Open", "Open book", 3, this::pick);
+    controls.add(toolbar.add("Navigate", "Navigate", 2, this::navigate));
+    controls.add(toolbar.add("Find", "Find", 0, this::findInBook));
+    controls.add(toolbar.add("View", "View", 1, this::typeSize));
+    openBook = open;
     toolbar.more(this::more);
     root.addView(toolbar);
     page = new ReadingPage(this, this);
@@ -80,6 +80,11 @@ public final class ReaderActivity extends Activity
     controls.add(previousPage);
     status = new TextView(this);
     status.setGravity(Gravity.CENTER);
+    status.setOnClickListener(
+        v -> {
+          if (book != 0 && !loading) contents();
+        });
+    status.setFocusable(true);
     footer.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
     Button next = button(footer, "›", () -> turn(true));
     next.setContentDescription("Next page");
@@ -131,6 +136,7 @@ public final class ReaderActivity extends Activity
   }
 
   private void setReady(boolean ready) {
+    toolbar.available(openBook, !ready && book == 0);
     for (Button b : controls) b.setEnabled(ready);
     returnButton.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
   }
@@ -720,16 +726,22 @@ public final class ReaderActivity extends Activity
         this::editMetadata);
   }
 
+  private void navigate() {
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    items.put("Contents", this::contents);
+    items.put("Bookmarks", () -> bookmarks(false));
+    items.put("Notes & highlights", () -> bookmarks(true));
+    if (!history.isEmpty()) items.put("Back to reading position", this::returnToPlace);
+    toolbar.menu("Navigate", items);
+  }
+
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    items.put("Open book", this::pick);
     if (book != 0 && !loading) {
-      items.put("Bookmarks", () -> bookmarks(false));
-      items.put("Notes & highlights", () -> bookmarks(true));
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);
-      items.put("Find in book", this::findInBook);
       items.put("Page actions", this::pageActions);
-      if (!history.isEmpty()) items.put("Back to reading position", this::returnToPlace);
       items.put("Hide controls", this::toggleControls);
     }
     items.put("Reading options", window::options);

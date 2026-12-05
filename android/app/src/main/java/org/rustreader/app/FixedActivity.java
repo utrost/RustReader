@@ -21,7 +21,7 @@ public final class FixedActivity extends Activity
   private SpreadView view;
   private TextView status;
   private ReaderToolbar toolbar;
-  private Button find, extract, toggle, returnButton, previous, next;
+  private Button find, returnButton, previous, next;
   private FixedPosition position;
   private volatile int ticket;
   private boolean ready;
@@ -66,14 +66,10 @@ public final class FixedActivity extends Activity
         });
     toolbar = new ReaderToolbar(this);
     root.addView(toolbar);
-    toolbar.add("Open", "Open book", 0, this::pick);
-    toggle = toolbar.add("Two pages", null, 3, this::toggleSpread);
-    toolbar.add("Fit width", "Fit width", 5, () -> view.fit(false));
-    find = toolbar.add("Find", "Find in PDF", 1, this::findText);
-    extract = toolbar.add("Extract", "Extract content", 2, this::extractContent);
+    toolbar.add("Navigate", "Navigate", 2, this::navigate);
+    find = toolbar.add("Find", "Find", 0, this::findText);
+    toolbar.add("View", "View", 1, this::viewOptions);
     toolbar.available(find, false);
-    toolbar.available(extract, false);
-    toolbar.add("Book details", "Book details", 4, this::details);
     toolbar.more(this::more);
     view = new SpreadView(this, this);
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -88,7 +84,7 @@ public final class FixedActivity extends Activity
     status.setGravity(Gravity.CENTER);
     bottom.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
     status.setOnClickListener(v -> jump());
-    button(bottom, "Go to", this::jump);
+    status.setFocusable(true);
     next = button(bottom, "›", () -> turn(true));
     next.setContentDescription("Next page");
     setContentView(root);
@@ -109,12 +105,13 @@ public final class FixedActivity extends Activity
       restored.orient(size.getWidth(), size.getHeight());
       FixedDocument.PageImage[] images =
           opened.render(
-              restored.start(),
-              restored.end(),
+              restored.renderStart(),
+              restored.renderEnd(),
               Math.max(1, size.getWidth()),
               Math.max(1, size.getHeight()),
               restored.zoom,
-              restored.fitPage);
+              restored.fitPage,
+              restored.continuous);
       final FixedDocument book = opened;
       runOnUiThread(
           () -> {
@@ -136,7 +133,7 @@ public final class FixedActivity extends Activity
             if (textFd != null) {
               tools = new PdfTools(this, textFd, book.identity);
               toolbar.available(find, true);
-              toolbar.available(extract, true);
+              view.enableTextSelection();
             }
             openingImages = images;
             openingSize = size;
@@ -156,7 +153,7 @@ public final class FixedActivity extends Activity
       render();
       return;
     }
-    showPages(position.start(), position.end(), images);
+    showPages(position.renderStart(), position.renderEnd(), images);
     // Only refine if the actual viewport differs from our startup estimate.
     if (openingSize.getWidth() != view.getWidth()
         || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
@@ -232,12 +229,45 @@ public final class FixedActivity extends Activity
     state.putParcelableArrayList("history", new java.util.ArrayList<>(history));
   }
 
-  private void toggleSpread() {
-    if (document == null) return;
-    position.autoSpread = false;
-    position.spread = !position.spread;
-    position.resetPan();
+  void setLayout(int index) {
+    if (position == null) return;
+    if (position.continuous != (index == 2) && ready) position.y = view.convertOffset(index == 2);
+    position.continuous = index == 2;
+    position.autoSpread = index == 3;
+    position.spread = index == 1 || (position.autoSpread && view.getWidth() > view.getHeight());
     render();
+  }
+
+  private void viewOptions() {
+    if (position == null) return;
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    String[] layouts = {
+      "Single page", "Facing pages", "Continuous vertical", "Facing pages in landscape"
+    };
+    int layout = position.continuous ? 2 : position.autoSpread ? 3 : position.spread ? 1 : 0;
+    for (int i = 0; i < layouts.length; i++) {
+      final int choice = i;
+      items.put((layout == i ? "✓ " : "") + layouts[i], () -> setLayout(choice));
+    }
+    items.put("Fit width", () -> view.fit(false));
+    items.put("Fit page", () -> view.fit(true));
+    items.put("Spread options", this::layoutOptions);
+    items.put("Hide controls", window::toggle);
+    toolbar.menu("View", items);
+  }
+
+  private void navigate() {
+    if (position == null) return;
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    items.put("Go to page", this::jump);
+    if (tools != null) items.put("Contents", () -> tools.inspect(true, document.name));
+    items.put(
+        "Page thumbnails",
+        () -> new PageThumbnails(this, document, worker, this::goToPage).show(position.page));
+    items.put("Bookmarks", () -> bookmarks(false));
+    items.put("Notes & highlights", () -> bookmarks(true));
+    if (!history.isEmpty()) items.put("Back to reading position", this::back);
+    toolbar.menu("Navigate", items);
   }
 
   private void details() {
@@ -250,6 +280,10 @@ public final class FixedActivity extends Activity
   public void exportRange() {
     if (tools != null && document != null)
       tools.range(position.start(), position.count, document.name, export);
+  }
+
+  int pageCount() {
+    return position.count;
   }
 
   void clearTextMatch() {
@@ -273,34 +307,13 @@ public final class FixedActivity extends Activity
 
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
-    if (!Intent.ACTION_VIEW.equals(getIntent().getAction()))
-      items.put("Back to EPUB reader", this::finish);
+    items.put("Open book", this::pick);
     if (document != null) {
-      items.put("Fit page", () -> view.fit(true));
-      items.put("Hide controls", window::toggle);
-      items.put("Bookmarks", () -> bookmarks(false));
-      items.put("Notes & highlights", () -> bookmarks(true));
-      items.put("Page layout", this::layoutOptions);
-      items.put(
-          "Page thumbnails",
-          () -> new PageThumbnails(this, document, worker, this::goToPage).show(position.page));
       items.put("Book details", this::details);
       if (tools != null) {
-        items.put("Page actions", this::pageActions);
-        items.put("Contents", () -> tools.inspect(true, document.name));
-        items.put("Find in PDF", this::findText);
         items.put("Extract content", this::extractContent);
-        items.put(
-            "Select PDF text",
-            () -> {
-              view.selectText(true);
-              Toast.makeText(
-                      this, "Drag from the first to the last word on the spread", Toast.LENGTH_LONG)
-                  .show();
-            });
-        items.put("Select PDF region", this::drawRegion);
+        items.put("Page actions", this::pageActions);
       }
-      if (!history.isEmpty()) items.put("Back to reading position", this::back);
     }
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
@@ -338,9 +351,9 @@ public final class FixedActivity extends Activity
     if (position.orient(width, height)) ready = false;
     float level = position.zoom;
     boolean fit = position.fitPage;
-    int id = ++ticket, first = position.start(), last = position.end();
+    int id = ++ticket, first = position.renderStart(), last = position.renderEnd();
+    boolean continuous = position.continuous;
     FixedDocument doc = document;
-    toggle.setText(position.spread ? "Single page" : "Two pages");
     if (!ready)
       status.postDelayed(
           () -> {
@@ -352,7 +365,8 @@ public final class FixedActivity extends Activity
         () -> {
           try {
             if (id != ticket) return;
-            FixedDocument.PageImage[] images = doc.render(first, last, width, height, level, fit);
+            FixedDocument.PageImage[] images =
+                doc.render(first, last, width, height, level, fit, continuous);
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
@@ -368,14 +382,31 @@ public final class FixedActivity extends Activity
   }
 
   private void showPages(int first, int last, FixedDocument.PageImage[] images) {
-    toggle.setText(position.spread ? "Single page" : "Two pages");
     view.direction(rightToLeft());
     previous.setText(rightToLeft() ? "›" : "‹");
     next.setText(rightToLeft() ? "‹" : "›");
     returnButton.setVisibility(
         history.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
-    if (ready) view.show(first, images, view.zoom(), view.x(), view.y(), view.fitsPage());
-    else view.show(first, images, position.zoom, position.x, position.y, position.fitPage);
+    if (ready)
+      view.show(
+          first,
+          images,
+          view.zoom(),
+          view.x(),
+          view.y(),
+          view.fitsPage(),
+          position.continuous,
+          position.page);
+    else
+      view.show(
+          first,
+          images,
+          position.zoom,
+          position.x,
+          position.y,
+          position.fitPage,
+          position.continuous,
+          position.page);
     ready = true;
     if (focusPage >= first && focusPage < last) {
       view.focusPage(focusPage, linkPoint);
@@ -446,6 +477,7 @@ public final class FixedActivity extends Activity
     String label = tools == null ? "" : tools.label(page);
     String suffix =
         label.isEmpty() || label.equals(String.valueOf(page + 1)) ? "" : " · Printed " + label;
+    status.setContentDescription("Go to page, " + (page + 1) + " of " + position.count);
     status.setText(
         (first + 1) + (last > first + 1 ? "–" + last : "") + " of " + position.count + suffix);
   }
@@ -489,21 +521,20 @@ public final class FixedActivity extends Activity
     boolean comic = tools == null;
     String[] choices =
         comic
-            ? new String[] {"Two pages in landscape", "Pair pages 1 and 2", "Right-to-left reading"}
-            : new String[] {"Two pages in landscape", "Pair pages 1 and 2"};
+            ? new String[] {"Pair pages 1 and 2", "Right-to-left reading"}
+            : new String[] {"Pair pages 1 and 2"};
     boolean[] checked =
         comic
-            ? new boolean[] {position.autoSpread, position.pairCover, position.rtl}
-            : new boolean[] {position.autoSpread, position.pairCover};
+            ? new boolean[] {position.pairCover, position.rtl}
+            : new boolean[] {position.pairCover};
     new AlertDialog.Builder(this)
-        .setTitle("Page layout")
+        .setTitle("Spread options")
         .setMultiChoiceItems(
             choices,
             checked,
             (d, i, on) -> {
-              if (i == 0) position.autoSpread = on;
-              if (i == 1) position.pairCover = on;
-              if (i == 2) position.rtl = on;
+              if (i == 0) position.pairCover = on;
+              if (i == 1) position.rtl = on;
               position.resetPan();
               render();
             })
@@ -562,8 +593,13 @@ public final class FixedActivity extends Activity
 
   void offerSelection(
       int page, String quote, org.json.JSONArray bounds, org.json.JSONArray facing) {
-    if (page < position.start() || page >= position.end()) return;
+    if (page < position.renderStart() || page >= position.renderEnd()) return;
     view.showSelection(page, bounds, facing);
+    if (view.offerDirect(
+        () -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing),
+        () -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing),
+        () -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing),
+        () -> tools.findSelection(quote))) return;
     Button find = new Button(this);
     find.setText("Find in book");
     AlertDialog dialog =
@@ -753,7 +789,13 @@ public final class FixedActivity extends Activity
   @Override
   public void moved() {
     if (!ready) return;
+    int page = position.page;
+    if (position.continuous) position.page = view.anchorPage();
     position.save(view);
+    if (position.page != page) {
+      updatePageLabel();
+      renderViewport();
+    }
   }
 
   private void error(Exception e) {
