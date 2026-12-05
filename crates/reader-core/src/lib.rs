@@ -1,21 +1,22 @@
-mod chapter_text;
 mod catalog;
+mod chapter_text;
 pub mod citation;
 pub mod comic;
-mod metadata;
-pub mod record;
+pub mod dictionary;
 mod epub_record;
 mod front_matter;
+mod metadata;
+pub mod record;
 pub use epub_record::epub_record;
 pub mod editing;
 pub mod extraction;
-pub mod ocr;
 mod navigation;
+pub mod ocr;
 mod progress;
 mod publisher;
+pub mod saved_searches;
 pub mod search;
 pub mod search_cache;
-pub mod saved_searches;
 mod search_text;
 pub use progress::book_percent;
 mod solid;
@@ -109,7 +110,11 @@ impl Epub {
             .ok_or("Missing EPUB package")?;
         let opf = entry(&mut archive, package)?;
         let doc = opf.parse()?;
-        let fields = epub_record::reader_fields(doc.root_element(),package,metadata::read(doc.root_element()));
+        let fields = epub_record::reader_fields(
+            doc.root_element(),
+            package,
+            metadata::read(doc.root_element()),
+        );
         let mut items = HashMap::new();
         let mut nav = None;
         let mut ncx = None;

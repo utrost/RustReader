@@ -7,6 +7,29 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
+  static native String define(int fd, String word) throws IOException;
+
+  static native void annotatedCopy(int fd, String library, String notes, String output)
+      throws IOException;
+
+  static native float[] contentBounds(int width, int height, int[] pixels, float padding);
+
+  interface Transfer {
+    boolean active(long bytes);
+  }
+
+  static native String cloudFolder(String address, String user, String password, String folder)
+      throws IOException;
+
+  static native String cloudDownload(
+      String address,
+      String user,
+      String password,
+      String entry,
+      String temporary,
+      Transfer progress)
+      throws IOException;
+
   static native float[] pdfPageSize(long id, int page) throws IOException;
 
   static native void adjustCrop(
@@ -36,6 +59,7 @@ final class Native {
       int section,
       int start,
       int end,
+      int nextEnd,
       String term,
       int flags,
       boolean surrounding,
@@ -135,11 +159,26 @@ final class Native {
   static native void checkSearch(String term, int flags) throws IOException;
 
   static native String searchBatch(
-      long book, boolean pdf, int section, String term, int flags, int from, int units, int limit)
+      long book,
+      boolean pdf,
+      int section,
+      String term,
+      int flags,
+      int from,
+      int units,
+      int limit,
+      boolean following)
       throws IOException;
 
   static native String neighborMatch(
-      long book, boolean pdf, int section, String term, int flags, int cursor, boolean forward)
+      long book,
+      boolean pdf,
+      int section,
+      String term,
+      int flags,
+      int cursor,
+      boolean forward,
+      boolean following)
       throws IOException;
 
   static native float[] pdfMatch(long book, int page, int start, int end) throws IOException;

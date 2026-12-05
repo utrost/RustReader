@@ -34,6 +34,8 @@ pub struct SearchQuery {
     pattern: Regex,
     options: Options,
     keep_hyphens: bool,
+    edge_chars: usize,
+    phrase: bool,
 }
 
 impl SearchQuery {
@@ -104,6 +106,8 @@ impl SearchQuery {
             pattern,
             options,
             keep_hyphens,
+            edge_chars: input.chars().count() + 2,
+            phrase: input.trim().contains(char::is_whitespace),
         })
     }
 
@@ -133,6 +137,46 @@ impl SearchQuery {
             }
             None
         })
+    }
+
+    pub fn may_cross(&self, left: &str) -> bool {
+        !self.options.regex
+            && (self.phrase || left.trim_end().ends_with(['-', '‐', '\u{ad}', '\x02']))
+    }
+
+    /// Keep a full word of context at each match boundary and count only significant
+    /// characters so a long run of PDF whitespace cannot truncate a phrase.
+    pub fn across(&self, left: &str, right: &str) -> Option<(Range<usize>, Range<usize>)> {
+        if !self.may_cross(left) || right.trim().is_empty() {
+            return None;
+        }
+        let significant = |(_, c): &(usize, char)| {
+            !c.is_whitespace() && !matches!(c, '-' | '‐' | '\u{ad}' | '\x02')
+        };
+        let start = left
+            .char_indices()
+            .rev()
+            .filter(significant)
+            .nth(self.edge_chars)
+            .map_or(0, |(i, _)| i);
+        let end = right
+            .char_indices()
+            .filter(significant)
+            .nth(self.edge_chars)
+            .map_or(right.len(), |(i, c)| i + c.len_utf8());
+        let joined = format!("{}\n{}", &left[start..], &right[..end]);
+        let boundary = left.len() - start;
+        let mut cursor = 0;
+        while let Some(found) = self.ranges(&joined, cursor).next() {
+            if found.start >= boundary {
+                return None;
+            }
+            if found.end > boundary + 1 {
+                return Some((start + found.start..left.len(), 0..found.end - boundary - 1));
+            }
+            cursor = found.start + joined[found.start..].chars().next()?.len_utf8();
+        }
+        None
     }
 
     pub fn occurrence(
@@ -360,5 +404,30 @@ mod tests {
         assert_eq!(matches(r"(?s)öl.*2", true, text), [text]);
         assert!(matches(r"^|$", true, text).is_empty());
         assert!(SearchQuery::new("[", true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    #[test]
+    fn finds_original_fragments_across_adjacent_sections() {
+        let query = SearchQuery::new("software development life cycle", false).unwrap();
+        let a = "A software develop-\nment";
+        let b = "\r\nlife cycle ends.";
+        let (first, next) = query.across(a, b).unwrap();
+        assert_eq!(&a[first], "software develop-\nment");
+        assert_eq!(&b[next], "\r\nlife cycle");
+        assert!(SearchQuery::new("Wörterbuch", false)
+            .unwrap()
+            .across("Das Wörter-", "buch")
+            .is_some());
+        assert!(SearchQuery::new("life.*cycle", true)
+            .unwrap()
+            .across("life", "cycle")
+            .is_none());
+        assert!(query
+            .across("software development life cycle", "end")
+            .is_none());
     }
 }

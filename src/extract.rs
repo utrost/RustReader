@@ -395,7 +395,11 @@ impl Extract {
         }
         let mut region_file = None;
         if let Some(region) = &mut self.region {
-            match region.show(ctx, options) {
+            match region.show(
+                ctx,
+                options,
+                &book.file_name().unwrap_or_default().to_string_lossy(),
+            ) {
                 Ok(region::Event::Pending) => (),
                 Ok(region::Event::Draw) => {
                     self.region = None;
@@ -405,6 +409,9 @@ impl Extract {
                 Ok(region::Event::Output(output)) => {
                     self.region = None;
                     match output {
+                        region::Output::Figure(..) => {
+                            unreachable!("handled inside the region editor")
+                        }
                         region::Output::File(file) => region_file = Some(Ok(file)),
                         region::Output::Image(image) => ctx.copy_image(image),
                         region::Output::Text(page, text) => self.copied = Some((page, text)),

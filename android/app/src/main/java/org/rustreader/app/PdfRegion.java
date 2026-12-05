@@ -9,6 +9,7 @@ import java.util.Locale;
 final class PdfRegion {
   enum Action {
     COPY_IMAGE,
+    FIGURE,
     COPY_TEXT,
     SAVE
   }
@@ -143,7 +144,9 @@ final class PdfRegion {
       b.setText(
           action == Action.COPY_IMAGE
               ? "Copy image"
-              : action == Action.COPY_TEXT ? "Copy text" : "Save PNG…");
+              : action == Action.FIGURE
+                  ? "Copy figure with source…"
+                  : action == Action.COPY_TEXT ? "Copy text" : "Save PNG…");
       form.addView(b);
       b.setOnClickListener(
           v -> {

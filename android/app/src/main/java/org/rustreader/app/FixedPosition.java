@@ -7,12 +7,16 @@ final class FixedPosition {
   private final SharedPreferences store;
   int page;
   boolean continuous, spread, fitPage, autoSpread, pairCover, rtl;
+  boolean crop;
+  float cropPadding;
   float zoom, x, y;
 
   FixedPosition(SharedPreferences store, int count) {
     this.store = store;
     this.count = count;
     page = Math.max(0, Math.min(count - 1, store.getInt("page", 0)));
+    crop = store.getBoolean("crop", false);
+    cropPadding = store.getFloat("cropPadding", 0);
     continuous = store.getBoolean("continuous", false);
     spread = store.getBoolean("spread", false);
     autoSpread = store.getBoolean("autoSpread", false);
@@ -33,6 +37,8 @@ final class FixedPosition {
     place.putBoolean("pairCover", pairCover);
     place.putBoolean("rtl", rtl);
     place.putBoolean("fitPage", fitPage);
+    place.putBoolean("crop", crop);
+    place.putFloat("cropPadding", cropPadding);
     place.putFloat("zoom", zoom);
     place.putFloat("x", x);
     place.putFloat("y", y);
@@ -47,6 +53,8 @@ final class FixedPosition {
     pairCover = place.getBoolean("pairCover");
     rtl = place.getBoolean("rtl");
     fitPage = place.getBoolean("fitPage");
+    crop = place.getBoolean("crop");
+    cropPadding = place.getFloat("cropPadding");
     zoom = place.getFloat("zoom");
     x = place.getFloat("x");
     y = place.getFloat("y");
@@ -89,6 +97,8 @@ final class FixedPosition {
     y = view.y();
     store
         .edit()
+        .putBoolean("crop", crop)
+        .putFloat("cropPadding", cropPadding)
         .putInt("page", page)
         .putBoolean("continuous", continuous)
         .putBoolean("spread", spread)

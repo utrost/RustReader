@@ -29,7 +29,7 @@ final class BookSearch {
   }
 
   interface Selection {
-    void open(int section, int start, int end);
+    void open(int section, int start, int end, int nextEnd);
   }
 
   interface Recognition {
@@ -61,13 +61,14 @@ final class BookSearch {
   private int copyRequest;
 
   private static final class Hit {
-    final int section, start, end;
+    final int section, start, end, nextEnd;
     final SpannableString excerpt;
 
     Hit(int section, JSONArray data) throws JSONException {
       this.section = section;
       start = data.getInt(0);
       end = data.getInt(1);
+      nextEnd = data.optInt(5, 0);
       excerpt = new SpannableString(data.getString(2));
       excerpt.setSpan(
           new StyleSpan(Typeface.BOLD),
@@ -175,7 +176,7 @@ final class BookSearch {
         && (r.location != null || forward || r.scanned == r.area.size())) {
       r.selected = next;
       r.location = r.hits.get(next);
-      selection.open(r.location.section, r.location.start, r.location.end);
+      selection.open(r.location.section, r.location.start, r.location.end, r.location.nextEnd);
       return;
     }
     // A shortcut may move beyond the 200 rows loaded into Find. Read just far enough to
@@ -198,7 +199,8 @@ final class BookSearch {
                       r.query,
                       r.flags,
                       i == 0 ? offset : -1,
-                      forward);
+                      forward,
+                      section + 1 < r.area.end);
               if ("null".equals(row)) continue;
               Hit hit = new Hit(section, new JSONArray(row));
               activity.runOnUiThread(
@@ -206,7 +208,7 @@ final class BookSearch {
                     if (visit != token || results != r || !current.getAsBoolean()) return;
                     r.location = hit;
                     r.selected = indexOf(r.hits, hit);
-                    selection.open(hit.section, hit.start, hit.end);
+                    selection.open(hit.section, hit.start, hit.end, hit.nextEnd);
                   });
               return;
             } catch (IOException | JSONException e) {
@@ -413,7 +415,12 @@ final class BookSearch {
               boolean active = results != null && index == results.selected;
               passage.setSelected(active);
               ((TextView) passage.findViewById(android.R.id.text2))
-                  .setText(unit + " " + (hit.section + 1) + (active ? " · Current match" : ""));
+                  .setText(
+                      unit
+                          + " "
+                          + (hit.section + 1)
+                          + (hit.nextEnd > 0 ? "–" + (hit.section + 2) : "")
+                          + (active ? " · Current match" : ""));
               passage.setOnClickListener(v -> visit(index));
               Button copy = (Button) row.getChildAt(1);
               copy.setContentDescription("Copy result " + (index + 1));
@@ -526,7 +533,8 @@ final class BookSearch {
       if (found == null) return;
       String context = pdf ? "Copy matching lines" : "Copy paragraph";
       new AlertDialog.Builder(activity)
-          .setTitle(unit + " " + (hit.section + 1))
+          .setTitle(
+              unit + " " + (hit.section + 1) + (hit.nextEnd > 0 ? "–" + (hit.section + 2) : ""))
           .setItems(
               new String[] {"Copy match", context},
               (d, which) -> {
@@ -549,6 +557,7 @@ final class BookSearch {
                       hit.section,
                       hit.start,
                       hit.end,
+                      hit.nextEnd,
                       found.query,
                       found.flags,
                       surrounding,
@@ -618,7 +627,7 @@ final class BookSearch {
       Hit hit = results.hits.get(index);
       results.location = hit;
       dialog.dismiss();
-      selection.open(hit.section, hit.start, hit.end);
+      selection.open(hit.section, hit.start, hit.end, hit.nextEnd);
     }
 
     void changed() {
@@ -752,7 +761,8 @@ final class BookSearch {
                       r.flags,
                       from,
                       units,
-                      remaining - batch.size()));
+                      remaining - batch.size(),
+                      section + 1 < r.area.end));
           if (data.optBoolean(3, false)) {
             missing++;
             firstBlank = Math.min(firstBlank, section);

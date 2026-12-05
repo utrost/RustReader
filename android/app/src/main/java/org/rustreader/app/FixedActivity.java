@@ -11,7 +11,7 @@ import android.widget.*;
 import java.util.concurrent.*;
 
 public final class FixedActivity extends Activity
-    implements SpreadView.Listener, ReadingWindow.Listener {
+    implements Dictionary.Host, SpreadView.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
   private Bookmarks marks;
   private FileExport export;
@@ -27,7 +27,7 @@ public final class FixedActivity extends Activity
   private boolean ready;
   private int focusPage = -1;
   private Float layoutFraction;
-  private float[] focusBounds, linkPoint;
+  private float[] focusBounds, linkPoint, focusFacing;
   private final java.util.ArrayDeque<Bundle> history = new java.util.ArrayDeque<>();
   private java.util.function.Consumer<org.json.JSONArray> updateFields;
   private boolean inspectingComic;
@@ -35,9 +35,25 @@ public final class FixedActivity extends Activity
   private FixedDocument.PageImage[] openingImages;
   private android.util.Size openingSize;
 
+  private CloudBrowser cloud;
+  private Dictionary dictionary;
+
+  public Dictionary dictionary() {
+    return dictionary;
+  }
+
   @Override
   public void onCreate(Bundle state) {
     super.onCreate(state);
+    dictionary = new Dictionary(this);
+    cloud =
+        new CloudBrowser(
+            this,
+            uri ->
+                startActivity(
+                    new Intent(this, ReaderActivity.class)
+                        .setData(uri)
+                        .addFlags(DocumentAccess.grantedFlags(this, uri))));
     export = new FileExport(this, state);
     Uri uri = getIntent().getData();
     if (uri == null) {
@@ -113,6 +129,8 @@ public final class FixedActivity extends Activity
               restored.zoom,
               restored.fitPage,
               restored.continuous);
+      final FixedDocument.PageImage[] display =
+          restored.crop ? FixedDocument.PageImage.cropped(images, restored.cropPadding) : images;
       final FixedDocument book = opened;
       runOnUiThread(
           () -> {
@@ -136,7 +154,7 @@ public final class FixedActivity extends Activity
               toolbar.available(find, true);
               view.enableTextSelection();
             }
-            openingImages = images;
+            openingImages = display;
             openingSize = size;
             showOpening();
           });
@@ -207,6 +225,14 @@ public final class FixedActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == Dictionary.PICK) {
+      if (result == RESULT_OK) dictionary.picked(data);
+      return;
+    }
+    if (request == CloudBrowser.TREE) {
+      if (result == RESULT_OK) cloud.destination(data);
+      return;
+    }
     if (request == FileExport.REQUEST) {
       export.finish(
           result == RESULT_OK && data != null ? data.getData() : null, getIntent().getData());
@@ -251,6 +277,32 @@ public final class FixedActivity extends Activity
       final int choice = i;
       items.put((layout == i ? "✓ " : "") + layouts[i], () -> setLayout(choice));
     }
+    items.put(
+        (position.crop ? "✓ " : "") + "Fit to content",
+        () -> {
+          position.crop = !position.crop;
+          render();
+        });
+    if (position.crop)
+      items.put(
+          "Adjust margins…",
+          () ->
+              new AlertDialog.Builder(this)
+                  .setTitle("Margin adjustment")
+                  .setItems(
+                      new String[] {
+                        "Trim more",
+                        "Automatic",
+                        "Add 5% margin",
+                        "Add 10% margin",
+                        "Show full page"
+                      },
+                      (d, i) -> {
+                        if (i == 4) position.crop = false;
+                        else position.cropPadding = new float[] {-.04f, 0f, .05f, .10f}[i];
+                        render();
+                      })
+                  .show());
     items.put("Fit width", () -> view.fit(false));
     items.put("Fit page", () -> view.fit(true));
     items.put("Spread options", this::layoutOptions);
@@ -310,6 +362,7 @@ public final class FixedActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
+    items.put("Open from Nextcloud…", cloud::settings);
     if (document != null) {
       items.put("Book details", this::details);
       if (tools != null) {
@@ -332,6 +385,7 @@ public final class FixedActivity extends Activity
     layoutFraction = null;
     focusPage = -1;
     focusBounds = null;
+    focusFacing = null;
     linkPoint = null;
     view.selectText(false);
     if (tools != null) tools.navigated();
@@ -355,6 +409,8 @@ public final class FixedActivity extends Activity
     float level = position.zoom;
     boolean fit = position.fitPage;
     int id = ++ticket, first = position.renderStart(), last = position.renderEnd();
+    boolean crop = position.crop;
+    float padding = position.cropPadding;
     boolean continuous = position.continuous;
     FixedDocument doc = document;
     if (!ready)
@@ -370,10 +426,12 @@ public final class FixedActivity extends Activity
             if (id != ticket) return;
             FixedDocument.PageImage[] images =
                 doc.render(first, last, width, height, level, fit, continuous);
+            final FixedDocument.PageImage[] display =
+                crop ? FixedDocument.PageImage.cropped(images, padding) : images;
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
-                  showPages(first, last, images);
+                  showPages(first, last, display);
                 });
           } catch (Exception e) {
             runOnUiThread(
@@ -418,9 +476,10 @@ public final class FixedActivity extends Activity
     if (focusPage >= first && focusPage < last) {
       view.focusPage(focusPage, linkPoint);
       linkPoint = null;
-      if (focusBounds != null) view.highlight(focusPage, focusBounds);
+      if (focusBounds != null) view.highlight(focusPage, focusBounds, focusFacing);
       focusPage = -1;
       focusBounds = null;
+      focusFacing = null;
     }
     updatePageLabel();
     if (tools != null) tools.visible(first, last);
@@ -573,12 +632,13 @@ public final class FixedActivity extends Activity
         this::exportNotes);
   }
 
-  void highlight(int target, float[] bounds) {
-    if (target < position.start() || target >= position.end()) return;
-    if (ready) view.highlight(target, bounds);
+  void highlight(int target, float[] bounds, float[] facing) {
+    if (target < position.renderStart() || target >= position.renderEnd()) return;
+    if (ready) view.highlight(target, bounds, facing);
     else {
       focusPage = target;
       focusBounds = bounds;
+      focusFacing = facing;
     }
   }
 
@@ -606,14 +666,18 @@ public final class FixedActivity extends Activity
         () -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing),
         () -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing),
         () -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing),
-        () -> tools.findSelection(quote))) return;
+        () -> tools.findSelection(quote),
+        () -> Dictionary.show(this, quote))) return;
     Button find = new Button(this);
     find.setText("Find in book");
+    LinearLayout actions = new LinearLayout(this);
+    actions.addView(find);
+    button(actions, "Look up", () -> Dictionary.show(this, quote));
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle("Selected PDF text")
             .setMessage(quote)
-            .setView(find)
+            .setView(actions)
             .setPositiveButton(
                 "Copy",
                 (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing))
@@ -666,6 +730,60 @@ public final class FixedActivity extends Activity
   }
 
   private void exportNotes() {
+    if (tools == null) {
+      exportMarkdown();
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Export notes and highlights")
+        .setItems(
+            new String[] {"Save annotated PDF copy…", "Export Markdown…"},
+            (d, i) -> {
+              if (i == 1) exportMarkdown();
+              else exportAnnotated();
+            })
+        .show();
+  }
+
+  private void exportAnnotated() {
+    org.json.JSONArray notes = new org.json.JSONArray();
+    try {
+      for (Bookmarks.Entry mark : marks.entries()) {
+        if (!mark.annotated()) continue;
+        int page = mark.place.getInt(0);
+        for (int i = 0; i < 2; i++) {
+          org.json.JSONArray boxes = mark.place.optJSONArray(i + 1);
+          if (i == 1 && (boxes == null || boxes.length() == 0)) continue;
+          notes.put(
+              new org.json.JSONObject()
+                  .put("page", page + i)
+                  .put("boxes", boxes == null ? new org.json.JSONArray() : boxes)
+                  .put("contents", mark.note.isEmpty() ? mark.quote : mark.note));
+        }
+      }
+    } catch (org.json.JSONException e) {
+      error(e);
+      return;
+    }
+    Uri original = getIntent().getData();
+    export.editedCopy(
+        worker,
+        FileExport.name(document.name, "annotated"),
+        original,
+        target -> {
+          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(this, original, false)) {
+            Native.annotatedCopy(
+                fd.getFd(),
+                new java.io.File(getApplicationInfo().nativeLibraryDir, "libpdfium.so").getPath(),
+                notes.toString(),
+                target.getPath());
+            return "pdf";
+          }
+        },
+        done -> {});
+  }
+
+  private void exportMarkdown() {
     java.util.function.Consumer<org.json.JSONArray> write =
         fields -> export.start(document.name, marks.markdown(document.name, fields, null));
     if (tools != null) tools.exportMetadata(write);
@@ -836,6 +954,7 @@ public final class FixedActivity extends Activity
     FixedDocument old = document;
     if (old != null) worker.execute(old::close);
     worker.shutdown();
+    if (cloud != null) cloud.close();
     super.onDestroy();
   }
 }

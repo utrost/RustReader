@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public final class ReaderActivity extends Activity
-    implements ReadingPage.Listener, ReadingWindow.Listener {
+    implements Dictionary.Host, ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
   private ReaderToolbar toolbar;
   private Button openBook;
@@ -41,9 +41,19 @@ public final class ReaderActivity extends Activity
   private final java.util.ArrayDeque<int[]> history = new java.util.ArrayDeque<>();
   private final ArrayList<Button> controls = new ArrayList<>();
 
+  private CloudBrowser cloud;
+  private Dictionary dictionary;
+  private int nextMatchChapter = -1, nextMatchEnd;
+
+  public Dictionary dictionary() {
+    return dictionary;
+  }
+
   @Override
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
+    dictionary = new Dictionary(this);
+    cloud = new CloudBrowser(this, this::open);
     export = new FileExport(this, saved);
     DocumentAccess.cleanStaleCopies(this);
     prefs = Positions.app(this);
@@ -148,6 +158,14 @@ public final class ReaderActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == Dictionary.PICK) {
+      if (result == RESULT_OK) dictionary.picked(data);
+      return;
+    }
+    if (request == CloudBrowser.TREE) {
+      if (result == RESULT_OK) cloud.destination(data);
+      return;
+    }
     if (request == FileExport.REQUEST) {
       export.finish(result == RESULT_OK && data != null ? data.getData() : null, uri);
       return;
@@ -201,6 +219,7 @@ public final class ReaderActivity extends Activity
 
   private void open(Uri selected) {
     export.cancelRange();
+    nextMatchChapter = -1;
     save();
     int token = ++generation;
     loading = true;
@@ -345,7 +364,8 @@ public final class ReaderActivity extends Activity
                   loading = false;
                   setReady(true);
                   page.show(result, destination, figure, direction, font);
-                  page.highlight(destination, matchEnd);
+                  if (target == nextMatchChapter && matchEnd < 0) page.highlight(0, nextMatchEnd);
+                  else page.highlight(destination, matchEnd);
                   updateHighlights();
                   marks.refresh();
                   save();
@@ -627,7 +647,9 @@ public final class ReaderActivity extends Activity
         () -> generation == token,
         false,
         () -> handle,
-        (section, start, end) -> {
+        (section, start, end, nextEnd) -> {
+          nextMatchChapter = nextEnd > 0 ? section + 1 : -1;
+          nextMatchEnd = nextEnd;
           remember();
           load(section, start, -1, 0, "", end);
         },
@@ -738,6 +760,7 @@ public final class ReaderActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
+    items.put("Open from Nextcloud…", cloud::settings);
     if (book != 0 && !loading) {
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);
@@ -758,6 +781,7 @@ public final class ReaderActivity extends Activity
     final long old = book;
     worker.execute(() -> release(old));
     worker.shutdown();
+    if (cloud != null) cloud.close();
     super.onDestroy();
   }
 }

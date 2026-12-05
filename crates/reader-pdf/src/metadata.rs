@@ -62,6 +62,7 @@ fn info_value(object: &Object) -> Option<String> {
 pub struct MetadataReader {
     source: Arc<Input>,
     syntax: OnceLock<Option<File>>,
+    repaired: OnceLock<Option<File>>,
 }
 
 impl MetadataReader {
@@ -69,6 +70,7 @@ impl MetadataReader {
         Self {
             source,
             syntax: OnceLock::new(),
+            repaired: OnceLock::new(),
         }
     }
 
@@ -78,27 +80,28 @@ impl MetadataReader {
             .as_ref()
     }
 
+    fn metadata_file(&self) -> Option<&File> {
+        self.syntax().or_else(|| {
+            self.repaired
+                .get_or_init(|| open(Arc::clone(&self.source), Strictness::Lenient))
+                .as_ref()
+        })
+    }
+
+    /// Prepare the metadata index on the caller's worker thread. Subsequent metadata
+    /// inspection and export reuse its resolved cross-reference chain.
+    pub fn prepare(&self) -> bool {
+        self.metadata_file().is_some()
+    }
+
     pub(crate) fn record(&self) -> Result<reader_core::record::Record, String> {
-        let recovered;
-        let file = match self.syntax() {
-            Some(file) => file,
-            None => {
-                recovered = open(Arc::clone(&self.source), Strictness::Lenient)
-                    .ok_or("Could not read the PDF cross-reference table")?;
-                &recovered
-            }
-        };
-        Ok(crate::record::embedded(file))
+        self.metadata_file()
+            .map(crate::record::embedded)
+            .ok_or_else(|| "Could not read the PDF cross-reference table".into())
     }
 
     pub fn read(&self, common: &[(String, String)]) -> Vec<(String, String)> {
-        if let Some(file) = self.syntax() {
-            return load(Some(file), common);
-        }
-        // Repair can scan the entire file. Only an explicit metadata request
-        // takes this path. Opening, rendering and outline lookup stay independent.
-        let recovered = open(Arc::clone(&self.source), Strictness::Lenient);
-        load(recovered.as_ref(), common)
+        load(self.metadata_file(), common)
     }
 }
 
@@ -214,7 +217,10 @@ mod recovery_tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/metadata-index.pdf");
         let reader = MetadataReader::new(Input::new(std::fs::File::open(path).unwrap()).unwrap());
-        assert!(reader.syntax().is_some(), "A valid classic xref must open in strict mode");
+        assert!(
+            reader.syntax().is_some(),
+            "A valid classic xref must open in strict mode"
+        );
         let fields = reader.read(&[]);
         assert!(fields.contains(&("Shelf".into(), "Astronomy".into())));
         assert!(fields.contains(&("identifier".into(), "urn:rustreader:atlas".into())));

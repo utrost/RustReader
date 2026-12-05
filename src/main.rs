@@ -2,7 +2,9 @@
 mod appearance;
 mod book;
 mod bookmarks;
+mod cloud;
 mod comic;
+mod dictionary;
 mod epub_flow;
 mod epub_selection;
 mod extract;
@@ -64,6 +66,8 @@ struct Position {
     zoom: f32,
     fit: bool,
     fit_page: bool,
+    crop_margins: bool,
+    crop_padding: f32,
     spread: bool,
     continuous: bool,
     page_height: f32,
@@ -87,6 +91,8 @@ impl Default for Position {
             zoom: 1.,
             fit: true,
             fit_page: false,
+            crop_margins: false,
+            crop_padding: 0.,
             spread: false,
             continuous: false,
             page_height: 0.,
@@ -143,6 +149,7 @@ struct ReturnPlace {
 }
 
 struct Reader {
+    dictionary: dictionary::Lookup,
     search_cache: Option<search_cache::SearchCache>,
     metadata_editor: metadata_editor::Editor,
     find_phrase: Option<String>,
@@ -159,6 +166,7 @@ struct Reader {
     back: Vec<ReturnPlace>,
     marks: Bookmarks,
     highlight: Option<Range<usize>>,
+    next_highlight: Option<(usize, Range<usize>)>,
     selection: Option<Range<usize>>,
     extended: epub_selection::Selection,
     flow: epub_flow::Flow,
@@ -256,6 +264,7 @@ impl Reader {
         let mut extract = extract::Extract::default();
         extract.ocr_pages = reader_core::ocr::Pages::new(search_cache.as_ref());
         let mut r = Self {
+            dictionary: Default::default(),
             search_cache,
             find_phrase: None,
             metadata_editor: Default::default(),
@@ -272,6 +281,7 @@ impl Reader {
             progress_job: None,
             back: Vec::new(),
             highlight: None,
+            next_highlight: None,
             selection: None,
             extended: Default::default(),
             flow: Default::default(),
@@ -302,7 +312,11 @@ impl Reader {
     }
     fn load_position(&mut self) {
         self.warning.clear();
-        self.highlight = None;
+        self.highlight = self
+            .next_highlight
+            .as_ref()
+            .filter(|(index, _)| *index == self.pos.chapter)
+            .map(|(_, r)| r.clone());
         self.selection = None;
         self.illustrations.expanded = None;
         match &mut self.doc {
@@ -794,6 +808,7 @@ impl Opening {
 
 #[derive(Default)]
 struct App {
+    cloud: cloud::Browser,
     opening: Option<Opening>,
     queued: Option<PathBuf>,
     reader: Option<Reader>,
@@ -930,7 +945,9 @@ impl eframe::App for App {
         let left_was_open = self.contents
             || self.find.open
             || self.reader.as_ref().is_some_and(|r| r.previews.open);
-        let busy = self.find.dialog()
+        let busy = self.cloud.open
+            || self.reader.as_ref().is_some_and(|r| r.dictionary.active())
+            || self.find.dialog()
             || self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
@@ -1105,6 +1122,9 @@ impl eframe::App for App {
                                 button.request_focus();
                             }
                             pick_book |= button.clicked();
+                            if ui.button("Open from Nextcloud…").clicked() {
+                                self.cloud.open = true;
+                            }
                         }
                         if let Some(r) = &mut self.reader {
                             if (ctx.screen_rect().width() > 730. || !r.back.is_empty())
@@ -1237,11 +1257,37 @@ impl eframe::App for App {
                                             r.changed();
                                         }
                                     }
+                                    if ui
+                                        .checkbox(&mut r.pos.crop_margins, "Fit to content")
+                                        .changed()
+                                    {
+                                        r.pos.fit = true;
+                                        r.restore = true;
+                                        r.pos.scroll = [0.; 2];
+                                        r.changed();
+                                    }
+                                    if r.pos.crop_margins
+                                        && ui
+                                            .add(
+                                                egui::Slider::new(
+                                                    &mut r.pos.crop_padding,
+                                                    -0.10..=0.25,
+                                                )
+                                                .text("Margin adjustment"),
+                                            )
+                                            .changed()
+                                    {
+                                        r.changed();
+                                    }
                                     r.layout_options(ui);
                                     ui.collapsing("Appearance", |ui| r.appearance(ui));
                                 });
                             }
                             ui.menu_button("More", |ui| {
+                                if ui.button("Open from Nextcloud…").clicked() {
+                                    self.cloud.open = true;
+                                    ui.close_menu();
+                                }
                                 if ui.button("Open book…").clicked() {
                                     pick_book = true;
                                     ui.close_menu();
@@ -1361,6 +1407,9 @@ impl eframe::App for App {
         {
             self.options_open = false;
         }
+        if let Some(path) = self.cloud.show(ctx) {
+            open = Some(path);
+        }
         if let Some(path) = open {
             self.focus_mode = false;
             self.open(&path, ctx)
@@ -1386,6 +1435,7 @@ impl eframe::App for App {
             pdf.poll_copy(ctx);
         }
         self.find.copy.poll(ctx, r);
+        r.dictionary.show(ctx, &mut self.options);
         match r
             .metadata_editor
             .show(ctx, &r.path, &r.statefile, &mut self.options)
@@ -1657,7 +1707,8 @@ impl eframe::App for App {
                 self.find.selected_match = select;
                 to = Some((hit.section, hit.range.start));
                 highlight = Some(hit.range.clone());
-                if hit.ocr {
+                if hit.next_end.is_some() {
+                } else if hit.ocr {
                     if let (Some(page), Some(query)) =
                         (r.extract.ocr_pages.get(hit.section), &self.find.pattern)
                     {
@@ -1698,6 +1749,8 @@ impl eframe::App for App {
                     r.pos.offset = Some(matched.start);
                     highlight = Some(matched);
                 }
+                r.next_highlight = select
+                    .and_then(|(row, _)| self.find.hits[row].next_end.map(|end| (c + 1, 0..end)));
                 r.highlight = highlight;
                 if matches!(r.doc, Document::Pdf(_)) {
                     r.fixed.reveal(c, ocr_match.unwrap_or_default());
@@ -1708,6 +1761,19 @@ impl eframe::App for App {
                     if let Some(engine) = &pdf.engine {
                         r.fixed
                             .find(engine.clone(), c, query.clone(), range, number, ctx);
+                    }
+                }
+                if let (Document::Pdf(pdf), Some((row, _))) = (&r.doc, select) {
+                    let hit = &self.find.hits[row];
+                    if let (Some(engine), Some(end)) = (&pdf.engine, hit.next_end) {
+                        r.fixed.find_span(
+                            engine.clone(),
+                            c,
+                            hit.range.clone(),
+                            end,
+                            r.extract.ocr_pages.clone(),
+                            ctx,
+                        );
                     }
                 }
                 if let Some(id) = fragment {

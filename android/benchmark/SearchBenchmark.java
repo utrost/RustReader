@@ -72,7 +72,7 @@ public final class SearchBenchmark extends Instrumentation {
           int from = 0, units = 0;
           do {
             JSONArray batch =
-                new JSONArray(Native.searchBatch(book, pdf, n, term, 0, from, units, 200));
+                new JSONArray(Native.searchBatch(book, pdf, n, term, 0, from, units, 200, false));
             JSONArray hits = batch.getJSONArray(2);
             if (scan.matches == 0 && hits.length() > 0)
               scan.first = SystemClock.elapsedRealtimeNanos() - start;

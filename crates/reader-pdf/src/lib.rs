@@ -1,4 +1,5 @@
 //! File-backed PDF text, rendering and navigation for the desktop and Android readers.
+pub mod annotations;
 pub mod editing;
 mod extraction;
 mod input;

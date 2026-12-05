@@ -14,6 +14,7 @@ struct Editor {
 pub struct Panel {
     pub open: bool,
     notes: bool,
+    exporting: Option<std::sync::mpsc::Receiver<reader_core::Result<()>>>,
     editor: Option<Editor>,
 }
 
@@ -50,6 +51,12 @@ impl Panel {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, r: &mut Reader, focus_mode: bool) {
+        if let Some(result) = self.exporting.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.exporting = None;
+            if let Err(e) = result {
+                r.warning = e;
+            }
+        }
         if self.open && !focus_mode {
             let wants_metadata =
                 self.notes && r.marks.entries.iter().any(|e| e.bookmark.annotated());
@@ -168,6 +175,21 @@ impl Panel {
                                     .clicked()
                             {
                                 Self::export(r);
+                            }
+                            if self.notes
+                                && count > 0
+                                && matches!(r.doc, Document::Pdf(_))
+                                && ui
+                                    .add_enabled(
+                                        !r.marks.loading() && self.exporting.is_none(),
+                                        egui::Button::new("Save annotated PDF copy…"),
+                                    )
+                                    .clicked()
+                            {
+                                self.export_pdf(r, ctx);
+                            }
+                            if self.exporting.is_some() {
+                                ui.spinner();
                             }
                         });
                     if let Some(path) = remove {
@@ -297,6 +319,9 @@ impl Panel {
                         {
                             dismiss |= r.find_selection(&mark.quote);
                         }
+                        if ui.button("Look up").clicked() {
+                            r.dictionary.open(&mark.quote);
+                        }
                         if ui.button("Highlight").clicked() {
                             dismiss |= self.annotate(r, mark.clone(), false);
                         }
@@ -315,6 +340,64 @@ impl Panel {
                 });
             });
         dismiss
+    }
+
+    fn export_pdf(&mut self, r: &Reader, ctx: &egui::Context) {
+        let Some(path) = tinyfiledialogs::save_file_dialog_with_filter(
+            "Save a new annotated PDF copy",
+            "Annotated copy.pdf",
+            &["*.pdf"],
+            "PDF",
+        ) else {
+            return;
+        };
+        let mut notes = Vec::new();
+        for entry in &r.marks.entries {
+            let mark = &entry.bookmark;
+            if let Place::Page(page) = mark.place {
+                if !mark.annotated() {
+                    continue;
+                }
+                let contents = if mark.note.is_empty() {
+                    &mark.quote
+                } else {
+                    &mark.note
+                };
+                notes.push(reader_pdf::annotations::Annotation {
+                    page,
+                    boxes: mark.boxes.clone(),
+                    contents: contents.clone(),
+                });
+                if let Some(boxes) = &mark.facing_boxes {
+                    if !boxes.is_empty() {
+                        notes.push(reader_pdf::annotations::Annotation {
+                            page: page + 1,
+                            boxes: boxes.clone(),
+                            contents: contents.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        let source = r.path.clone();
+        self.exporting = Some(crate::pdf_navigation::task(ctx, move || {
+            let dest = std::path::Path::new(&path);
+            if dest.exists() {
+                return Err("Choose a new filename for the annotated copy.".into());
+            }
+            let mut temp = tempfile::NamedTempFile::new_in(
+                dest.parent().ok_or("Missing destination directory")?,
+            )
+            .map_err(|e| e.to_string())?;
+            reader_pdf::annotations::write(
+                std::fs::File::open(source).map_err(|e| e.to_string())?,
+                &reader_pdf::desktop_library()?,
+                &notes,
+                temp.as_file_mut(),
+            )?;
+            temp.persist_noclobber(dest).map_err(|e| e.to_string())?;
+            Ok(())
+        }));
     }
 
     fn export(r: &mut Reader) {

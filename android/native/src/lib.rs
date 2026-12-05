@@ -1,3 +1,4 @@
+mod cloud;
 mod metadata_editor;
 mod search;
 use jni::sys::jbyteArray;
@@ -1254,5 +1255,62 @@ pub extern "system" fn Java_org_rustreader_app_Native_pageItems(
         Ok(a.into_raw())
     })()
     .map_err(|e| e.to_string());
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_define(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    word: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        if fd < 0 {
+            return Err("Invalid dictionary.".into());
+        }
+        let word: String = env.get_string(&word).map_err(|e| e.to_string())?.into();
+        let file = unsafe { BorrowedFd::borrow_raw(fd) }
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?;
+        let text = reader_core::dictionary::lookup(file.into(), &word)?;
+        env.new_string(text)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_contentBounds(
+    mut env: JNIEnv,
+    _: JClass,
+    width: jint,
+    height: jint,
+    pixels: JIntArray,
+    padding: f32,
+) -> jni::sys::jfloatArray {
+    let result = (|| {
+        let (w, h) = (width as usize, height as usize);
+        let len = w
+            .checked_mul(h)
+            .filter(|n| *n <= 384 * 384 && *n > 0)
+            .ok_or("Invalid content preview")?;
+        let mut data = vec![0; len];
+        env.get_int_array_region(&pixels, 0, &mut data)
+            .map_err(|e| e.to_string())?;
+        let bounds = reader_core::extraction::margins::detect(w, h, |x, y| {
+            let [_, r, g, b] = data[y * w + x].to_be_bytes();
+            [r, g, b]
+        });
+        let array = env.new_float_array(4).map_err(|e| e.to_string())?;
+        env.set_float_array_region(
+            &array,
+            0,
+            &reader_core::extraction::margins::adjust(bounds, padding),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(array.into_raw())
+    })();
     deliver(&mut env, result)
 }

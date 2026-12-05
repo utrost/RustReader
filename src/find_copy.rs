@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 #[derive(Default)]
 pub struct Copy {
     pending: Option<Receiver<Result<String>>>,
-    pdf_source: Option<usize>,
+    pdf_source: Option<(usize, Option<usize>)>,
 }
 impl Copy {
     pub fn start(
@@ -30,10 +30,27 @@ impl Copy {
             return;
         };
         let pdf = matches!(source, search::Source::Pdf(..));
-        self.pdf_source = (pdf && with_source).then_some(section);
+        let next_end = hit.next_end;
+        self.pdf_source = (pdf && with_source).then_some((section, next_end.map(|_| section + 1)));
         let cache = r.search_cache.clone();
         self.pending = Some(task(ctx, move || {
             let text = source.section_text(&path, section, cache.as_ref())?;
+            if let Some(next_end) = next_end {
+                let next = source.section_text(&path, section + 1, cache.as_ref())?;
+                let quote =
+                    search_result::across(&text, &next, first, next_end, &query, surrounding, pdf)?;
+                if let search::Source::Epub(book) = source {
+                    if with_source {
+                        return Ok(search_result::cite_chapters(
+                            &book,
+                            section,
+                            &path.file_name().unwrap_or_default().to_string_lossy(),
+                            &quote,
+                        ));
+                    }
+                }
+                return Ok(quote);
+            }
             let bytes = search_result::range(
                 &text,
                 first,
@@ -69,8 +86,10 @@ impl Copy {
         self.pending = None;
         match result {
             Ok(text) => {
-                if let (Some(page), Document::Pdf(pdf)) = (self.pdf_source.take(), &mut r.doc) {
-                    pdf.copy_passage(ctx, page, None, None, &text, true);
+                if let (Some((page, end)), Document::Pdf(pdf)) =
+                    (self.pdf_source.take(), &mut r.doc)
+                {
+                    pdf.copy_passage(ctx, page, end, None, &text, true);
                 } else {
                     ctx.copy_text(text);
                 }

@@ -10,6 +10,7 @@ on:
       - 'crates/reader-pdf/**'
       - 'vendor/otf-pdf-syntax/**'
       - 'crates/reader-core/**'
+      - 'crates/reader-cloud/**'
       - '.github/workflows/android.yml'
 permissions:
   contents: read

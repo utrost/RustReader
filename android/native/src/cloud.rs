@@ -1,0 +1,76 @@
+use super::deliver;
+use jni::{
+    objects::{JClass, JObject, JString, JValue},
+    sys::jstring,
+    JNIEnv,
+};
+use reader_cloud::{Account, Entry};
+
+fn string(env: &mut JNIEnv, input: JString) -> Result<String, String> {
+    env.get_string(&input)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+fn account(
+    env: &mut JNIEnv,
+    address: JString,
+    user: JString,
+    pass: JString,
+) -> Result<Account, String> {
+    Account::new(
+        &string(env, address)?,
+        &string(env, user)?,
+        &string(env, pass)?,
+    )
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudFolder(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    folder: JString,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let folder = string(&mut env, folder)?;
+        let folder = if folder.is_empty() { a.root() } else { &folder };
+        let listing = serde_json::json!({"folder":folder,"entries":a.list(folder)?});
+        env.new_string(listing.to_string())
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudDownload(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    item: JString,
+    path: JString,
+    callback: JObject,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let entry: Entry =
+            serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(string(&mut env, path)?)
+            .map_err(|e| e.to_string())?;
+        let hash = a.download(&entry, &mut file, |n| {
+            env.call_method(&callback, "active", "(J)Z", &[JValue::Long(n as i64)])
+                .and_then(|v| v.z())
+                .unwrap_or(false)
+        })?;
+        env.new_string(hash)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}

@@ -21,8 +21,34 @@ final class FixedDocument implements Closeable {
   static final class PageImage {
     final Bitmap bitmap;
     final float width, height;
+    final float[] crop;
+
+    private PageImage(PageImage source, float[] crop) {
+      this.bitmap = source.bitmap;
+      this.crop = crop;
+      this.width = source.width * (crop[2] - crop[0]);
+      this.height = source.height * (crop[3] - crop[1]);
+    }
+
+    static PageImage[] cropped(PageImage[] original, float padding) {
+      PageImage[] result = original.clone();
+      for (int i = 0; i < result.length; i++) {
+        Bitmap src = original[i].bitmap;
+        if (src == null) continue;
+        float scale = Math.min(1f, 384f / Math.max(src.getWidth(), src.getHeight()));
+        int w = Math.max(1, Math.round(src.getWidth() * scale)),
+            h = Math.max(1, Math.round(src.getHeight() * scale));
+        Bitmap sample = Bitmap.createScaledBitmap(src, w, h, true);
+        int[] pixels = new int[w * h];
+        sample.getPixels(pixels, 0, w, 0, 0, w, h);
+        if (sample != src) sample.recycle();
+        result[i] = new PageImage(original[i], Native.contentBounds(w, h, pixels, padding));
+      }
+      return result;
+    }
 
     PageImage(Bitmap bitmap, float width, float height) {
+      this.crop = null;
       this.bitmap = bitmap;
       this.width = width;
       this.height = height;

@@ -1,6 +1,6 @@
 [package]
 name = "reader-pdf"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,7 @@ pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdf
 otf-pdf-syntax = { path = "../../vendor/otf-pdf-syntax", version = "=0.2.0" }
 roxmltree = "0.20"
 png = "0.18"
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 tempfile = "3"

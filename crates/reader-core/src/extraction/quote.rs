@@ -17,7 +17,7 @@ impl Offsets {
         }
     }
 
-    pub(super) fn byte(self, text: &str, position: usize) -> Result<usize> {
+    pub fn byte(self, text: &str, position: usize) -> Result<usize> {
         if matches!(self, Self::Bytes) && text.is_char_boundary(position) {
             return Ok(position);
         }

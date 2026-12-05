@@ -39,6 +39,44 @@ pub fn range(
     Ok(start..end.map_or(text.len(), |i| found.end + i))
 }
 
+pub fn across(
+    left: &str,
+    right: &str,
+    first: Range<usize>,
+    second_end: usize,
+    query: &SearchQuery,
+    context: bool,
+    pdf: bool,
+) -> Result<String> {
+    if query.across(left, right) != Some((first.clone(), 0..second_end)) {
+        return Err("The text at this result changed. Search again.".into());
+    }
+    let mut start = first.start;
+    let mut end = second_end;
+    if context {
+        if pdf {
+            start = left[..start].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+            end += right[end..].find(['\r', '\n']).unwrap_or(right.len() - end);
+        } else {
+            start = left[..start].rfind("\n\n").map_or(0, |i| i + 2);
+            end += right[end..].find("\n\n").unwrap_or(right.len() - end);
+        }
+    }
+    Ok(format!(
+        "{}\n{}",
+        left[start..].trim_end(),
+        right[..end].trim_start()
+    ))
+}
+pub fn cite_chapters(book: &Epub, section: usize, filename: &str, quote: &str) -> String {
+    let source = crate::citation::bibliography(&book.fields, filename, false);
+    format!(
+        "{quote}\n\n— {source} · {} – {}",
+        book.chapters[section].1,
+        book.chapters[section + 1].1
+    )
+}
+
 pub fn epub(
     book: &Epub,
     section: usize,

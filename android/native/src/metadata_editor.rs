@@ -127,3 +127,28 @@ pub extern "system" fn Java_org_rustreader_app_Native_saveEditedBook(
     })();
     deliver(&mut env, result)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_annotatedCopy(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    library: JString,
+    notes: JString,
+    output: JString,
+) {
+    let result = (|| {
+        let library: String = env.get_string(&library).map_err(|e| e.to_string())?.into();
+        let data: String = env.get_string(&notes).map_err(|e| e.to_string())?.into();
+        let output: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
+        let notes: Vec<reader_pdf::annotations::Annotation> =
+            serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        let mut out = File::options()
+            .write(true)
+            .truncate(true)
+            .open(output)
+            .map_err(|e| e.to_string())?;
+        reader_pdf::annotations::write(input(fd)?, std::path::Path::new(&library), &notes, &mut out)
+    })();
+    deliver(&mut env, result)
+}

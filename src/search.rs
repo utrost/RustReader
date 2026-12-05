@@ -14,6 +14,7 @@ use std::{
 };
 
 pub struct Hit {
+    pub next_end: Option<usize>,
     pub preceding: usize,
     pub ocr: bool,
     pub section: usize,
@@ -230,12 +231,17 @@ impl Search {
                     &task.missing,
                     &emit,
                 ),
-                Source::Pdf(None, _) => order
-                    .ranges(order.range.end)
-                    .into_iter()
-                    .filter(|range| !range.is_empty())
-                    .take_while(|_| task.active())
-                    .try_for_each(|range| search_pdf(&path, range, &pattern, &task, &emit)),
+                Source::Pdf(None, _) => {
+                    let mut neighbors = Neighbors::default();
+                    order
+                        .ranges(order.range.end)
+                        .into_iter()
+                        .filter(|range| !range.is_empty())
+                        .take_while(|_| task.active())
+                        .try_for_each(|range| {
+                            search_pdf(&path, range, &pattern, &task, &mut neighbors, &emit)
+                        })
+                }
                 Source::Epub(book) => search_epub(&book, cache.as_ref(), &order, &pattern, &emit),
             };
             if let Err(e) = result {
@@ -264,6 +270,7 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
             .map_or(text.len(), |i| range.start + i + 1);
         let (snippet, emphasis) = excerpt(text, range.clone());
         hits.push(Hit {
+            next_end: None,
             preceding: 0,
             ocr: false,
             section: index,
@@ -277,6 +284,77 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
     hits
 }
 
+struct Section {
+    index: usize,
+    label: String,
+    text: Arc<str>,
+    ocr: bool,
+}
+
+fn boundary(first: &Section, second: &Section, pattern: &SearchQuery, pdf: bool) -> Option<Hit> {
+    if first.index.checked_add(1) != Some(second.index) {
+        return None;
+    }
+    let (a, b) = pattern.across(&first.text, &second.text)?;
+    let quote = format!(
+        "{} {}",
+        first.text[a.clone()].trim_end(),
+        second.text[b.clone()].trim_start()
+    );
+    let (snippet, emphasis) = excerpt(&quote, 0..quote.len());
+    let label = if pdf {
+        format!("Pages {}–{}", first.index + 1, second.index + 1)
+    } else {
+        format!("{} – {}", first.label, second.label)
+    };
+    Some(Hit {
+        section: first.index,
+        preceding: 0,
+        ocr: first.ocr,
+        range: a,
+        next_end: Some(b.end),
+        count: 1,
+        label,
+        snippet,
+        emphasis,
+    })
+}
+#[derive(Default)]
+struct Neighbors {
+    previous: Option<Section>,
+    first: Option<Section>,
+}
+impl Neighbors {
+    fn scan(&mut self, section: Section, pattern: &SearchQuery, pdf: bool) -> Hits {
+        let mut hits = Vec::new();
+        if let Some(hit) = self
+            .previous
+            .as_ref()
+            .and_then(|prev| boundary(prev, &section, pattern, pdf))
+        {
+            hits.push(hit);
+        }
+        let mut current = lines(&section.text, section.index, &section.label, pattern);
+        for hit in &mut current {
+            hit.ocr = section.ocr;
+        }
+        hits.append(&mut current);
+        if let Some(first) = &self.first {
+            if let Some(hit) = boundary(&section, first, pattern, pdf) {
+                hits.push(hit);
+            }
+        } else {
+            self.first = Some(Section {
+                index: section.index,
+                label: section.label.clone(),
+                text: section.text.clone(),
+                ocr: section.ocr,
+            });
+        }
+        self.previous = Some(section);
+        hits
+    }
+}
 fn search_epub(
     book: &Epub,
     cache: Option<&SearchCache>,
@@ -284,17 +362,20 @@ fn search_epub(
     pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
+    let mut neighbors = Neighbors::default();
     for index in order.sections(book.chapters.len()) {
-        let extract = || book.search_text(index);
-        let hits = cached_text(cache, index, extract)
-            .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
-        if !emit(hits) {
+        let section = cached_text(cache, index, || book.search_text(index)).map(|text| Section {
+            index,
+            text,
+            label: book.chapters[index].1.clone(),
+            ocr: false,
+        });
+        if !emit(section.map(|s| neighbors.scan(s, pattern, false))) {
             break;
         }
     }
     Ok(())
 }
-
 fn search_native_pdf(
     engine: &Mutex<reader_pdf::Document>,
     ocr: &OcrPages,
@@ -305,29 +386,33 @@ fn search_native_pdf(
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
+    let mut neighbors = Neighbors::default();
     for index in order.sections(count) {
-        let extract = || engine.lock().map_err(|e| e.to_string())?.search_text(index);
-        let text = cached_text(cache, index, extract);
-        let hits = text.map(|s| {
-            let has_embedded = !s.trim().is_empty();
-            if let Some(recognized) = ocr.active(index, has_embedded) {
-                let mut hits = lines(
-                    &recognized.text,
-                    index,
-                    &format!("Page {} · OCR", index + 1),
-                    pattern,
-                );
-                for hit in &mut hits {
-                    hit.ocr = true;
+        let section = cached_text(cache, index, || {
+            engine.lock().map_err(|e| e.to_string())?.search_text(index)
+        })
+        .map(|text| {
+            let embedded = !text.trim().is_empty();
+            let recognized = ocr.active(index, embedded);
+            let mut label = format!("Page {}", index + 1);
+            let active = recognized.is_some();
+            let text = if let Some(page) = recognized {
+                label.push_str(" · OCR");
+                Arc::from(page.text.as_str())
+            } else {
+                if !embedded {
+                    missing.lock().unwrap().page(index);
                 }
-                return hits;
+                text
+            };
+            Section {
+                index,
+                label,
+                text,
+                ocr: active,
             }
-            if !has_embedded {
-                missing.lock().unwrap().page(index);
-            }
-            lines(&s, index, &format!("Page {}", index + 1), pattern)
         });
-        if !emit(hits) {
+        if !emit(section.map(|s| neighbors.scan(s, pattern, true))) {
             break;
         }
     }
@@ -368,6 +453,7 @@ fn search_pdf(
     pages: std::ops::Range<usize>,
     pattern: &SearchQuery,
     cancellation: &Cancellation,
+    neighbors: &mut Neighbors,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     // Poppler delimits pages with a form feed, including image-only pages.
@@ -397,11 +483,15 @@ fn search_pdf(
             Ok(0) => break Ok(()),
             Ok(_) => {
                 let page = bytes.strip_suffix(&[0x0c]).unwrap_or(&bytes);
-                let found = lines(
-                    &String::from_utf8_lossy(page),
-                    index,
-                    &format!("Page {}", index + 1),
+                let found = neighbors.scan(
+                    Section {
+                        index,
+                        label: format!("Page {}", index + 1),
+                        text: Arc::from(String::from_utf8_lossy(page).as_ref()),
+                        ocr: false,
+                    },
                     pattern,
+                    true,
                 );
                 if !emit(Ok(found)) {
                     break Ok(());
