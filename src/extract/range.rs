@@ -2,6 +2,7 @@ use super::{
     progress::{Job, Progress},
     Engine, Result,
 };
+use crate::section_range::SectionRange;
 use crate::Document;
 use eframe::egui;
 use reader_core::Epub;
@@ -68,25 +69,9 @@ fn save_range(
     Ok(())
 }
 
-fn parse_bounds(first: &str, last: &str, count: usize) -> Result<(usize, usize)> {
-    let parse = |text: &str| {
-        text.trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=count).contains(n))
-    };
-    let first = parse(first).ok_or_else(|| format!("Enter a start from 1 through {count}."))?;
-    let last = parse(last).ok_or_else(|| format!("Enter an end from 1 through {count}."))?;
-    if last < first {
-        return Err("The end must follow the start.".into());
-    }
-    Ok((first, last))
-}
-
 pub(super) struct Picker {
     sections: Sections,
-    first: String,
-    last: String,
+    bounds: SectionRange,
     loading: Option<Job<reader_core::extraction::Passage>>,
     passage: Option<reader_core::extraction::Passage>,
     selection: std::ops::Range<usize>,
@@ -103,8 +88,7 @@ impl Picker {
         let last = (current + 2).min(sections.count());
         Some(Self {
             sections,
-            first: (current + 1).to_string(),
-            last: last.to_string(),
+            bounds: SectionRange::new(current + 1, last),
             loading: None,
             passage: None,
             selection: 0..0,
@@ -169,27 +153,9 @@ impl Picker {
                 };
                 let count = self.sections.count();
                 ui.heading(format!("Select or export {units}"));
-                ui.add_enabled_ui(self.loading.is_none(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (value, label) in
-                            [(&mut self.first, "From"), (&mut self.last, "Through")]
-                        {
-                            let name = ui.label(label);
-                            let field = ui
-                                .add(egui::TextEdit::singleline(value).desired_width(58.))
-                                .labelled_by(name.id);
-                            if self.focus {
-                                field.request_focus();
-                                self.focus = false;
-                            }
-                        }
-                        ui.label(format!("of {count}"));
-                    });
-                });
-                let bounds = parse_bounds(&self.first, &self.last, count);
-                if let Err(message) = &bounds {
-                    ui.label(message);
-                }
+                let bounds = ui
+                    .add_enabled_ui(self.loading.is_none(), |ui| self.bounds.show(ui, count))
+                    .inner;
                 if !self.error.is_empty() {
                     ui.label(&self.error);
                 }
@@ -329,21 +295,6 @@ mod tests {
         .is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous contents");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn typed_range_validates_both_fields_before_starting_export() {
-        assert_eq!(parse_bounds("42", " 48 ", 51).unwrap(), (42, 48));
-        for (a, b) in [
-            ("", "3"),
-            ("8", ""),
-            ("3", "2"),
-            ("0", "4"),
-            ("2", "52"),
-            ("x", "3"),
-        ] {
-            assert!(parse_bounds(a, b, 51).is_err());
-        }
     }
 
     #[test]

@@ -103,6 +103,28 @@ pub enum Source {
     Pdf(Option<Arc<Mutex<reader_pdf::Document>>>, OcrPages),
 }
 
+/// Absolute physical pages or spine chapters. Wrap once inside the chosen range.
+#[derive(Clone, Debug)]
+pub struct SearchOrder {
+    pub current: usize,
+    pub range: std::ops::Range<usize>,
+}
+impl SearchOrder {
+    fn ranges(&self, count: usize) -> [std::ops::Range<usize>; 2] {
+        let end = self.range.end.min(count);
+        let start = self.range.start.min(end);
+        let pivot = if (start..end).contains(&self.current) {
+            self.current
+        } else {
+            start
+        };
+        [pivot..end, start..pivot]
+    }
+    fn sections(&self, count: usize) -> impl Iterator<Item = usize> {
+        self.ranges(count).into_iter().flatten()
+    }
+}
+
 pub struct Search {
     pub results: mpsc::Receiver<Result<Hits>>,
     cancellation: Arc<Cancellation>,
@@ -133,7 +155,7 @@ impl Search {
         path: PathBuf,
         cache: Option<SearchCache>,
         source: Source,
-        start: usize,
+        order: SearchOrder,
         pattern: SearchQuery,
         ctx: egui::Context,
     ) -> Self {
@@ -158,13 +180,18 @@ impl Search {
                     &engine,
                     &ocr,
                     cache.as_ref(),
-                    start,
+                    &order,
                     &pattern,
                     &task.missing,
                     &emit,
                 ),
-                Source::Pdf(None, _) => search_pdf(&path, &pattern, &task, &emit),
-                Source::Epub(book) => search_epub(&book, cache.as_ref(), start, &pattern, &emit),
+                Source::Pdf(None, _) => order
+                    .ranges(order.range.end)
+                    .into_iter()
+                    .filter(|range| !range.is_empty())
+                    .take_while(|_| task.active())
+                    .try_for_each(|range| search_pdf(&path, range, &pattern, &task, &emit)),
+                Source::Epub(book) => search_epub(&book, cache.as_ref(), &order, &pattern, &emit),
             };
             if let Err(e) = result {
                 emit(Err(e));
@@ -205,19 +232,14 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
     hits
 }
 
-fn reading_order(start: usize, count: usize) -> impl Iterator<Item = usize> {
-    let first = start.min(count.saturating_sub(1));
-    (first..count).chain(0..first)
-}
-
 fn search_epub(
     book: &Epub,
     cache: Option<&SearchCache>,
-    start: usize,
+    order: &SearchOrder,
     pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
-    for index in reading_order(start, book.chapters.len()) {
+    for index in order.sections(book.chapters.len()) {
         let extract = || book.search_text(index);
         let hits = match cache {
             Some(c) => c.text(index, extract),
@@ -235,13 +257,13 @@ fn search_native_pdf(
     engine: &Mutex<reader_pdf::Document>,
     ocr: &OcrPages,
     cache: Option<&SearchCache>,
-    start: usize,
+    order: &SearchOrder,
     pattern: &SearchQuery,
     missing: &Mutex<MissingText>,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
-    for index in reading_order(start, count) {
+    for index in order.sections(count) {
         let extract = || engine.lock().map_err(|e| e.to_string())?.search_text(index);
         let text = match cache {
             Some(c) => c.text(index, extract),
@@ -275,6 +297,7 @@ fn search_native_pdf(
 
 fn search_pdf(
     path: &Path,
+    pages: std::ops::Range<usize>,
     pattern: &SearchQuery,
     cancellation: &Cancellation,
     emit: &impl Fn(Result<Hits>) -> bool,
@@ -283,6 +306,10 @@ fn search_pdf(
     // Read one page at a time so results can be used while extraction continues.
     let mut process = Command::new("pdftotext")
         .args(["-enc", "UTF-8", "-eol", "unix", "-q"])
+        .arg("-f")
+        .arg((pages.start + 1).to_string())
+        .arg("-l")
+        .arg(pages.end.to_string())
         .arg(path)
         .arg("-")
         .stdout(Stdio::piped())
@@ -302,7 +329,7 @@ fn search_pdf(
         *active = Some(process);
     }
     let mut bytes = Vec::new();
-    let mut index = 0;
+    let mut index = pages.start;
     let read = loop {
         bytes.clear();
         match text.read_until(0x0c, &mut bytes) {
@@ -340,6 +367,30 @@ fn search_pdf(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires pdftotext on PATH"]
+    fn poppler_search_returns_physical_locations_inside_scoped_range() {
+        let search = Search::start(
+            PathBuf::from("tests/fixtures/atlas.pdf"),
+            None,
+            Source::Pdf(None, Default::default()),
+            SearchOrder {
+                current: 2,
+                range: 1..3,
+            },
+            SearchQuery::new(r"Nordlicht|Comet|Atlas", true).unwrap(),
+            Default::default(),
+        );
+        let positions: Vec<_> = search
+            .results
+            .iter()
+            .flat_map(|b| b.unwrap())
+            .map(|hit| hit.section)
+            .collect();
+        assert_eq!(positions, [2, 2, 1]);
+        assert_eq!(search.scanned(), 2);
+    }
+
+    #[test]
     #[ignore = "requires packaged PDFium and local English and German Tesseract data"]
     fn find_on_scanned_and_embedded_pages() {
         let path = PathBuf::from("tests/fixtures/mixed-scan.pdf");
@@ -360,7 +411,10 @@ mod tests {
             path,
             None,
             source,
-            0,
+            SearchOrder {
+                current: 0,
+                range: 0..2,
+            },
             SearchQuery::new("Garten", false).unwrap(),
             Default::default(),
         );
@@ -403,7 +457,10 @@ mod tests {
                 path.clone(),
                 Some(cache),
                 source,
-                0,
+                SearchOrder {
+                    current: 0,
+                    range: 0..usize::MAX,
+                },
                 query.clone(),
                 Default::default(),
             );
@@ -426,9 +483,16 @@ mod tests {
 
     #[test]
     fn search_visits_the_open_section_first_and_wraps_once() {
-        assert_eq!(reading_order(2, 5).collect::<Vec<_>>(), [2, 3, 4, 0, 1]);
-        assert_eq!(reading_order(17, 1).collect::<Vec<_>>(), [0]);
-        assert_eq!(reading_order(0, 0).count(), 0);
+        let order = |current, range: std::ops::Range<usize>, count| {
+            SearchOrder { current, range }
+                .sections(count)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(2, 0..5, 5), [2, 3, 4, 0, 1]);
+        assert_eq!(order(3, 1..5, 5), [3, 4, 1, 2]);
+        assert_eq!(order(17, 1..4, 3), [1, 2]);
+        assert_eq!(order(17, 0..1, 1), [0]);
+        assert!(order(0, 0..0, 0).is_empty());
     }
     #[test]
     fn next_and_previous_visit_repeated_words_in_one_line_and_wrap() {

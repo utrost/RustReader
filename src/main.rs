@@ -22,6 +22,7 @@ mod pagination;
 mod passage;
 mod pdf_navigation;
 mod search;
+mod section_range;
 use reader_core::search_cache;
 mod thumbnails;
 use appearance::{Overrides, ReadingStyle, Theme};

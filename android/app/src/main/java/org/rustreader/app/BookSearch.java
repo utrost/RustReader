@@ -48,6 +48,7 @@ final class BookSearch {
   }
 
   private static final int BATCH_SIZE = 200;
+  private FindScope scope;
   private String draft = "";
   private boolean regex, matchCase, wholeWords;
 
@@ -81,15 +82,17 @@ final class BookSearch {
     final String query;
     final int flags;
     final int origin;
+    final FindScope area;
     final ArrayList<Hit> hits = new ArrayList<>();
     int missing, firstMissing = Integer.MAX_VALUE, lastMissing;
     int scanned, fromByte, utf16, skipped, limit = BATCH_SIZE, selected = -1;
     Hit location;
 
-    Results(String query, int flags, int origin) {
+    Results(String query, int flags, int reading, FindScope area) {
       this.query = query;
       this.flags = flags;
-      this.origin = origin;
+      this.area = area;
+      this.origin = area.origin(reading);
     }
   }
 
@@ -117,11 +120,11 @@ final class BookSearch {
       boolean forward = direction > 0;
       int next = r.location == null ? (forward ? 0 : r.hits.size() - 1) : r.selected + direction;
       boolean indexed = r.location == null || r.selected >= 0;
-      if (indexed && r.scanned == count) next = Math.floorMod(next, r.hits.size());
+      if (indexed && r.scanned == r.area.size()) next = Math.floorMod(next, r.hits.size());
       if (indexed
           && next >= 0
           && next < r.hits.size()
-          && (r.location != null || forward || r.scanned == count)) {
+          && (r.location != null || forward || r.scanned == r.area.size())) {
         r.selected = next;
         r.location = r.hits.get(next);
         selection.open(r.location.section, r.location.start, r.location.end);
@@ -135,11 +138,9 @@ final class BookSearch {
       worker.execute(
           () -> {
             int unreadable = 0;
-            for (int i = 0; i <= count; i++) {
+            for (int i = 0; i <= r.area.size(); i++) {
               if (visit != token || !current.getAsBoolean()) return;
-              int section =
-                  (int)
-                      Math.floorMod((long) origin + (forward ? (long) i : -(long) i), (long) count);
+              int section = r.area.step(origin, forward ? i : -(long) i);
               try {
                 String row =
                     Native.neighborMatch(
@@ -272,8 +273,14 @@ final class BookSearch {
             v -> {
               if (results != null && results.missing > 0)
                 recognition.open(results.firstMissing, results.lastMissing, count, false);
-              else if (results != null && results.scanned == count && results.hits.isEmpty())
-                recognition.open(first, first, count, true);
+              else if (results != null
+                  && results.scanned == results.area.size()
+                  && results.hits.isEmpty())
+                recognition.open(
+                    scope == null ? first : scope.start,
+                    scope == null ? first : scope.end - 1,
+                    count,
+                    true);
             });
       }
       list = new ListView(activity);
@@ -366,33 +373,36 @@ final class BookSearch {
     }
 
     private void labelOptions(Button button) {
-      int count = (matchCase ? 1 : 0) + (wholeWords ? 1 : 0);
+      int count = (matchCase ? 1 : 0) + (wholeWords ? 1 : 0) + (scope == null ? 0 : 1);
       button.setText(count == 0 ? "Options" : "Options (" + count + ")");
       button.setContentDescription(
           "Search options"
               + (matchCase ? ", match case" : "")
-              + (wholeWords ? ", whole words" : ""));
+              + (wholeWords ? ", whole words" : "")
+              + (scope == null ? "" : ", " + scope.label(unit)));
     }
 
     private void showOptions(Button button) {
-      boolean[] selected = {matchCase, wholeWords};
-      new AlertDialog.Builder(activity)
-          .setTitle("Search options")
-          .setMultiChoiceItems(
-              new String[] {"Match case", "Whole words"}, selected, (d, i, on) -> selected[i] = on)
-          .setNegativeButton("Cancel", null)
-          .setPositiveButton(
-              "Apply",
-              (d, w) -> {
-                if (matchCase == selected[0] && wholeWords == selected[1]) return;
-                boolean repeat = results != null;
-                matchCase = selected[0];
-                wholeWords = selected[1];
-                labelOptions(button);
-                changed();
-                if (repeat) submit();
-              })
-          .show();
+      FindScope.options(
+          activity,
+          unit,
+          first,
+          count,
+          matchCase,
+          wholeWords,
+          scope,
+          (newCase, newWords, newScope) -> {
+            if (matchCase == newCase
+                && wholeWords == newWords
+                && java.util.Objects.equals(scope, newScope)) return;
+            boolean repeat = results != null;
+            matchCase = newCase;
+            wholeWords = newWords;
+            scope = newScope;
+            labelOptions(button);
+            changed();
+            if (repeat) submit();
+          });
     }
 
     private void submitFromKeyboard() {
@@ -462,7 +472,9 @@ final class BookSearch {
                       term.requestFocus();
                       return;
                     }
-                    results = new Results(q, searchFlags, first);
+                    results =
+                        new Results(
+                            q, searchFlags, first, scope == null ? new FindScope(0, count) : scope);
                     rows.notifyDataSetChanged();
                     resume();
                   });
@@ -481,13 +493,13 @@ final class BookSearch {
     void resume() {
       if (scanning || results == null || !current.getAsBoolean()) return;
       Results r = results;
-      boolean noMatches = r.scanned == count && r.hits.isEmpty();
+      boolean noMatches = r.scanned == r.area.size() && r.hits.isEmpty();
       ocrButton.setText(
           r.missing > 0 ? "Recognize scanned pages…" : "Recognize text in page images…");
       ocrButton.setVisibility(
           (r.missing > 0 || noMatches) && recognition != null ? View.VISIBLE : View.GONE);
-      boolean pending = r.scanned < count && r.hits.size() < r.limit;
-      boolean paused = r.scanned < count && !pending;
+      boolean pending = r.scanned < r.area.size() && r.hits.size() < r.limit;
+      boolean paused = r.scanned < r.area.size() && !pending;
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(paused ? View.VISIBLE : View.GONE);
       long now = SystemClock.uptimeMillis();
       if (!pending || r.scanned == 0 || now - lastStatus > 350) {
@@ -497,12 +509,13 @@ final class BookSearch {
               "Searching… "
                   + r.scanned
                   + " / "
-                  + count
+                  + r.area.size()
                   + (r.hits.isEmpty() ? "" : " · " + matches));
         else
           status.setText(
               (r.hits.isEmpty() ? "No matches" : matches)
                   + (paused ? " so far" : "")
+                  + (scope == null ? "" : " · " + scope.label(unit))
                   + (r.missing == 0
                       ? ""
                       : " · "
@@ -522,11 +535,11 @@ final class BookSearch {
     void slice(Results r, int token, int scanned, int from, int units, int remaining) {
       ArrayList<Hit> batch = new ArrayList<>();
       int missing = 0, firstBlank = Integer.MAX_VALUE, lastBlank = 0;
-      int skipped = 0, stop = Math.min(count, scanned + 8);
+      int skipped = 0, stop = Math.min(r.area.size(), scanned + 8);
       long deadline = SystemClock.uptimeMillis() + 65;
       do {
         if (generation != token || !current.getAsBoolean()) return;
-        int section = (int) (((long) r.origin + scanned) % count);
+        int section = r.area.step(r.origin, scanned);
         try {
           JSONArray data =
               new JSONArray(

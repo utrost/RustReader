@@ -10,6 +10,8 @@ use std::sync::mpsc;
 pub struct Panel {
     pub open: bool,
     query: String,
+    scope: Option<std::ops::Range<usize>>,
+    range_picker: Option<crate::section_range::SectionRange>,
     options: reader_core::search::Options,
     search_error: String,
     search_due: Option<std::time::Instant>,
@@ -34,6 +36,66 @@ impl Panel {
         if let Some(search) = &self.search {
             search.pause(!self.open || hidden);
         }
+    }
+
+    fn scope_picker(&mut self, ui: &mut egui::Ui, current: usize, count: usize, pdf: bool) -> bool {
+        let (unit, units) = if pdf {
+            ("Page", "pages")
+        } else {
+            ("Chapter", "chapters")
+        };
+        let label = match &self.scope {
+            None => "Entire book".into(),
+            Some(r) if r.len() == 1 => format!("{unit} {}", r.start + 1),
+            Some(r) => format!("{unit}s {}–{}", r.start + 1, r.end),
+        };
+        let before = self.scope.clone();
+        let response = egui::ComboBox::from_id_salt("search scope")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.scope, None, "Entire book");
+                ui.selectable_value(
+                    &mut self.scope,
+                    Some(current..current + 1),
+                    format!("This {} ({})", unit.to_lowercase(), current + 1),
+                );
+                if ui.button(format!("Choose {units}…")).clicked() {
+                    let range = self
+                        .scope
+                        .clone()
+                        .unwrap_or(current..(current + 2).min(count));
+                    self.range_picker = Some(crate::section_range::SectionRange::new(
+                        range.start + 1,
+                        range.end,
+                    ));
+                    ui.close_menu();
+                }
+            })
+            .response;
+        response.on_hover_text("Limit this search to part of the book");
+        if let Some(picker) = &mut self.range_picker {
+            let mut close = false;
+            let modal = egui::Modal::new("search range".into()).show(ui.ctx(), |ui| {
+                ui.heading(format!("Search {units}"));
+                let bounds = picker.show(ui, count);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(bounds.is_ok(), egui::Button::new("Apply range"))
+                        .clicked()
+                    {
+                        if let Ok((from, through)) = bounds {
+                            self.scope = Some(from - 1..through);
+                            close = true;
+                        }
+                    }
+                    close |= ui.button("Cancel").clicked();
+                });
+            });
+            if close || modal.should_close() {
+                self.range_picker = None;
+            }
+        }
+        before != self.scope
     }
 
     pub fn show(
@@ -71,6 +133,18 @@ impl Panel {
         if focus_find {
             input.request_focus();
         }
+        let pdf = matches!(r.doc, Document::Pdf(_));
+        let current = if pdf { r.pos.page } else { r.pos.chapter };
+        let count = r.doc.page_count();
+        let (scope_changed, submit) = ui
+            .horizontal_wrapped(|ui| {
+                let changed = self.scope_picker(ui, current, count, pdf);
+                let submit = ui
+                    .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
+                    .clicked();
+                (changed, submit)
+            })
+            .inner;
         let toggle = ui.checkbox(&mut self.options.regex, "Regular expression");
         let filter_changed = ui
             .horizontal_wrapped(|ui| {
@@ -83,8 +157,8 @@ impl Panel {
                 case || words
             })
             .inner;
-        if input.changed() || toggle.changed() || filter_changed {
-            let repeat_search = filter_changed && self.pattern.is_some();
+        if input.changed() || toggle.changed() || filter_changed || scope_changed {
+            let repeat_search = (filter_changed || scope_changed) && self.pattern.is_some();
             self.search = None;
             self.compiling = None;
             self.missing = Default::default();
@@ -120,9 +194,6 @@ impl Panel {
             }
             wait.is_zero()
         });
-        let submit = ui
-            .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
-            .clicked();
         if due || submit || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             self.search_due = None;
             self.hits.clear();
@@ -161,10 +232,9 @@ impl Panel {
                             Document::Epub(e) => search::Source::Epub(e.clone()),
                             Document::Comic(_) => unreachable!(),
                         },
-                        if matches!(r.doc, Document::Pdf(_)) {
-                            r.pos.page
-                        } else {
-                            r.pos.chapter
+                        search::SearchOrder {
+                            current,
+                            range: self.scope.clone().unwrap_or(0..count),
                         },
                         pattern,
                         ctx.clone(),
@@ -211,11 +281,7 @@ impl Panel {
                     n => format!("{n} matches"),
                 };
                 if let Some(job) = &self.search {
-                    let total = match &r.doc {
-                        Document::Epub(e) => e.chapters.len(),
-                        Document::Pdf(p) => p.count,
-                        _ => 0,
-                    };
+                    let total = self.scope.as_ref().map_or(count, |r| r.len());
                     label.push_str(&format!(" · {} / {total}", job.scanned().min(total)));
                 }
                 if let Some((i, n)) = self.selected_match {
@@ -236,7 +302,9 @@ impl Panel {
             && self.match_count == 0
             && self.missing.count == 0
         {
-            r.extract.recognize_page_images(ui, &r.doc, r.pos.page);
+            let pages = self.scope.clone().unwrap_or(current..current + 1);
+            r.extract
+                .recognize_page_images(ui, &r.doc, pages.start, pages.end.saturating_sub(1));
         }
         if !self.hits.is_empty() {
             ui.horizontal(|ui| {

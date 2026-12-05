@@ -71,11 +71,17 @@ impl Extract {
             }
         }
     }
-    pub fn recognize_page_images(&mut self, ui: &mut egui::Ui, doc: &Document, page: usize) {
+    pub fn recognize_page_images(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        first: usize,
+        last: usize,
+    ) {
         if let Document::Pdf(pdf) = doc {
             if let Some(engine) = &pdf.engine {
                 self.recognition
-                    .button(ui, engine, page, page, pdf.count, ocr::Entry::PageImages);
+                    .button(ui, engine, first, last, pdf.count, ocr::Entry::PageImages);
             }
         }
     }
