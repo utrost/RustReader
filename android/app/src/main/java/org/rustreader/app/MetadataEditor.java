@@ -110,6 +110,10 @@ final class MetadataEditor {
     Button format = new Button(activity);
     format.setAllCaps(false);
     form.addView(format);
+    CheckBox includeIsbn = new CheckBox(activity);
+    includeIsbn.setText("Include ISBN when available");
+    includeIsbn.setChecked(prefs.getBoolean("filename-isbn", false));
+    form.addView(includeIsbn);
     TextView preview = new TextView(activity);
     preview.setTextIsSelectable(true);
     form.addView(preview);
@@ -153,9 +157,16 @@ final class MetadataEditor {
                 try {
                   String name =
                       Native.metadataFilename(
-                          pdf, old, credits.metadata(inputs, subjects, languages), order[0]);
-                  preview.setText("Suggested filename\n" + name);
-                  copyName.setEnabled(true);
+                          pdf,
+                          old,
+                          credits.metadata(inputs, subjects, languages),
+                          order[0],
+                          includeIsbn.isChecked());
+                  preview.setText(
+                      name == null
+                          ? "Enter a title with filename characters to generate a name."
+                          : "Suggested filename\n" + name);
+                  copyName.setEnabled(name != null);
                   copyName.setOnClickListener(
                       v -> {
                         boolean copied =
@@ -176,7 +187,8 @@ final class MetadataEditor {
                           || languages.changed()
                           || !unchanged(fields, inputs);
                   review.setEnabled(changed);
-                  rename.setEnabled(canRename && !changed && !name.equals(currentName));
+                  rename.setEnabled(
+                      canRename && !changed && name != null && !name.equals(currentName));
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   save.setEnabled(false);
@@ -212,6 +224,11 @@ final class MetadataEditor {
                           })
                       .setNegativeButton("Cancel", null)
                       .show());
+          includeIsbn.setOnCheckedChangeListener(
+              (box, checked) -> {
+                prefs.edit().putBoolean("filename-isbn", checked).apply();
+                update.run();
+              });
           credits.onChange(update);
           subjects.onChange(update);
           languages.onChange(update);
@@ -221,7 +238,8 @@ final class MetadataEditor {
               v -> {
                 final String name;
                 try {
-                  name = Native.metadataFilename(pdf, old, old, order[0]);
+                  name = Native.metadataFilename(pdf, old, old, order[0], includeIsbn.isChecked());
+                  if (name == null) return;
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   return;
@@ -297,7 +315,8 @@ final class MetadataEditor {
               v -> {
                 String changed = credits.metadata(inputs, subjects, languages);
                 try {
-                  String name = Native.metadataFilename(pdf, old, changed, order[0]);
+                  String name =
+                      Native.metadataFilename(pdf, old, changed, order[0], includeIsbn.isChecked());
                   scroll.setVisibility(View.GONE);
                   progress.setVisibility(View.VISIBLE);
                   dialog.setCancelable(false);
@@ -306,7 +325,9 @@ final class MetadataEditor {
                   cancel.setEnabled(false);
                   export.editedCopy(
                       worker,
-                      name.substring(0, name.lastIndexOf('.')),
+                      name == null
+                          ? FileExport.name(currentName, "edited")
+                          : name.substring(0, name.lastIndexOf('.')),
                       source,
                       file -> {
                         try (ParcelFileDescriptor fd =
@@ -335,30 +356,66 @@ final class MetadataEditor {
               });
         });
     dialog.show();
+    ReadingWindow.fitInputDialog(activity, dialog);
   }
 
   private static void showChanges(Activity activity, JSONArray changes) throws JSONException {
-    SpannableStringBuilder summary = new SpannableStringBuilder();
+    ScrollView scroll = new ScrollView(activity);
+    LinearLayout entries = new LinearLayout(activity);
+    entries.setOrientation(LinearLayout.VERTICAL);
+    int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+    entries.setPadding(pad, 0, pad, pad / 2);
+    scroll.addView(entries);
+    boolean wide =
+        activity.getResources().getConfiguration().screenWidthDp
+                / activity.getResources().getConfiguration().fontScale
+            >= 620;
     for (int i = 0; i < changes.length(); i++) {
       JSONObject row = changes.getJSONObject(i);
-      if (i > 0) summary.append("\n\n");
-      int start = summary.length();
-      summary.append(row.getString("field"));
-      summary.setSpan(
-          new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-          start,
-          summary.length(),
-          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-      boolean hadValue = !row.isNull("before");
-      if (hadValue) summary.append("\nBefore · ").append(row.getString("before"));
-      if (row.isNull("after")) summary.append("\nRemove this entry");
-      else summary.append(hadValue ? "\nAfter · " : "\nAdd · ").append(row.getString("after"));
+      TextView field = new TextView(activity);
+      field.setTypeface(field.getTypeface(), android.graphics.Typeface.BOLD);
+      field.setText(row.getString("field"));
+      field.setPadding(0, pad / 2, 0, 0);
+      entries.addView(field);
+      LinearLayout values = new LinearLayout(activity);
+      boolean pair = wide && !row.isNull("before") && !row.isNull("after");
+      values.setOrientation(pair ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+      entries.addView(values);
+      if (!row.isNull("before")) {
+        reviewValue(
+            values,
+            pair,
+            row.isNull("after") ? "Remove this entry" : "Before",
+            row.getString("before"));
+      }
+      if (!row.isNull("after")) {
+        reviewValue(values, pair, row.isNull("before") ? "Add" : "After", row.getString("after"));
+      }
     }
-    new AlertDialog.Builder(activity)
-        .setTitle("Review metadata changes")
-        .setMessage(summary)
-        .setPositiveButton("Back to editing", null)
-        .show();
+    AlertDialog dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle("Review metadata changes")
+            .setView(scroll)
+            .setPositiveButton("Back to editing", null)
+            .show();
+    ReadingWindow.fitDialog(activity, dialog);
+  }
+
+  private static void reviewValue(LinearLayout row, boolean pair, String action, String value) {
+    TextView text = new TextView(row.getContext());
+    SpannableString display = new SpannableString(action + " · " + value);
+    display.setSpan(
+        new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+        action.length() + 3,
+        display.length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    text.setText(display);
+    text.setTextIsSelectable(true);
+    int gap = Math.round(6 * row.getResources().getDisplayMetrics().density);
+    text.setPadding(0, gap / 2, gap, gap / 2);
+    row.addView(
+        text,
+        pair ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2));
   }
 
   static void watch(EditText field, Runnable update) {

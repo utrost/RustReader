@@ -70,7 +70,7 @@ final class PdfOcr {
                       new Thread(job, "PDF OCR").start();
                     }));
     dialog.show();
-    ReadingWindow.fitDialog(activity, dialog);
+    ReadingWindow.fitInputDialog(activity, dialog);
   }
 
   private synchronized File model(String language) throws IOException {

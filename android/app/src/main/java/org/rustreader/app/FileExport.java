@@ -163,7 +163,7 @@ final class FileExport {
                   });
         });
     dialog.show();
-    ReadingWindow.fitDialog(activity, dialog);
+    ReadingWindow.fitInputDialog(activity, dialog);
   }
 
   private void selectPassage(

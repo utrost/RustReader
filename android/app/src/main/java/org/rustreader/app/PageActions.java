@@ -99,7 +99,7 @@ final class PageActions {
         (notice == null ? "" : notice + "\n\n")
             + (annotations
                 ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N"
-                      + " to add a note."
+                    + " to add a note."
                 : "Select across the boundary with the handles or Shift+arrows."));
     fields.addView(help);
     fields.addView(field);
@@ -115,6 +115,7 @@ final class PageActions {
         d -> {
           field.requestFocus();
           field.setSelection(0);
+          if (notice != null) scroll.post(() -> scroll.scrollTo(0, 0));
           dialog
               .getButton(AlertDialog.BUTTON_POSITIVE)
               .setOnClickListener(v -> submit(dialog, field, text, action, Action.COPY));

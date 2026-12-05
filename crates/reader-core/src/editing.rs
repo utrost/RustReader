@@ -232,6 +232,15 @@ impl FilenameOrder {
     }
 }
 pub fn filename(v: &Values, ext: &str, order: FilenameOrder) -> Result<String> {
+    filename_with_isbn(v, ext, order, false)
+}
+
+pub fn filename_with_isbn(
+    v: &Values,
+    ext: &str,
+    order: FilenameOrder,
+    include_isbn: bool,
+) -> Result<String> {
     let title = v[TITLE].trim();
     if title.is_empty() {
         return Err("Enter a title to generate a filename.".into());
@@ -242,10 +251,15 @@ pub fn filename(v: &Values, ext: &str, order: FilenameOrder) -> Result<String> {
         FilenameOrder::AuthorTitle if !author.is_empty() => format!("{author} - {title}"),
         _ => title.into(),
     };
-    let year = publication_date(&v[YEAR])
+    let mut suffix = publication_date(&v[YEAR])
         .get(..4)
         .map(|year| format!(" ({year})"))
         .unwrap_or_default();
+    if include_isbn {
+        if let Some(isbn) = crate::record::isbn(v[ISBN].trim()) {
+            suffix.push_str(&format!(" [{isbn}]"));
+        }
+    }
     let mut stem = String::new();
     for c in name.chars() {
         let c = if c.is_control() || "<>:\"/\\|?*".contains(c) {
@@ -253,7 +267,7 @@ pub fn filename(v: &Values, ext: &str, order: FilenameOrder) -> Result<String> {
         } else {
             c
         };
-        if stem.len() + c.len_utf8() + year.len() > 240 {
+        if stem.len() + c.len_utf8() + suffix.len() > 240 {
             break;
         }
         stem.push(c);
@@ -278,7 +292,7 @@ pub fn filename(v: &Values, ext: &str, order: FilenameOrder) -> Result<String> {
         return Err("Unsupported filename extension.".into());
     }
     Ok(format!(
-        "{}{stem}{year}.{ext}",
+        "{}{stem}{suffix}.{ext}",
         if reserved { "_" } else { "" }
     ))
 }
@@ -750,6 +764,26 @@ mod date_tests {
         draft = old.clone();
         draft.values[AUTHOR] = "Other author".into();
         assert_eq!(draft.checked(&old, true).unwrap().creators, old.creators);
+    }
+
+    #[test]
+    fn edition_filename_preserves_isbn_and_year_even_when_the_title_is_long() {
+        let mut v = Values::default();
+        v[TITLE] = "Wälder".repeat(90);
+        v[YEAR] = "2024-03".into();
+        v[ISBN] = "urn:isbn:978-0-306-40615-7".into();
+        let name = filename_with_isbn(&v, "EPUB", FilenameOrder::Title, true).unwrap();
+        assert!(name.ends_with(" (2024) [9780306406157].EPUB"));
+        assert!(name.len() <= 245);
+        v[ISBN] = "0-8044-2957-x".into();
+        assert!(filename_with_isbn(&v, "pdf", FilenameOrder::Title, true)
+            .unwrap()
+            .ends_with("[080442957X].pdf"));
+        v[ISBN] = "catalog:42".into();
+        assert_eq!(
+            filename_with_isbn(&v, "pdf", FilenameOrder::Title, true).unwrap(),
+            filename(&v, "pdf", FilenameOrder::Title).unwrap()
+        );
     }
 
     #[test]

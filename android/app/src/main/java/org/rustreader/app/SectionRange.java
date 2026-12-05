@@ -25,10 +25,21 @@ final class SectionRange extends LinearLayout {
     setFocusableInTouchMode(true);
     int pad = Math.round(20 * getResources().getDisplayMetrics().density);
     setPadding(pad, pad / 2, pad, 0);
-    first = field("From", from);
-    last = field("Through", through);
+    boolean sideBySide =
+        getResources().getConfiguration().screenWidthDp
+                / getResources().getConfiguration().fontScale
+            >= 360;
+    LinearLayout numbers = new LinearLayout(context);
+    numbers.setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+    addView(numbers);
+    first = field(numbers, "From", from, sideBySide);
+    last = field(numbers, "Through", through, sideBySide);
     first.setNextFocusForwardId(last.getId());
-    int embedded = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+    // Let landscape keyboards present a full numeric editor when little height is left.
+    int embedded =
+        getResources().getConfiguration().screenHeightDp < 400
+            ? 0
+            : EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
     first.setImeOptions(embedded | EditorInfo.IME_ACTION_NEXT);
     last.setImeOptions(embedded | EditorInfo.IME_ACTION_DONE);
   }
@@ -39,10 +50,13 @@ final class SectionRange extends LinearLayout {
     return scroll;
   }
 
-  private EditText field(String label, int n) {
+  private EditText field(LinearLayout numbers, String label, int n, boolean sideBySide) {
+    LinearLayout group = new LinearLayout(getContext());
+    group.setOrientation(VERTICAL);
+    numbers.addView(group, sideBySide ? new LayoutParams(0, -2, 1) : new LayoutParams(-1, -2));
     TextView caption = new TextView(getContext());
     caption.setText(label);
-    addView(caption);
+    group.addView(caption);
     EditText input = new EditText(getContext());
     input.setId(View.generateViewId());
     caption.setLabelFor(input.getId());
@@ -50,7 +64,7 @@ final class SectionRange extends LinearLayout {
     input.setInputType(InputType.TYPE_CLASS_NUMBER);
     input.setSelectAllOnFocus(true);
     input.setText(Integer.toString(n));
-    addView(input);
+    group.addView(input);
     return input;
   }
 
@@ -62,6 +76,7 @@ final class SectionRange extends LinearLayout {
     }
     field.setError("Enter " + min + " through " + count);
     field.requestFocus();
+    field.selectAll();
     return 0;
   }
 

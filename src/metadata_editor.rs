@@ -15,6 +15,9 @@ fn extension(path: &Path) -> Result<&str> {
         .and_then(|v| v.to_str())
         .ok_or_else(|| "Missing book extension".into())
 }
+mod copy;
+use copy::CopyDestination;
+
 #[cfg(test)]
 fn read(path: &Path) -> Result<Metadata> {
     let source = File::open(path).map_err(|e| e.to_string())?;
@@ -43,6 +46,23 @@ struct Draft {
     values: Metadata,
     revision: Revision,
     isbn_locked: bool,
+}
+impl Draft {
+    fn save(
+        &self,
+        ctx: &egui::Context,
+        source: &Path,
+        dest: PathBuf,
+        state: Option<&Path>,
+    ) -> Receiver<Result<(PathBuf, bool)>> {
+        let (old, new, stamp) = (self.old.clone(), self.values.clone(), self.revision.clone());
+        let source = source.to_owned();
+        let state = state.map(Path::to_owned);
+        task(ctx, move || {
+            write_copy(&source, &dest, &old, &new, &stamp, state.as_deref())?;
+            Ok((dest, state.is_some()))
+        })
+    }
 }
 fn load(path: &Path) -> Result<Draft> {
     let file = File::open(path).map_err(|e| e.to_string())?;
@@ -139,6 +159,15 @@ fn write_copy(
     }
     Ok(())
 }
+fn review_value(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(label);
+    ui.add(
+        egui::Label::new(egui::RichText::new(value).strong())
+            .wrap()
+            .selectable(true),
+    );
+}
+
 fn credit_rows(ui: &mut egui::Ui, credits: &mut Vec<Credit>, saved: usize, label: &str) {
     let mut remove = None;
     for (i, p) in credits.iter_mut().enumerate() {
@@ -287,7 +316,7 @@ impl DestinationCheck {
         }
         let exists = matches!(check.result, Some(Ok(true)));
         let warning = match &check.result {
-            Some(Ok(true)) => Some("A file already has this name in the book’s folder.".to_owned()),
+            Some(Ok(true)) => Some("A file already has this name in this folder.".to_owned()),
             Some(Err(e)) => Some(format!("Could not check the proposed name: {e}")),
             _ => None,
         };
@@ -312,6 +341,7 @@ pub struct Editor {
     message: String,
     destination: Option<DestinationCheck>,
     review: Option<Vec<editing::Change>>,
+    copy: Option<CopyDestination>,
 }
 impl Editor {
     pub fn active(&self) -> bool {
@@ -327,6 +357,7 @@ impl Editor {
         {
             self.message.clear();
             self.destination = None;
+            self.copy = None;
             let path = path.to_owned();
             self.loading = Some(task(ui.ctx(), move || load(&path)));
         }
@@ -364,10 +395,20 @@ impl Editor {
         let Some(draft) = &mut self.draft else {
             return Ok(None);
         };
+        if let Some(copy) = &mut self.copy {
+            let (destination, back) = copy.show(ctx, path, &mut self.destination);
+            if let Some(dest) = destination {
+                self.saving = Some(draft.save(ctx, path, dest, None));
+                self.copy = None;
+            } else if back {
+                self.copy = None;
+            }
+            return Ok(None);
+        }
         if let Some(changes) = &self.review {
             let mut back = false;
             let modal = egui::Modal::new("review metadata changes".into()).show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() * 0.76).min(520.));
+                ui.set_width((ctx.screen_rect().width() * 0.76).min(620.));
                 ui.heading("Review metadata changes");
                 ui.label(path.file_name().unwrap_or_default().to_string_lossy());
                 ui.separator();
@@ -377,20 +418,20 @@ impl Editor {
                         crate::keyboard::scroll_region(ui, "Scroll metadata changes");
                         for change in changes {
                             ui.strong(&change.field);
-                            if let Some(before) = &change.before {
-                                ui.label(format!("Before · {before}"));
-                            }
-                            if let Some(after) = &change.after {
-                                ui.label(format!(
-                                    "{} · {after}",
-                                    if change.before.is_some() {
-                                        "After"
-                                    } else {
-                                        "Add"
-                                    }
-                                ));
-                            } else {
-                                ui.label("Remove this entry");
+                            match (&change.before, &change.after) {
+                                (Some(old), Some(new)) if ui.available_width() >= 420. => {
+                                    ui.columns(2, |cols| {
+                                        review_value(&mut cols[0], "Before", old);
+                                        review_value(&mut cols[1], "After", new);
+                                    });
+                                }
+                                (Some(old), Some(new)) => {
+                                    review_value(ui, "Before", old);
+                                    review_value(ui, "After", new);
+                                }
+                                (None, Some(new)) => review_value(ui, "Add", new),
+                                (Some(old), None) => review_value(ui, "Remove this entry", old),
+                                (None, None) => {}
                             }
                             ui.separator();
                         }
@@ -444,6 +485,7 @@ impl Editor {
                     });
                 ui.separator();
                 let mut order = options.filename_order;
+                let mut include_isbn = options.filename_isbn;
                 ui.horizontal_wrapped(|ui| {
                     let caption = ui.label("Filename format");
                     egui::ComboBox::from_id_salt("filename order")
@@ -460,15 +502,21 @@ impl Editor {
                         .response
                         .labelled_by(caption.id);
                 });
-                if order != options.filename_order {
-                    if let Err(e) = options.set_filename_order(order) {
+                ui.checkbox(&mut include_isbn, "Include ISBN when available");
+                if order != options.filename_order || include_isbn != options.filename_isbn {
+                    if let Err(e) = options.set_filename_format(order, include_isbn) {
                         self.message = format!("Could not save filename format: {e}");
                     }
                 }
                 let checked = draft.values.checked(&draft.old, pdf);
                 let valid = checked.is_ok();
                 let suggested = checked.and_then(|m| {
-                    editing::filename(&m.values, extension(path)?, options.filename_order)
+                    editing::filename_with_isbn(
+                        &m.values,
+                        extension(path)?,
+                        options.filename_order,
+                        options.filename_isbn,
+                    )
                 });
                 let mut occupied = false;
                 if let Ok(name) = &suggested {
@@ -506,40 +554,14 @@ impl Editor {
                     let copy = ui
                         .add_enabled(valid, egui::Button::new("Save edited copy…"))
                         .clicked();
-                    if apply || copy {
-                        let dest = if apply {
-                            Some(path.to_owned())
-                        } else {
-                            let name = suggested
-                                .as_ref()
-                                .ok()
-                                .map(|n| path.with_file_name(n))
-                                .unwrap_or_else(|| path.to_owned());
-                            tinyfiledialogs::save_file_dialog(
-                                "Save edited copy",
-                                &name.to_string_lossy(),
-                            )
-                            .map(PathBuf::from)
-                        };
-                        if let Some(dest) = dest {
-                            let (old, new, stamp) = (
-                                draft.old.clone(),
-                                draft.values.clone(),
-                                draft.revision.clone(),
-                            );
-                            let (source, state) = (path.to_owned(), state.to_owned());
-                            self.saving = Some(task(ctx, move || {
-                                write_copy(
-                                    &source,
-                                    &dest,
-                                    &old,
-                                    &new,
-                                    &stamp,
-                                    apply.then_some(state.as_path()),
-                                )?;
-                                Ok((dest, apply))
-                            }));
-                        }
+                    if apply {
+                        self.saving = Some(draft.save(ctx, path, path.to_owned(), Some(state)));
+                    } else if copy {
+                        self.copy = Some(CopyDestination::new(
+                            path,
+                            suggested.as_deref().ok(),
+                            occupied,
+                        ));
                     }
                     if let Ok(name) = suggested {
                         let dest = path.with_file_name(name);

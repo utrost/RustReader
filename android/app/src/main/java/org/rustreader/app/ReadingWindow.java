@@ -174,6 +174,17 @@ final class ReadingWindow {
         .setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
   }
 
+  static void fitInputDialog(Activity activity, AlertDialog dialog) {
+    fitDialog(activity, dialog);
+    if (shortDisplay(activity)) {
+      // Resizing a short dialog above the keyboard can hide the active field
+      // and drop its input connection. Keep the field in view while typing.
+      dialog
+          .getWindow()
+          .setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+    }
+  }
+
   boolean copyWithSource() {
     return copyWithSource(activity);
   }

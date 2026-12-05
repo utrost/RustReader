@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub struct Options {
     pub copy_with_source: bool,
     pub filename_order: FilenameOrder,
+    pub filename_isbn: bool,
     crop_resolution: Option<u16>,
     pub ocr: crate::ocr_engine::Config,
 }
@@ -48,8 +49,11 @@ impl Options {
         self.crop_resolution = Some(value);
         self.update(|opts| opts.crop_resolution = Some(value))
     }
-    pub fn set_filename_order(&mut self, order: FilenameOrder) -> io::Result<()> {
-        self.update(|opts| opts.filename_order = order)
+    pub fn set_filename_format(&mut self, order: FilenameOrder, isbn: bool) -> io::Result<()> {
+        self.update(|opts| {
+            opts.filename_order = order;
+            opts.filename_isbn = isbn;
+        })
     }
 
     pub fn ocr_setup(&mut self, ui: &mut egui::Ui) -> io::Result<()> {

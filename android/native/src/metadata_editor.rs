@@ -51,6 +51,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_metadataFilename(
     old: JString,
     new: JString,
     order: jint,
+    include_isbn: jboolean,
 ) -> jstring {
     let result = (|| {
         let old = fields(&mut env, old)?;
@@ -62,11 +63,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_metadataFilename(
             2 => editing::FilenameOrder::Title,
             _ => return Err("Unknown filename format.".into()),
         };
-        let name = editing::filename(
+        let Ok(name) = editing::filename_with_isbn(
             &checked.values,
             if pdf != 0 { "pdf" } else { "epub" },
             order,
-        )?;
+            include_isbn != 0,
+        ) else {
+            // The metadata is valid. The system picker can still name an edited copy.
+            return Ok(std::ptr::null_mut());
+        };
         env.new_string(name)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())

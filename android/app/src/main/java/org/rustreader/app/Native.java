@@ -48,8 +48,9 @@ final class Native {
 
   static native String metadataChanges(boolean pdf, String old, String values) throws IOException;
 
-  static native String metadataFilename(boolean pdf, String old, String values, int order)
-      throws IOException;
+  /** Null when valid metadata cannot supply a filename. Invalid edits throw IOException. */
+  static native String metadataFilename(
+      boolean pdf, String old, String values, int order, boolean includeIsbn) throws IOException;
 
   static native void saveEditedBook(int fd, boolean pdf, String old, String values, String output)
       throws IOException;
