@@ -124,6 +124,12 @@ Press **F6** to switch between the page and the toolbar. Tab visits controls, Le
 
 ## Offline OCR in the development build
 
+The separate device benchmark kit includes a clipboard recipient. Copy a PDF region as an image, launch the recipient with the command below, then tap **Paste RustReader image**. It displays the decoded PNG and its pixel dimensions so you can check the crop on a tablet.
+
+```sh
+adb shell am start -n org.rustreader.benchmark/org.rustreader.app.PasteImage
+```
+
 Open **Extract content → Recognize scanned pages**, choose the physical page range and select English or German. The current page is selected initially. **Keep reading** lets recognition continue while the book is open. Find highlights the recognized words, and saved pages remain searchable after a process restart for the same file revision. Closing the document cancels the job. The app copies the chosen language model to private storage on first use.
 
 The build downloads and checksums Tesseract4Android 4.9.0 and the two fast language models. Runtime OCR works offline. The APK includes the OCR component licenses under `assets/notices`. [OCR engine](https://github.com/adaptech-cz/Tesseract4Android) · [Language models](https://github.com/tesseract-ocr/tessdata_fast)
