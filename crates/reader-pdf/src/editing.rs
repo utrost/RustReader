@@ -1,5 +1,5 @@
 //! Write an incremental PDF revision, retaining the original page streams and object numbers.
-mod credits;
+mod xmp_list;
 
 use crate::{input::Input, metadata::text, Result};
 use otf_pdf_syntax::{
@@ -183,8 +183,10 @@ impl Data {
         });
         let values = Metadata {
             values,
-            creators: credits::read(&doc, "creator"),
-            contributors: credits::read(&doc, "contributor"),
+            subjects: xmp_list::read_terms(&doc, "subject"),
+            languages: xmp_list::read_terms(&doc, "language"),
+            creators: xmp_list::read_credits(&doc, "creator"),
+            contributors: xmp_list::read_credits(&doc, "contributor"),
         };
         Ok(Self {
             file,
@@ -320,13 +322,15 @@ pub fn write_pdf(
             change_xmp(&mut xml, i, &new[i])?;
         }
     }
-    credits::change(&mut xml, "creator", &before.creators, &checked.creators)?;
-    credits::change(
+    xmp_list::change_credits(&mut xml, "creator", &before.creators, &checked.creators)?;
+    xmp_list::change_credits(
         &mut xml,
         "contributor",
         &before.contributors,
         &checked.contributors,
     )?;
+    xmp_list::change_terms(&mut xml, "subject", &before.subjects, &checked.subjects)?;
+    xmp_list::change_terms(&mut xml, "language", &before.languages, &checked.languages)?;
     edit::xml_doc(&xml)?;
     let size = file
         .trailer()

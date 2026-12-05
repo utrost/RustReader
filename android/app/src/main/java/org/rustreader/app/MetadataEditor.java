@@ -98,6 +98,10 @@ final class MetadataEditor {
       inputs[i] = field;
     }
     ContributorFields credits = new ContributorFields(activity, form, metadata, pdf);
+    TermFields languages =
+        new TermFields(form, "Languages", "Language", metadata.optJSONArray("languages"));
+    TermFields subjects =
+        new TermFields(form, "Subjects", "Subject", metadata.optJSONArray("subjects"));
     final String[] formats = {"Title - Author (Year)", "Author - Title (Year)", "Title (Year)"};
     android.content.SharedPreferences prefs = Positions.app(activity);
     final int[] order = {
@@ -141,12 +145,15 @@ final class MetadataEditor {
                 format.setText("Filename format · " + formats[order[0]]);
                 try {
                   String name =
-                      Native.metadataFilename(pdf, old, credits.metadata(inputs), order[0]);
+                      Native.metadataFilename(
+                          pdf, old, credits.metadata(inputs, subjects, languages), order[0]);
                   preview.setText("Suggested filename\n" + name);
                   save.setEnabled(true);
                   rename.setEnabled(
                       canRename
                           && !credits.changed()
+                          && !subjects.changed()
+                          && !languages.changed()
                           && unchanged(fields, inputs)
                           && !name.equals(currentName));
                 } catch (IOException e) {
@@ -171,17 +178,9 @@ final class MetadataEditor {
                       .setNegativeButton("Cancel", null)
                       .show());
           credits.onChange(update);
-          for (EditText input : inputs)
-            input.addTextChangedListener(
-                new TextWatcher() {
-                  public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-                  public void onTextChanged(CharSequence s, int start, int before, int count) {
-                    update.run();
-                  }
-
-                  public void afterTextChanged(Editable e) {}
-                });
+          subjects.onChange(update);
+          languages.onChange(update);
+          for (EditText input : inputs) watch(input, update);
           update.run();
           rename.setOnClickListener(
               v -> {
@@ -261,7 +260,7 @@ final class MetadataEditor {
               });
           save.setOnClickListener(
               v -> {
-                String changed = credits.metadata(inputs);
+                String changed = credits.metadata(inputs, subjects, languages);
                 try {
                   String name = Native.metadataFilename(pdf, old, changed, order[0]);
                   scroll.setVisibility(View.GONE);
@@ -301,6 +300,19 @@ final class MetadataEditor {
               });
         });
     dialog.show();
+  }
+
+  static void watch(EditText field, Runnable update) {
+    field.addTextChangedListener(
+        new TextWatcher() {
+          public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+
+          public void onTextChanged(CharSequence value, int start, int before, int count) {
+            update.run();
+          }
+
+          public void afterTextChanged(Editable value) {}
+        });
   }
 
   private static boolean unchanged(JSONArray original, EditText[] inputs) {

@@ -8,6 +8,9 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter};
 
+mod terms;
+pub use terms::{Term, TermChanges};
+
 pub type Values = [String; 5];
 /// One source credit is one name, including any punctuation within it.
 /// Existing EPUB roles are retained even when the name changes.
@@ -24,11 +27,20 @@ pub struct Metadata {
     /// EPUB keeps the primary creator in the Author field. PDF keeps every XMP creator here.
     pub creators: Vec<Credit>,
     pub contributors: Vec<Credit>,
+    #[serde(default)]
+    pub subjects: Vec<Term>,
+    #[serde(default)]
+    pub languages: Vec<Term>,
 }
 
 impl Metadata {
     pub fn checked(&self, old: &Self, pdf: bool) -> Result<Self> {
         validate(&old.values, &self.values)?;
+        TermChanges::new(&old.subjects, &self.subjects, "subject")?;
+        TermChanges::new(&old.languages, &self.languages, "language")?;
+        if !pdf && !old.languages.is_empty() && self.languages.is_empty() {
+            return Err("Keep at least one language in the EPUB package.".into());
+        }
         for (original, edited) in [
             (&old.creators, &self.creators),
             (&old.contributors, &self.contributors),
@@ -94,6 +106,18 @@ impl Metadata {
         verify(&self.values, &expected.values)?;
         if self.creators != expected.creators || self.contributors != expected.contributors {
             return Err("The saved contributors could not be verified.".into());
+        }
+        for (saved, wanted) in [
+            (&self.subjects, &expected.subjects),
+            (&self.languages, &expected.languages),
+        ] {
+            if !saved
+                .iter()
+                .map(|t| &t.value)
+                .eq(wanted.iter().map(|t| &t.value))
+            {
+                return Err("The saved languages or subjects could not be verified.".into());
+            }
         }
         Ok(())
     }
@@ -544,6 +568,8 @@ fn parse_fields(xml: &str) -> Result<(Metadata, bool)> {
     Ok((
         Metadata {
             values,
+            subjects: terms::epub_read(meta, "subject"),
+            languages: terms::epub_read(meta, "language"),
             creators: epub_credits(meta, "creator"),
             contributors: epub_credits(meta, "contributor"),
         },
@@ -626,6 +652,8 @@ pub fn write_epub(
         apply(&mut xml, vec![patch]);
     }
     change_epub_credits(&mut xml, before, &checked)?;
+    terms::epub_change(&mut xml, "subject", &before.subjects, &checked.subjects)?;
+    terms::epub_change(&mut xml, "language", &before.languages, &checked.languages)?;
     let doc = xml_doc(&xml)?;
     if doc
         .root_element()

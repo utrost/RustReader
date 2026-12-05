@@ -56,7 +56,47 @@ fn slots<'a>(doc: &'a Document<'a>, tag: &str) -> Vec<Slot<'a>> {
     }
     result
 }
-pub(super) fn read(doc: &Document<'_>, tag: &str) -> Vec<Credit> {
+pub(super) fn read_terms(doc: &Document<'_>, tag: &str) -> Vec<edit::Term> {
+    edit::Term::from_values(slots(doc, tag).iter().map(Slot::name))
+}
+
+pub(super) fn change_terms(
+    xml: &mut String,
+    tag: &str,
+    old: &[edit::Term],
+    new: &[edit::Term],
+) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    let changes = edit::TermChanges::new(old, new, tag)?;
+    let doc = edit::xml_doc(xml)?;
+    let sources = slots(&doc, tag);
+    if sources.len() != old.len() {
+        return Err(format!("The PDF {tag} list changed. Reopen the editor."));
+    }
+    let mut patches = Vec::new();
+    for ((slot, before), after) in sources.iter().zip(old).zip(changes.retained) {
+        match after {
+            Some(value) if value != before.value => patches.push(slot.patch(xml, value)?),
+            None => {
+                let range = match slot {
+                    Slot::Element(n) => n.range(),
+                    Slot::Attribute(a) => a.range(),
+                };
+                patches.push((range, String::new()));
+            }
+            _ => {}
+        }
+    }
+    edit::apply(xml, patches);
+    if !changes.added.is_empty() {
+        append(xml, tag, changes.added.into_iter())?;
+    }
+    Ok(())
+}
+
+pub(super) fn read_credits(doc: &Document<'_>, tag: &str) -> Vec<Credit> {
     slots(doc, tag)
         .into_iter()
         .map(|slot| Credit {
@@ -66,7 +106,12 @@ pub(super) fn read(doc: &Document<'_>, tag: &str) -> Vec<Credit> {
         .collect()
 }
 
-pub(super) fn change(xml: &mut String, tag: &str, old: &[Credit], new: &[Credit]) -> Result<()> {
+pub(super) fn change_credits(
+    xml: &mut String,
+    tag: &str,
+    old: &[Credit],
+    new: &[Credit],
+) -> Result<()> {
     if old == new {
         return Ok(());
     }
@@ -83,12 +128,12 @@ pub(super) fn change(xml: &mut String, tag: &str, old: &[Credit], new: &[Credit]
     }
     edit::apply(xml, patches);
     if new.len() > old.len() {
-        append(xml, tag, &new[old.len()..])?;
+        append(xml, tag, new[old.len()..].iter().map(|p| p.name.as_str()))?;
     }
     Ok(())
 }
 
-fn append(xml: &mut String, tag: &str, added: &[Credit]) -> Result<()> {
+fn append<'a>(xml: &mut String, tag: &str, added: impl Iterator<Item = &'a str>) -> Result<()> {
     let doc = edit::xml_doc(xml)?;
     let rdf = doc
         .descendants()
@@ -99,7 +144,7 @@ fn append(xml: &mut String, tag: &str, added: &[Credit]) -> Result<()> {
     for name in added {
         entries.push_str(&format!(
             r#"<rdf:li xmlns:rdf="{RDF}">{}</rdf:li>"#,
-            edit::escape(&name.name)
+            edit::escape(name)
         ));
     }
     let list = if tag == "creator" { "Seq" } else { "Bag" };
@@ -159,6 +204,46 @@ mod tests {
         }
     }
     #[test]
+    fn subject_edits_preserve_item_identity_and_independent_keyword_properties() {
+        let mut xml = format!(
+            r##"<r:RDF xmlns:r="{RDF}" xmlns:d="{DC}" xmlns:p="http://ns.adobe.com/pdf/1.3/"><r:Description d:language="eng"><d:subject><r:Bag><r:li xml:lang="en">English, social aspects</r:li><r:li>Remove me</r:li><r:li>English, social aspects</r:li></r:Bag></d:subject><p:Keywords>Pages: 257&#10;Date: 2008-06-30</p:Keywords></r:Description></r:RDF>"##
+        );
+        let old = read_terms(&edit::xml_doc(&xml).unwrap(), "subject");
+        let mut keep = vec![
+            old[0].clone(),
+            old[2].clone(),
+            edit::Term {
+                source: None,
+                value: "Communication & Culture".into(),
+            },
+        ];
+        keep[0].value = "English, history".into();
+        change_terms(&mut xml, "subject", &old, &keep).unwrap();
+        let lang = read_terms(&edit::xml_doc(&xml).unwrap(), "language");
+        let mut more = lang.clone();
+        more.push(edit::Term {
+            source: None,
+            value: "de".into(),
+        });
+        change_terms(&mut xml, "language", &lang, &more).unwrap();
+        let doc = edit::xml_doc(&xml).unwrap();
+        assert_eq!(
+            read_terms(&doc, "subject")
+                .iter()
+                .map(|t| t.value.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "English, history",
+                "English, social aspects",
+                "Communication & Culture"
+            ]
+        );
+        assert_eq!(read_terms(&doc, "language").len(), 2);
+        assert!(xml.contains(r#"<r:li xml:lang="en">English, history</r:li>"#));
+        assert!(xml.contains("<p:Keywords>Pages: 257&#10;Date: 2008-06-30</p:Keywords>"));
+    }
+
+    #[test]
     fn append_and_edit_credits_keep_order_punctuation_and_qualifiers() {
         for (attr, inner) in [
             (
@@ -171,14 +256,14 @@ mod tests {
             let mut xml = format!(
                 r#"<r:RDF xmlns:r="{RDF}" xmlns:d="{DC}"><r:Description {attr}>{inner}<d:subject>Original subject</d:subject></r:Description></r:RDF>"#
             );
-            let old = read(&edit::xml_doc(&xml).unwrap(), "creator");
+            let old = read_credits(&edit::xml_doc(&xml).unwrap(), "creator");
             assert_eq!(old, vec![person("Ana Luís,R. Otero")]);
             let new = vec![person("Editorial & Co."), person("L. Meyer")];
-            change(&mut xml, "creator", &old, &new).unwrap();
-            change(&mut xml, "contributor", &[], &[person("Translator")]).unwrap();
+            change_credits(&mut xml, "creator", &old, &new).unwrap();
+            change_credits(&mut xml, "contributor", &[], &[person("Translator")]).unwrap();
             let doc = edit::xml_doc(&xml).unwrap();
-            assert_eq!(read(&doc, "creator"), new);
-            assert_eq!(read(&doc, "contributor"), [person("Translator")]);
+            assert_eq!(read_credits(&doc, "creator"), new);
+            assert_eq!(read_credits(&doc, "contributor"), [person("Translator")]);
             assert!(xml.contains("<d:subject>Original subject</d:subject>"));
             if inner.contains("xml:lang") {
                 assert!(xml.contains(r#"xml:lang="de""#))
@@ -190,11 +275,11 @@ mod tests {
         let mut xml = format!(
             r#"<r:RDF xmlns:r="{RDF}" xmlns:d="{DC}"><r:Description><d:creator r:parseType="Resource"><r:value>Person</r:value></d:creator></r:Description></r:RDF>"#
         );
-        assert!(read(&edit::xml_doc(&xml).unwrap(), "creator").is_empty());
-        change(&mut xml, "contributor", &[], &[person("A. Reader")]).unwrap();
+        assert!(read_credits(&edit::xml_doc(&xml).unwrap(), "creator").is_empty());
+        change_credits(&mut xml, "contributor", &[], &[person("A. Reader")]).unwrap();
         assert!(xml.contains(
             r#"<d:creator r:parseType="Resource"><r:value>Person</r:value></d:creator>"#
         ));
-        assert!(change(&mut xml, "creator", &[], &[person("Other")]).is_err());
+        assert!(change_credits(&mut xml, "creator", &[], &[person("Other")]).is_err());
     }
 }

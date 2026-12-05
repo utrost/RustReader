@@ -130,7 +130,7 @@ Press **F6** to switch between the page and the toolbar. Tab visits controls, Le
 
 ## Edit metadata in the development build
 
-Open **Book details → Edit metadata**. Expand **Contributors** to edit an individual credit or add a creator or contributor. In an EPUB you can add an editor or translator with its role. **Filename format** switches between title-first, author-first and title-only previews. **Save edited copy** opens the Android file picker. A writable provider that supports renaming also offers **Rename open file**. If the provider changes the document URI, select the renamed book when prompted to retain access after a restart.
+Open **Book details → Edit metadata**. Expand **Contributors** to edit an individual credit or add a creator or contributor. In an EPUB you can add an editor or translator with its role. Expand **Languages** or **Subjects** to add, change or remove individual entries. Cancelling the system save picker brings you back to your draft. **Filename format** switches between title-first, author-first and title-only previews. **Save edited copy** opens the Android file picker. A writable provider that supports renaming also offers **Rename open file**. If the provider changes the document URI, select the renamed book when prompted to retain access after a restart.
 
 ## Crop a PDF page in the development build
 

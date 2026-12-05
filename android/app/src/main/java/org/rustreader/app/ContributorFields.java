@@ -2,7 +2,6 @@ package org.rustreader.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.text.*;
 import android.view.View;
 import android.widget.*;
 import java.util.ArrayList;
@@ -120,16 +119,11 @@ final class ContributorFields {
       label.setLabelFor(field.getId());
       field.setText(person.name);
       row.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
-      field.addTextChangedListener(
-          new TextWatcher() {
-            public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
-
-            public void onTextChanged(CharSequence value, int start, int before, int count) {
-              person.name = value.toString();
-              changed.run();
-            }
-
-            public void afterTextChanged(Editable value) {}
+      MetadataEditor.watch(
+          field,
+          () -> {
+            person.name = field.getText().toString();
+            changed.run();
           });
       if (person.original == null) {
         Button remove = new Button(activity);
@@ -158,12 +152,14 @@ final class ContributorFields {
     return array;
   }
 
-  String metadata(EditText[] inputs) {
+  String metadata(EditText[] inputs, TermFields subjects, TermFields languages) {
     JSONArray values = new JSONArray();
     for (EditText field : inputs) values.put(field.getText().toString());
     try {
       return new JSONObject()
           .put("values", values)
+          .put("subjects", subjects.encode())
+          .put("languages", languages.encode())
           .put("creators", encode(creators))
           .put("contributors", encode(contributors))
           .toString();

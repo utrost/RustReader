@@ -1,7 +1,7 @@
 use crate::pdf_navigation::task;
 use eframe::egui;
 use reader_core::{
-    editing::{self, Credit, FilenameOrder, Metadata, LABELS},
+    editing::{self, Credit, FilenameOrder, Metadata, Term, LABELS},
     Result,
 };
 use std::{
@@ -195,6 +195,54 @@ fn contributors(ui: &mut egui::Ui, draft: &mut Draft, pdf: bool) {
     });
 }
 
+fn terms(ui: &mut egui::Ui, list: &mut Vec<Term>, label: &str, singular: &str) {
+    egui::CollapsingHeader::new(format!("{label} ({})", list.len()))
+        .id_salt(label)
+        .show(ui, |ui| {
+            let mut remove = None;
+            let mut focus = None;
+            for (i, term) in list.iter_mut().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        let caption = ui.label(format!("{singular} {}", i + 1));
+                        let width = (ui.available_width() - 70.).max(60.);
+                        let input = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut term.value)
+                                    .id_salt("value")
+                                    .desired_width(width),
+                            )
+                            .labelled_by(caption.id);
+                        focus = Some(input.id);
+                        if ui
+                            .button("Remove")
+                            .on_hover_text(format!("Remove {singular} {}", i + 1))
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                list.remove(i);
+            }
+            let add = ui.button(format!("Add {singular}"));
+            let focus_key = ui.make_persistent_id("focus added field");
+            if add.clicked() {
+                list.push(Term::default());
+                ui.data_mut(|d| d.insert_temp(focus_key, true));
+            } else if ui
+                .data_mut(|d| d.remove_temp::<bool>(focus_key))
+                .unwrap_or(false)
+            {
+                if let Some(id) = focus {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+        });
+}
+
 struct DestinationCheck {
     path: PathBuf,
     since: std::time::Instant,
@@ -352,6 +400,8 @@ impl Editor {
                                 }
                             });
                         contributors(ui, draft, pdf);
+                        terms(ui, &mut draft.values.languages, "Languages", "language");
+                        terms(ui, &mut draft.values.subjects, "Subjects", "subject");
                     });
                 ui.separator();
                 let mut order = options.filename_order;
@@ -506,6 +556,20 @@ mod tests {
             fields.contributors.push(Credit {
                 name: "Additional credit".into(),
                 role: if pdf { String::new() } else { "trl".into() },
+            });
+            if let Some(first) = fields.subjects.first_mut() {
+                first.value = "Verification, subject".into();
+            }
+            if fields.subjects.len() > 2 {
+                fields.subjects.remove(1);
+            }
+            fields.subjects.push(Term {
+                source: None,
+                value: "Edition & text".into(),
+            });
+            fields.languages.push(Term {
+                source: None,
+                value: "de-CH".into(),
             });
             fields.values[editing::TITLE] = "Edited verification title".into();
             fields.values[editing::PUBLISHER] = "Test Verlag".into();

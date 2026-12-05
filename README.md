@@ -70,7 +70,7 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 
-**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Switch the filename preview between author-first, title-first and title-only formats. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
+**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Switch the filename preview between author-first, title-first and title-only formats. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
 
 ## Reading tools in 0.3.0
 
