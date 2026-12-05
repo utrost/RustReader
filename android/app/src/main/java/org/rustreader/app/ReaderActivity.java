@@ -19,6 +19,9 @@ import org.json.*;
 public final class ReaderActivity extends Activity
     implements ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
+  private ReaderToolbar toolbar;
+  private EpubSelection extended;
+  private BookSearch search = new BookSearch();
   private Bookmarks marks;
   private FileExport export;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -54,30 +57,36 @@ public final class ReaderActivity extends Activity
               insets.getSystemWindowInsetBottom());
           return insets;
         });
-    LinearLayout bar = new LinearLayout(this);
-    button(bar, "Open", v -> pick());
-    controls.add(button(bar, "Contents", v -> contents()));
-    controls.add(button(bar, "Aa", v -> typeSize()));
-    controls.add(button(bar, "Find", v -> findInBook()));
-    controls.add(button(bar, "More", v -> more()));
-    android.widget.HorizontalScrollView toolbar = new android.widget.HorizontalScrollView(this);
-    toolbar.setHorizontalScrollBarEnabled(false);
-    toolbar.addView(bar);
+    toolbar = new ReaderToolbar(this);
+    toolbar.add("Open", "Open book", 0, this::pick);
+    controls.add(toolbar.add("Contents", "Contents", 3, this::contents));
+    controls.add(toolbar.add("Find", "Find in book", 1, this::findInBook));
+    controls.add(toolbar.add("Extract", "Extract content", 2, this::extractContent));
+    controls.add(toolbar.add("Aa", "Appearance", 4, this::typeSize));
+    controls.add(toolbar.add("Book details", "Book details", 5, this::details));
+    toolbar.more(this::more);
     root.addView(toolbar);
     page = new ReadingPage(this, this);
     root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+    Button cancelSelection = new Button(this);
+    extended = new EpubSelection(this, cancelSelection);
+    root.addView(cancelSelection);
     LinearLayout footer = new LinearLayout(this);
-    returnButton = button(footer, "Back", v -> returnToPlace());
+    returnButton = button(footer, "Back", this::returnToPlace);
     returnButton.setContentDescription("Back to reading position");
     controls.add(returnButton);
-    controls.add(button(footer, "‹", v -> turn(false)));
+    Button previousPage = button(footer, "‹", () -> turn(false));
+    previousPage.setContentDescription("Previous page");
+    controls.add(previousPage);
     status = new TextView(this);
     status.setGravity(Gravity.CENTER);
     footer.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-    controls.add(button(footer, "›", v -> turn(true)));
+    Button next = button(footer, "›", () -> turn(true));
+    next.setContentDescription("Next page");
+    controls.add(next);
     root.addView(footer);
     setContentView(root);
-    window = new ReadingWindow(this, bar, footer, page, this);
+    window = new ReadingWindow(this, toolbar, footer, page, this);
     setReady(false);
     status.setText("Open an EPUB, PDF or comic");
     Uri initial = getIntent().getData();
@@ -94,11 +103,14 @@ public final class ReaderActivity extends Activity
       Uri readable = DocumentAccess.readableHandle(this, initial);
       if (readable != null) open(readable);
       else {
+        final Uri previous = initial;
         status.setText("Select the book again to restore your place");
         new AlertDialog.Builder(this)
             .setTitle("File access expired")
             .setMessage("Select the book again to return to your saved place.")
-            .setPositiveButton("Open", (dialog, which) -> pick())
+            .setPositiveButton(
+                "Open",
+                (dialog, which) -> startActivityForResult(DocumentAccess.picker(previous), 1))
             .setNegativeButton("Cancel", null)
             .show();
       }
@@ -112,15 +124,8 @@ public final class ReaderActivity extends Activity
     if (intent.getData() != null) open(intent.getData());
   }
 
-  private Button button(LinearLayout row, String label, View.OnClickListener action) {
-    Button b = new Button(this);
-    b.setText(label);
-    b.setAllCaps(false);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
-    b.setOnClickListener(action);
+  private Button button(LinearLayout row, String label, Runnable action) {
+    Button b = ReadingWindow.control(this, label, action);
     row.addView(b);
     return b;
   }
@@ -189,6 +194,7 @@ public final class ReaderActivity extends Activity
   }
 
   private void open(Uri selected) {
+    export.cancelRange();
     save();
     int token = ++generation;
     loading = true;
@@ -210,14 +216,14 @@ public final class ReaderActivity extends Activity
                     startActivity(
                         new Intent(this, FixedActivity.class)
                             .setData(selected)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                            .addFlags(DocumentAccess.grantedFlags(this, selected)));
                   });
               return;
             }
             final String key;
             try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected, false)) {
               key = DocumentAccess.positionKey(this, selected, fd);
-              handle = Native.open(fd.getFd());
+              handle = Native.open(fd.getFd(), key, getCacheDir().getAbsolutePath());
             }
             final SharedPreferences restored = Positions.book(this, key);
             JSONObject outline = new JSONObject(Native.outline(handle));
@@ -231,6 +237,8 @@ public final class ReaderActivity extends Activity
                   if (uri != null && !key.equals(identity)) history.clear();
                   release(book);
                   book = opened;
+                  search = new BookSearch();
+                  extended.clear();
                   progressIndex = null;
                   uri = selected;
                   identity = key;
@@ -242,6 +250,7 @@ public final class ReaderActivity extends Activity
                   chapters = outline.optJSONArray("chapters");
                   contents = outline.optJSONArray("contents");
                   fields = outline.optJSONArray("fields");
+                  toolbar.title(bookTitle());
                   String spine = position.getString("spine", "");
                   int target = 0;
                   for (int i = 0; i < chapters.length(); i++)
@@ -459,6 +468,10 @@ public final class ReaderActivity extends Activity
 
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
+    if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && extended != null && extended.active()) {
+      if (event.getAction() == KeyEvent.ACTION_UP) extended.clear();
+      return true;
+    }
     if (window != null && window.key(event, book != 0 && !loading)) return true;
     return super.dispatchKeyEvent(event);
   }
@@ -487,6 +500,27 @@ public final class ReaderActivity extends Activity
         .put(offset)
         .put(figure)
         .put(page.reference(section.optString(1), offset, figure));
+  }
+
+  @Override
+  public String extendAction() {
+    return extended.action();
+  }
+
+  @Override
+  public void extend(int start, int end) {
+    if (loading || book == 0) return;
+    long id = book;
+    extended.select(
+        chapter,
+        start,
+        end,
+        worker,
+        id,
+        displayName,
+        marks,
+        window,
+        () -> book == id && !isFinishing() && !isDestroyed());
   }
 
   @Override
@@ -551,7 +585,8 @@ public final class ReaderActivity extends Activity
 
   @Override
   public void onBackPressed() {
-    if (window != null && window.hidden()) window.toggle();
+    if (extended != null && extended.active()) extended.clear();
+    else if (window != null && window.hidden()) window.toggle();
     else if (!loading && !history.isEmpty()) returnToPlace();
     else super.onBackPressed();
   }
@@ -562,13 +597,24 @@ public final class ReaderActivity extends Activity
     load(last[0], last[1], last[2], 0);
   }
 
+  @Override
+  public void findSelection(String quote) {
+    if (book != 0 && search.seed(this, quote)) findInBook();
+  }
+
   private void findInBook() {
+    stepSearch(0);
+  }
+
+  @Override
+  public void stepSearch(int direction) {
     long handle = book;
     int token = generation;
-    BookSearch.prompt(
+    search.open(
         this,
         worker,
-        "Find in book",
+        displayName,
+        identity,
         "Chapter",
         chapters.length(),
         chapter,
@@ -578,14 +624,40 @@ public final class ReaderActivity extends Activity
         (section, start, end) -> {
           remember();
           load(section, start, -1, 0, "", end);
+        },
+        direction);
+  }
+
+  private void editMetadata() {
+    Uri before = uri;
+    MetadataEditor.open(
+        this,
+        worker,
+        before,
+        false,
+        export,
+        (updated, name) -> {
+          if (!before.equals(uri)) return;
+          uri = updated;
+          displayName = name;
+          toolbar.title(bookTitle());
+          if (before.toString().equals(prefs.getString("last", "")))
+            prefs.edit().putString("last", updated.toString()).apply();
+          setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
         });
+  }
+
+  @Override
+  public void exportRange() {
+    if (book != 0) export.range(displayName, book, false, chapter, chapters.length(), window);
   }
 
   private void extractContent() {
     final long handle = book;
     final int section = chapter;
     String[] captions = page.captions();
-    String[] items = new String[captions.length + 1];
+    String[] items = new String[captions.length + 2];
+    items[items.length - 1] = export.rangeAction(false);
     items[0] = "Save chapter text";
     for (int i = 0; i < captions.length; i++)
       items[i + 1] = "Save illustration " + (i + 1) + " · " + captions[i];
@@ -594,6 +666,10 @@ public final class ReaderActivity extends Activity
         .setItems(
             items,
             (d, i) -> {
+              if (i == items.length - 1) {
+                exportRange();
+                return;
+              }
               String name = "Chapter " + (section + 1) + (i == 0 ? "" : " illustration " + i);
               export.extract(
                   worker,
@@ -630,61 +706,40 @@ public final class ReaderActivity extends Activity
     contents();
   }
 
+  private String bookTitle() {
+    return BookDetails.title(fields, displayName);
+  }
+
+  private void details() {
+    BookDetails.show(
+        this,
+        displayName,
+        fields,
+        null,
+        () -> export.metadata(worker, uri, displayName, false),
+        this::editMetadata);
+  }
+
   private void more() {
-    ArrayList<String> actions =
-        new ArrayList<>(
-            java.util.Arrays.asList(
-                "Book details",
-                "Page actions",
-                "Keyboard controls",
-                "Find in book",
-                "Extract content",
-                "Hide controls",
-                "Reading options",
-                "Bookmarks",
-                "Notes & highlights"));
-    if (!history.isEmpty()) actions.add("Back to reading position");
-    new AlertDialog.Builder(this)
-        .setItems(
-            actions.toArray(new String[0]),
-            (d, i) -> {
-              switch (actions.get(i)) {
-                case "Page actions":
-                  pageActions();
-                  break;
-                case "Keyboard controls":
-                  window.help();
-                  break;
-                case "Bookmarks":
-                  bookmarks(false);
-                  break;
-                case "Notes & highlights":
-                  bookmarks(true);
-                  break;
-                case "Back to reading position":
-                  returnToPlace();
-                  break;
-                case "Hide controls":
-                  toggleControls();
-                  break;
-                case "Reading options":
-                  window.options();
-                  break;
-                case "Book details":
-                  BookDetails.show(this, displayName, fields, null, () -> export.metadata(worker, uri, displayName, false));
-                  break;
-                case "Extract content":
-                  extractContent();
-                  break;
-                case "Find in book":
-                  findInBook();
-              }
-            })
-        .show();
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    if (book != 0 && !loading) {
+      items.put("Bookmarks", () -> bookmarks(false));
+      items.put("Notes & highlights", () -> bookmarks(true));
+      items.put("Book details", this::details);
+      items.put("Extract content", this::extractContent);
+      items.put("Find in book", this::findInBook);
+      items.put("Page actions", this::pageActions);
+      if (!history.isEmpty()) items.put("Back to reading position", this::returnToPlace);
+      items.put("Hide controls", this::toggleControls);
+    }
+    items.put("Reading options", window::options);
+    items.put("Keyboard controls", window::help);
+    toolbar.showMore(items);
   }
 
   @Override
   protected void onDestroy() {
+    export.cancelRange();
     ++generation;
     ++figureRequest;
     if (marks != null) marks.close();

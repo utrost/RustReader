@@ -7,21 +7,115 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
-  static native long openPdf(int fd, String library) throws IOException;
+  static native float[] pdfPageSize(long id, int page) throws IOException;
 
-  static native String pdfSource(long book, int page, String filename) throws IOException;
+  static native void adjustCrop(
+      float[] original,
+      float fromX,
+      float fromY,
+      float toX,
+      float toY,
+      float radiusX,
+      float radiusY,
+      float[] result);
+
+  static native long openPdf(int fd, String library, String identity, String cache)
+      throws IOException;
+
+  static native String pdfSource(long book, int page, int end, String filename) throws IOException;
 
   static native String epubSource(
       long book, int chapter, int start, int end, int readerPage, int paragraph, String filename)
       throws IOException;
 
-  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output) throws IOException;
+  static native String editableFields(int fd, boolean pdf) throws IOException;
+
+  static native String copySearchResult(
+      long id,
+      boolean pdf,
+      int section,
+      int start,
+      int end,
+      String term,
+      int flags,
+      boolean surrounding,
+      String filename,
+      boolean cite)
+      throws IOException;
+
+  static native String savedSearches(String path, int action, String entry, boolean pdf)
+      throws IOException;
+
+  static native String metadataChanges(boolean pdf, String old, String values) throws IOException;
+
+  /** Null when valid metadata cannot supply a filename. Invalid edits throw IOException. */
+  static native String metadataFilename(
+      boolean pdf, String old, String values, int order, boolean includeIsbn) throws IOException;
+
+  static native void saveEditedBook(int fd, boolean pdf, String old, String values, String output)
+      throws IOException;
+
+  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output)
+      throws IOException;
 
   static native String pdfInfo(long book, boolean contents) throws IOException;
 
   static native String pdfText(long book, int page) throws IOException;
 
   static native int[] imageSizes(long book, int page) throws IOException;
+
+  static native int ocrSource(long book, int page) throws IOException;
+
+  static native void setOcrSource(long book, int page, boolean recognized) throws IOException;
+
+  static native boolean needsOcr(long book, int page, String language, boolean includeEmbedded)
+      throws IOException;
+
+  static native String storeOcr(
+      long book, int page, String layout, String language, boolean includeEmbedded)
+      throws IOException;
+
+  static native String pdfRegion(
+      long book,
+      int page,
+      float left,
+      float top,
+      float right,
+      float bottom,
+      int edge,
+      String output)
+      throws IOException;
+
+  static native String epubQuotation(
+      long book,
+      int chapterA,
+      int startA,
+      int endA,
+      int chapterB,
+      int startB,
+      int endB,
+      String filename,
+      java.util.function.IntPredicate progress)
+      throws IOException;
+
+  static native String readPassage(
+      long book,
+      boolean pdf,
+      int first,
+      int last,
+      String filename,
+      boolean withSource,
+      java.util.function.IntPredicate progress)
+      throws IOException;
+
+  static native void extractRange(
+      long book,
+      boolean pdf,
+      int first,
+      int last,
+      String output,
+      java.util.function.IntPredicate progress)
+      throws IOException;
 
   static native String extractFile(long book, boolean pdf, int section, int item, String output)
       throws IOException;
@@ -32,20 +126,20 @@ final class Native {
 
   static native String pdfLink(long book, int page, float x, float y) throws IOException;
 
-  static native String pdfSelect(long book, int page, float x, float y, float endX, float endY)
+  static native String pdfSelect(
+      long book, int page, float x, float y, int endPage, float endX, float endY)
       throws IOException;
 
-  static native void checkSearch(String term, boolean regex) throws IOException;
+  static native String selectedPhrase(String text) throws IOException;
+
+  static native void checkSearch(String term, int flags) throws IOException;
 
   static native String searchBatch(
-      long book,
-      boolean pdf,
-      int section,
-      String term,
-      boolean regex,
-      int from,
-      int units,
-      int limit)
+      long book, boolean pdf, int section, String term, int flags, int from, int units, int limit)
+      throws IOException;
+
+  static native String neighborMatch(
+      long book, boolean pdf, int section, String term, int flags, int cursor, boolean forward)
       throws IOException;
 
   static native float[] pdfMatch(long book, int page, int start, int end) throws IOException;
@@ -56,7 +150,7 @@ final class Native {
 
   static native byte[] comicPage(long book, int index) throws IOException;
 
-  static native long open(int fd) throws IOException;
+  static native long open(int fd, String identity, String cache) throws IOException;
 
   static native long[] progressIndex(long book) throws IOException;
 

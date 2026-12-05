@@ -7,7 +7,8 @@ tools="$ANDROID_HOME/build-tools/36.0.0"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app" "$work/test" "$work/dex" build
-javac --release 8 -classpath "$sdk" -d "$work/app" app/src/main/java/org/rustreader/app/*.java
+python3 ocr-assets.py "$work" --classes-only
+javac --release 8 -classpath "$sdk:$work/ocr.jar" -d "$work/app" app/src/main/java/org/rustreader/app/*.java
 javac --release 8 -classpath "$sdk:$work/app" -d "$work/test" benchmark/*.java
 jar cf "$work/test.jar" -C "$work/test" .
 jar cf "$work/app.jar" -C "$work/app" .

@@ -1,0 +1,49 @@
+%PDF-1.6
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /Rotate 0 /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [7 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [7 0 R] >>
+endobj
+5 0 obj
+<< /Length 185  >>
+stream
+0 .5 .2 rg 20 65 115 85 re f
+0 0 0 rg BT /F1 10 Tf 20 48 Td (Chart caption) Tj 0 -15 Td (First column) Tj ET
+BT /F1 10 Tf 170 140 Td (Second column) Tj 0 -15 Td (Independent text) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Stamp /Rect [100 95 115 110] /F 4 /AP << /N 8 0 R >> >>
+endobj
+8 0 obj
+<< /Length 23 /Type /XObject /Subtype /Form /BBox [0 0 15 15] /Resources << >> >>
+stream
+1 0 1 rg 0 0 15 15 re f
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000273 00000 n 
+0000000426 00000 n 
+0000000663 00000 n 
+0000000733 00000 n 
+0000000830 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+968
+%%EOF

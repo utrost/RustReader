@@ -17,6 +17,79 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
         &library,
     )
     .unwrap();
+    let chart = Document::from_file(
+        File::open(root.join("tests/fixtures/region-layout.pdf")).unwrap(),
+        &library,
+    )
+    .unwrap();
+    // The stamped annotation overlaps the chart. The other column lies outside the selection.
+    for (page, area) in [(0, [0.04, 0.12, 0.48, 0.91]), (1, [0.09, 0.04, 0.88, 0.48])] {
+        let quote = chart.region_text(page, area).unwrap();
+        assert!(
+            quote.contains("Chart caption")
+                && quote.contains("First column")
+                && !quote.contains("Second column"),
+            "{quote:?}"
+        );
+        for edge in [1024, 4096] {
+            let crop = chart.region(page, area, edge).unwrap();
+            let size =
+                reader_core::extraction::crop::raster_size(chart.page_size(page).unwrap(), edge)
+                    .unwrap();
+            let [l, t, r, b] = reader_core::extraction::crop::pixels(area, size);
+            assert_eq!(
+                [crop.width, crop.height],
+                [(r - l) as usize, (b - t) as usize]
+            );
+            assert!(
+                crop.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]),
+                "Missing annotation on page {page}"
+            );
+            assert!(
+                crop.rgba
+                    .chunks_exact(4)
+                    .any(|p| p[0] < 10 && p[1] > 100 && p[2] < 80),
+                "Missing chart on page {page}"
+            );
+        }
+    }
+    // The scan has a real text header and an image of the body on the same page.
+    let hybrid = Document::from_file(
+        File::open(root.join("tests/fixtures/hybrid-scan.pdf")).unwrap(),
+        &library,
+    )
+    .unwrap();
+    let layers = reader_core::ocr::Pages::default();
+    let mut recognized=reader_core::ocr::Page::from_hocr(r#"<div class="ocr_page" title="bbox 0 0 100 100"><span class="ocrx_word" title="bbox 20 35 65 55">Garten</span></div>"#,"deu").unwrap();
+    recognized.use_for_embedded = Some(true);
+    layers.put(0, recognized);
+    let embedded = hybrid.search_text(0).unwrap();
+    assert_eq!(embedded.trim(), "Survey 01");
+    assert_eq!(layers.text(0, embedded.clone()).as_ref(), "Garten");
+    assert_eq!(
+        hybrid
+            .region_passage(0, [0., 0.2, 0.8, 0.8], &layers)
+            .unwrap(),
+        "Garten"
+    );
+    let selection = hybrid
+        .select_spread((0, [0.25, 0.4]), (0, [0.55, 0.45]), &layers)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.first.text, "Garten");
+    assert_eq!(selection.first.boxes.len(), 1);
+    let mut passage = reader_core::extraction::Passage::default();
+    hybrid
+        .append_passage_page(&mut passage, 0, &layers)
+        .unwrap();
+    assert_eq!(passage.text, "Garten");
+    layers.set_source(0, false).unwrap();
+    assert_eq!(layers.text(0, embedded.clone()).as_ref(), embedded.as_ref());
+    assert!(hybrid
+        .region_passage(0, [0., 0.2, 0.8, 0.8], &layers)
+        .unwrap()
+        .trim()
+        .is_empty());
     assert_eq!(pdf.count, 3);
     assert_eq!(pdf.resolve_page("2").unwrap(), 1);
     assert!(pdf.resolve_page("missing").is_err());
@@ -52,6 +125,22 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     let image = pdf.render(0, 400).unwrap();
     assert_eq!((image.width, image.height), (300, 400));
     assert!(image.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+    let edge = |page, term| {
+        let [l, t, r, b] = pdf.match_bounds(page, term, 0).unwrap()[0];
+        [(l + r) * 0.5, (t + b) * 0.5]
+    };
+    let a = (0, edge(0, "night"));
+    let b = (1, edge(1, "Nordlicht"));
+    for (from, to) in [(a, b), (b, a)] {
+        let selected = pdf
+            .select_spread(from, to, &Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.first_page, 0);
+        assert!(selected.first.text.contains("sky"));
+        assert!(!selected.first.boxes.is_empty());
+        assert!(!selected.second.unwrap().boxes.is_empty());
+    }
     let rotated = pdf.render(2, 600).unwrap();
     let first = pdf.match_bounds(2, "comet", 0).unwrap();
     let second = pdf.match_bounds(2, "comet", 1).unwrap();
@@ -76,6 +165,32 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     for (page, word, occurrence) in [(1, "Nordlicht", 0), (2, "comet", 1)] {
         let bounds = pdf.match_bounds(page, word, occurrence).unwrap()[0];
         let [l, t, r, b] = bounds;
+        let region = [
+            (l - 0.003).max(0.),
+            (t - 0.003).max(0.),
+            (r + 0.003).min(1.),
+            (b + 0.003).min(1.),
+        ];
+        assert!(pdf
+            .region_text(page, region)
+            .unwrap()
+            .to_lowercase()
+            .contains(&word.to_lowercase()));
+        let crop = pdf.region(page, region, 2048).unwrap();
+        let full = pdf.render(page, 2048).unwrap();
+        let (x, y) = (
+            (region[0] * full.width as f32).floor() as usize,
+            (region[1] * full.height as f32).floor() as usize,
+        );
+        for row in 0..crop.height {
+            let start = 4 * ((row + y) * full.width + x);
+            assert_eq!(
+                crop.rgba[row * crop.width * 4..(row + 1) * crop.width * 4],
+                full.rgba[start..start + crop.width * 4]
+            );
+        }
+        assert!(crop.png().unwrap().starts_with(b"\x89PNG"));
+        assert!(pdf.region(page, [0.9, 0.2, 0.1, 0.4], 2048).is_err());
         let (from, to) = if page == 1 {
             (
                 [l + (r - l) * 0.02, (t + b) / 2.],

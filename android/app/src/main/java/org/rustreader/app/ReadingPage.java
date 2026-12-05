@@ -63,6 +63,14 @@ final class ReadingPage extends View {
 
     void copy(int start, int end, String quote);
 
+    default void findSelection(String text) {}
+
+    default String extendAction() {
+      return null;
+    }
+
+    default void extend(int start, int end) {}
+
     void annotate(int offset, String quote, boolean note);
   }
 
@@ -221,17 +229,32 @@ final class ReadingPage extends View {
     highlighted.clear();
     if (chapter != null)
       for (Bookmarks.Entry entry : entries) {
-        if (!entry.place.optString(0).equals(spine) || entry.quote.isEmpty()) continue;
-        int start = entry.place.optInt(1, -1);
-        if (start >= 0
-            && start <= chapter.text.length() - entry.quote.length()
-            && android.text.TextUtils.indexOf(
-                    chapter.text, entry.quote, start, start + entry.quote.length())
-                == start) {
-          highlighted.add(new int[] {start, start + entry.quote.length()});
+        org.json.JSONArray parts = entry.place.optJSONArray(4);
+        if (parts != null) {
+          for (int i = 0; i < parts.length(); i++) {
+            org.json.JSONObject part = parts.optJSONObject(i);
+            if (part == null || !spine.equals(part.optString("spine"))) continue;
+            org.json.JSONObject span = part.optJSONObject("quote");
+            if (span == null) continue;
+            int a = span.optInt("start", -1), b = span.optInt("end", -1);
+            if (a >= 0 && b > a && b <= entry.quote.length()) {
+              addHighlight(part.optInt("offset", -1), entry.quote.substring(a, b));
+            }
+          }
+        } else if (entry.place.optString(0).equals(spine) && !entry.quote.isEmpty()) {
+          addHighlight(entry.place.optInt(1, -1), entry.quote);
         }
       }
     invalidate();
+  }
+
+  private void addHighlight(int start, String quote) {
+    if (start >= 0
+        && start <= chapter.text.length() - quote.length()
+        && android.text.TextUtils.indexOf(chapter.text, quote, start, start + quote.length())
+            == start) {
+      highlighted.add(new int[] {start, start + quote.length()});
+    }
   }
 
   int visibleStart() {
@@ -250,8 +273,11 @@ final class ReadingPage extends View {
     if (activeFigure < 0) {
       actions.text(
           selectedText(start, end),
+          listener.extendAction(),
           (choice, a, b, quote) -> {
             if (choice == PageActions.Action.COPY) listener.copy(base + a, base + b, quote);
+            else if (choice == PageActions.Action.FIND) listener.findSelection(quote);
+            else if (choice == PageActions.Action.EXTEND) listener.extend(base + a, base + b);
             else listener.annotate(base + a, quote, choice == PageActions.Action.NOTE);
           });
       for (ChapterText.Link link : text.getSpans(start, end, ChapterText.Link.class)) {
@@ -270,6 +296,19 @@ final class ReadingPage extends View {
   String selectedText(int start, int end) {
     int base = chapter.blocks[block];
     return chapter.text.subSequence(base + flow.source(start), base + flow.source(end)).toString();
+  }
+
+  void findSelection(String quote) {
+    listener.findSelection(quote);
+  }
+
+  String extendAction() {
+    return listener.extendAction();
+  }
+
+  void extend(int start, int end) {
+    int base = chapter.blocks[block];
+    listener.extend(base + flow.source(start), base + flow.source(end));
   }
 
   void copy(int start, int end, String quote) {

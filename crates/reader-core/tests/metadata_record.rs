@@ -63,7 +63,7 @@ fn editable_isbn_cannot_replace_the_package_identifier() {
         ),
         (
             "package.opf",
-            r#"<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" unique-identifier="bookid"><metadata><dc:title>Original</dc:title><dc:identifier id="bookid">9783843709743</dc:identifier></metadata></package>"#,
+            r#"<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" unique-identifier="bookid"><metadata><dc:title>Original</dc:title><dc:identifier>isbn:9783843709743</dc:identifier><dc:identifier id="bookid">9783843709743</dc:identifier></metadata></package>"#,
         ),
     ] {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
@@ -72,7 +72,7 @@ fn editable_isbn_cannot_replace_the_package_identifier() {
     let file = zip.finish().unwrap();
     let old = read_epub(file.try_clone().unwrap()).unwrap();
     let mut edited = old.clone();
-    edited[ISBN] = "9780062868893".into();
+    edited.values[ISBN] = "9780062868893".into();
     let error = write_epub(
         file.try_clone().unwrap(),
         tempfile::tempfile().unwrap(),
@@ -82,7 +82,7 @@ fn editable_isbn_cannot_replace_the_package_identifier() {
     .unwrap_err();
     assert!(error.contains("primary identifier"));
     edited = old.clone();
-    edited[TITLE] = "Revised".into();
+    edited.values[TITLE] = "Revised".into();
     let mut out = tempfile::tempfile().unwrap();
     write_epub(file, &mut out, &old, &edited).unwrap();
     let rec = epub_record(out, false).unwrap();

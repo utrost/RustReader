@@ -1,17 +1,21 @@
 use eframe::egui;
+pub use reader_core::ocr::Pages as OcrPages;
 use reader_core::search::{excerpt, SearchQuery};
+use reader_core::search_cache::SearchCache;
 use reader_core::{Epub, Result};
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Condvar, Mutex,
     },
 };
 
 pub struct Hit {
+    pub preceding: usize,
+    pub ocr: bool,
     pub section: usize,
     pub range: std::ops::Range<usize>,
     pub count: usize,
@@ -43,15 +47,127 @@ pub fn step(
 
 pub type Hits = Vec<Hit>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissingText {
+    pub count: usize,
+    pub first: usize,
+    pub last: usize,
+}
+impl MissingText {
+    fn page(&mut self, n: usize) {
+        self.first = if self.count == 0 {
+            n
+        } else {
+            self.first.min(n)
+        };
+        self.last = self.last.max(n);
+        self.count += 1;
+    }
+}
+
 #[derive(Default)]
 struct Cancellation {
     cancelled: AtomicBool,
     pdf: Mutex<Option<Child>>,
+    paused: Mutex<bool>,
+    wake: Condvar,
+    scanned: AtomicUsize,
+    missing: Mutex<MissingText>,
+}
+
+impl Cancellation {
+    fn pause(&self, paused: bool) {
+        let mut current = self.paused.lock().unwrap();
+        if *current != paused {
+            *current = paused;
+            if !paused {
+                self.wake.notify_all();
+            }
+        }
+    }
+
+    fn active(&self) -> bool {
+        let guard = self.paused.lock().unwrap();
+        let _guard = self
+            .wake
+            .wait_while(guard, |paused| {
+                *paused && !self.cancelled.load(Ordering::Acquire)
+            })
+            .unwrap();
+        !self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 pub enum Source {
     Epub(Arc<Epub>),
-    Pdf(Option<Arc<Mutex<reader_pdf::Document>>>),
+    Pdf(Option<Arc<Mutex<reader_pdf::Document>>>, OcrPages),
+}
+
+fn cached_text(
+    cache: Option<&SearchCache>,
+    section: usize,
+    extract: impl FnOnce() -> Result<Arc<str>>,
+) -> Result<Arc<str>> {
+    match cache {
+        Some(cache) => cache.text(section, extract),
+        None => extract(),
+    }
+}
+
+impl Source {
+    pub fn from_reader(reader: &crate::Reader) -> Option<Self> {
+        match &reader.doc {
+            crate::Document::Epub(book) => Some(Self::Epub(book.clone())),
+            crate::Document::Pdf(pdf) => Some(Self::Pdf(
+                pdf.engine.clone(),
+                reader.extract.ocr_pages.clone(),
+            )),
+            crate::Document::Comic(_) => None,
+        }
+    }
+
+    pub fn section_text(
+        &self,
+        path: &Path,
+        section: usize,
+        cache: Option<&SearchCache>,
+    ) -> Result<Arc<str>> {
+        match self {
+            Self::Epub(book) => cached_text(cache, section, || book.search_text(section)),
+            Self::Pdf(Some(engine), ocr) => {
+                let text = cached_text(cache, section, || {
+                    engine
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .search_text(section)
+                })?;
+                Ok(ocr.text(section, text))
+            }
+            Self::Pdf(None, _) => poppler_page(path, section),
+        }
+    }
+}
+
+/// Absolute physical pages or spine chapters. Wrap once inside the chosen range.
+#[derive(Clone, Debug)]
+pub struct SearchOrder {
+    pub current: usize,
+    pub range: std::ops::Range<usize>,
+}
+impl SearchOrder {
+    fn ranges(&self, count: usize) -> [std::ops::Range<usize>; 2] {
+        let end = self.range.end.min(count);
+        let start = self.range.start.min(end);
+        let pivot = if (start..end).contains(&self.current) {
+            self.current
+        } else {
+            start
+        };
+        [pivot..end, start..pivot]
+    }
+    fn sections(&self, count: usize) -> impl Iterator<Item = usize> {
+        self.ranges(count).into_iter().flatten()
+    }
 }
 
 pub struct Search {
@@ -62,6 +178,7 @@ pub struct Search {
 impl Drop for Search {
     fn drop(&mut self) {
         self.cancellation.cancelled.store(true, Ordering::Release);
+        self.cancellation.pause(false);
         if let Some(child) = self.cancellation.pdf.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
@@ -69,21 +186,33 @@ impl Drop for Search {
 }
 
 impl Search {
+    pub fn pause(&self, paused: bool) {
+        self.cancellation.pause(paused);
+    }
+    pub fn missing_text(&self) -> MissingText {
+        *self.cancellation.missing.lock().unwrap()
+    }
+    pub fn scanned(&self) -> usize {
+        self.cancellation.scanned.load(Ordering::Relaxed)
+    }
+
     pub fn start(
         path: PathBuf,
+        cache: Option<SearchCache>,
         source: Source,
-        start: usize,
+        order: SearchOrder,
         pattern: SearchQuery,
         ctx: egui::Context,
     ) -> Self {
-        let (send, results) = mpsc::channel();
+        let (send, results) = mpsc::sync_channel(16);
         let cancellation = Arc::new(Cancellation::default());
         let task = Arc::clone(&cancellation);
         std::thread::spawn(move || {
             let emit = |hits: Result<Hits>| {
-                if task.cancelled.load(Ordering::Acquire) {
+                if !task.active() {
                     return false;
                 }
+                task.scanned.fetch_add(1, Ordering::Relaxed);
                 if hits.as_ref().is_ok_and(Vec::is_empty) {
                     return true;
                 }
@@ -92,9 +221,22 @@ impl Search {
                 delivered
             };
             let result = match source {
-                Source::Pdf(Some(engine)) => search_native_pdf(&engine, start, &pattern, &emit),
-                Source::Pdf(None) => search_pdf(&path, &pattern, &task, &emit),
-                Source::Epub(book) => search_epub(&book, start, &pattern, &emit),
+                Source::Pdf(Some(engine), ocr) => search_native_pdf(
+                    &engine,
+                    &ocr,
+                    cache.as_ref(),
+                    &order,
+                    &pattern,
+                    &task.missing,
+                    &emit,
+                ),
+                Source::Pdf(None, _) => order
+                    .ranges(order.range.end)
+                    .into_iter()
+                    .filter(|range| !range.is_empty())
+                    .take_while(|_| task.active())
+                    .try_for_each(|range| search_pdf(&path, range, &pattern, &task, &emit)),
+                Source::Epub(book) => search_epub(&book, cache.as_ref(), &order, &pattern, &emit),
             };
             if let Err(e) = result {
                 emit(Err(e));
@@ -122,6 +264,8 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
             .map_or(text.len(), |i| range.start + i + 1);
         let (snippet, emphasis) = excerpt(text, range.clone());
         hits.push(Hit {
+            preceding: 0,
+            ocr: false,
             section: index,
             range,
             count: 1,
@@ -133,20 +277,16 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
     hits
 }
 
-fn reading_order(start: usize, count: usize) -> impl Iterator<Item = usize> {
-    let first = start.min(count.saturating_sub(1));
-    (first..count).chain(0..first)
-}
-
 fn search_epub(
     book: &Epub,
-    start: usize,
+    cache: Option<&SearchCache>,
+    order: &SearchOrder,
     pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
-    for index in reading_order(start, book.chapters.len()) {
-        let hits = book
-            .search_text(index)
+    for index in order.sections(book.chapters.len()) {
+        let extract = || book.search_text(index);
+        let hits = cached_text(cache, index, extract)
             .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
         if !emit(hits) {
             break;
@@ -157,14 +297,36 @@ fn search_epub(
 
 fn search_native_pdf(
     engine: &Mutex<reader_pdf::Document>,
-    start: usize,
+    ocr: &OcrPages,
+    cache: Option<&SearchCache>,
+    order: &SearchOrder,
     pattern: &SearchQuery,
+    missing: &Mutex<MissingText>,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
-    for index in reading_order(start, count) {
-        let text = engine.lock().map_err(|e| e.to_string())?.search_text(index);
-        let hits = text.map(|s| lines(&s, index, &format!("Page {}", index + 1), pattern));
+    for index in order.sections(count) {
+        let extract = || engine.lock().map_err(|e| e.to_string())?.search_text(index);
+        let text = cached_text(cache, index, extract);
+        let hits = text.map(|s| {
+            let has_embedded = !s.trim().is_empty();
+            if let Some(recognized) = ocr.active(index, has_embedded) {
+                let mut hits = lines(
+                    &recognized.text,
+                    index,
+                    &format!("Page {} · OCR", index + 1),
+                    pattern,
+                );
+                for hit in &mut hits {
+                    hit.ocr = true;
+                }
+                return hits;
+            }
+            if !has_embedded {
+                missing.lock().unwrap().page(index);
+            }
+            lines(&s, index, &format!("Page {}", index + 1), pattern)
+        });
         if !emit(hits) {
             break;
         }
@@ -172,18 +334,45 @@ fn search_native_pdf(
     Ok(())
 }
 
+fn poppler(path: &Path, pages: std::ops::Range<usize>) -> Command {
+    let mut cmd = Command::new("pdftotext");
+    cmd.args(["-enc", "UTF-8", "-eol", "unix", "-q"])
+        .arg("-f")
+        .arg((pages.start + 1).to_string())
+        .arg("-l")
+        .arg(pages.end.to_string())
+        .arg(path)
+        .arg("-");
+    cmd
+}
+
+pub fn poppler_page(path: &Path, page: usize) -> Result<Arc<str>> {
+    let output = poppler(path, page..page + 1)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Poppler could not extract text from this PDF page.".into());
+    }
+    Ok(String::from_utf8_lossy(
+        output
+            .stdout
+            .strip_suffix(&[0x0c])
+            .unwrap_or(&output.stdout),
+    )
+    .into_owned()
+    .into())
+}
+
 fn search_pdf(
     path: &Path,
+    pages: std::ops::Range<usize>,
     pattern: &SearchQuery,
     cancellation: &Cancellation,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     // Poppler delimits pages with a form feed, including image-only pages.
     // Read one page at a time so results can be used while extraction continues.
-    let mut process = Command::new("pdftotext")
-        .args(["-enc", "UTF-8", "-eol", "unix", "-q"])
-        .arg(path)
-        .arg("-")
+    let mut process = poppler(path, pages.clone())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -201,7 +390,7 @@ fn search_pdf(
         *active = Some(process);
     }
     let mut bytes = Vec::new();
-    let mut index = 0;
+    let mut index = pages.start;
     let read = loop {
         bytes.clear();
         match text.read_until(0x0c, &mut bytes) {
@@ -239,10 +428,134 @@ fn search_pdf(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires pdftotext on PATH"]
+    fn poppler_search_returns_physical_locations_inside_scoped_range() {
+        let search = Search::start(
+            PathBuf::from("tests/fixtures/atlas.pdf"),
+            None,
+            Source::Pdf(None, Default::default()),
+            SearchOrder {
+                current: 2,
+                range: 1..3,
+            },
+            SearchQuery::new(r"Nordlicht|Comet|Atlas", true).unwrap(),
+            Default::default(),
+        );
+        let positions: Vec<_> = search
+            .results
+            .iter()
+            .flat_map(|b| b.unwrap())
+            .map(|hit| hit.section)
+            .collect();
+        assert_eq!(positions, [2, 2, 1]);
+        assert_eq!(search.scanned(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires packaged PDFium and local English and German Tesseract data"]
+    fn find_on_scanned_and_embedded_pages() {
+        let path = PathBuf::from("tests/fixtures/mixed-scan.pdf");
+        let lib = Path::new("target/release")
+            .join(reader_pdf::desktop_library().unwrap().file_name().unwrap());
+        let doc =
+            reader_pdf::Document::from_file(std::fs::File::open(&path).unwrap(), &lib).unwrap();
+        assert!(doc.text(0).unwrap().trim().is_empty());
+        let png = doc.page_png(0).unwrap();
+        let english = crate::metadata_report::recognize(&png, Some("eng"), "3").unwrap();
+        assert!(english.contains("The garden is green"), "{english}");
+        let german =
+            crate::extract::ocr::recognize(&Default::default(), &png, "deu", &Default::default())
+                .unwrap();
+        assert!(german.text.contains("zwölf große Bäume"), "{}", german.text);
+        let ocr = OcrPages::default();
+        ocr.put(0, german);
+        let source = Source::Pdf(Some(Arc::new(Mutex::new(doc))), ocr);
+        let search = Search::start(
+            path,
+            None,
+            source,
+            SearchOrder {
+                current: 0,
+                range: 0..2,
+            },
+            SearchQuery::new("Garten", false).unwrap(),
+            Default::default(),
+        );
+        let hits: Vec<_> = search
+            .results
+            .iter()
+            .flat_map(|r| r.unwrap())
+            .map(|h| (h.section, h.ocr))
+            .collect();
+        assert_eq!(hits, [(0, true), (1, false)]);
+    }
+
+    #[test]
+    #[ignore = "set RUSTREADER_SEARCH_BOOK and RUSTREADER_SEARCH_TERM to benchmark a local EPUB or PDF"]
+    fn reopened_search_timings() {
+        let path = PathBuf::from(std::env::var_os("RUSTREADER_SEARCH_BOOK").unwrap())
+            .canonicalize()
+            .unwrap();
+        let term = std::env::var("RUSTREADER_SEARCH_TERM").unwrap();
+        let query = SearchQuery::new(&term, false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut counts = Vec::new();
+        for run in ["cold", "reopened"] {
+            let cache = SearchCache::open(&path, dir.path()).unwrap();
+            let source = if path.extension().unwrap().eq_ignore_ascii_case("pdf") {
+                let lib = Path::new("target/release")
+                    .join(reader_pdf::desktop_library().unwrap().file_name().unwrap());
+                Source::Pdf(
+                    Some(Arc::new(Mutex::new(
+                        reader_pdf::Document::from_file(std::fs::File::open(&path).unwrap(), &lib)
+                            .unwrap(),
+                    ))),
+                    Default::default(),
+                )
+            } else {
+                Source::Epub(Arc::new(Epub::open(&path).unwrap()))
+            };
+            let now = std::time::Instant::now();
+            let search = Search::start(
+                path.clone(),
+                Some(cache),
+                source,
+                SearchOrder {
+                    current: 0,
+                    range: 0..usize::MAX,
+                },
+                query.clone(),
+                Default::default(),
+            );
+            let mut first = None;
+            let mut count = 0;
+            for batch in search.results.iter() {
+                let hits = batch.unwrap();
+                first.get_or_insert_with(|| now.elapsed());
+                count += hits.iter().map(|h| h.count).sum::<usize>();
+            }
+            println!(
+                "{run}: first hit {:?}, full search {:?}, {count} hits",
+                first.unwrap(),
+                now.elapsed()
+            );
+            counts.push(count);
+        }
+        assert_eq!(counts[0], counts[1]);
+    }
+
+    #[test]
     fn search_visits_the_open_section_first_and_wraps_once() {
-        assert_eq!(reading_order(2, 5).collect::<Vec<_>>(), [2, 3, 4, 0, 1]);
-        assert_eq!(reading_order(17, 1).collect::<Vec<_>>(), [0]);
-        assert_eq!(reading_order(0, 0).count(), 0);
+        let order = |current, range: std::ops::Range<usize>, count| {
+            SearchOrder { current, range }
+                .sections(count)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(2, 0..5, 5), [2, 3, 4, 0, 1]);
+        assert_eq!(order(3, 1..5, 5), [3, 4, 1, 2]);
+        assert_eq!(order(17, 1..4, 3), [1, 2]);
+        assert_eq!(order(17, 0..1, 1), [0]);
+        assert!(order(0, 0..0, 0).is_empty());
     }
     #[test]
     fn next_and_previous_visit_repeated_words_in_one_line_and_wrap() {

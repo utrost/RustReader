@@ -1,8 +1,9 @@
+mod metadata_editor;
 mod search;
 use jni::sys::jbyteArray;
 use jni::{
     objects::{JClass, JIntArray},
-    sys::{jint, jintArray, jlong, jstring},
+    sys::{jboolean, jint, jintArray, jlong, jstring},
     JNIEnv,
 };
 use reader_core::{comic::Comic, Epub};
@@ -17,7 +18,8 @@ use std::{
 };
 
 struct Book {
-    epub: Epub,
+    cache: Option<reader_core::search_cache::SearchCache>,
+    epub: std::sync::Arc<Epub>,
     view: Option<ChapterView>,
 }
 
@@ -37,11 +39,28 @@ fn deliver<T: Default>(env: &mut JNIEnv, result: Result<T, String>) -> T {
     })
 }
 
+fn search_cache(
+    env: &mut JNIEnv,
+    file: &std::fs::File,
+    identity: jni::objects::JString,
+    root: jni::objects::JString,
+) -> Result<Option<reader_core::search_cache::SearchCache>, String> {
+    let identity: String = env.get_string(&identity).map_err(|e| e.to_string())?.into();
+    let root: String = env.get_string(&root).map_err(|e| e.to_string())?.into();
+    Ok(reader_core::search_cache::SearchCache::from_file(
+        identity.as_bytes(),
+        file,
+        std::path::Path::new(&root),
+    ))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_open(
     mut env: JNIEnv,
     _: JClass,
     fd: jint,
+    identity: jni::objects::JString,
+    root: jni::objects::JString,
 ) -> jlong {
     let result = (|| {
         if fd < 0 {
@@ -51,19 +70,31 @@ pub extern "system" fn Java_org_rustreader_app_Native_open(
         let owned = unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?;
-        let epub = Epub::from_file(owned.into())?;
+        let file = std::fs::File::from(owned);
+        let cache = search_cache(&mut env, &file, identity, root)?;
+        let epub = Epub::from_file(file)?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        BOOKS
-            .lock()
-            .map_err(|_| "Reader lock unavailable")?
-            .insert(id, Book { epub, view: None });
+        BOOKS.lock().map_err(|_| "Reader lock unavailable")?.insert(
+            id,
+            Book {
+                epub: std::sync::Arc::new(epub),
+                view: None,
+                cache,
+            },
+        );
         Ok(id)
     })();
     deliver(&mut env, result)
 }
-fn with_book<T>(id: i64, f: impl FnOnce(&mut Epub) -> Result<T, String>) -> Result<T, String> {
-    let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-    f(&mut books.get_mut(&id).ok_or("Document is closed")?.epub)
+fn with_book<T>(id: i64, f: impl FnOnce(&Epub) -> Result<T, String>) -> Result<T, String> {
+    let epub = BOOKS
+        .lock()
+        .map_err(|_| "Reader lock unavailable")?
+        .get(&id)
+        .ok_or("Document is closed")?
+        .epub
+        .clone();
+    f(&epub)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_outline(
@@ -273,15 +304,119 @@ pub extern "system" fn Java_org_rustreader_app_Native_comicPage(
     deliver(&mut env, result)
 }
 
-static PDFS: LazyLock<Mutex<HashMap<i64, std::sync::Arc<reader_pdf::Document>>>> =
-    LazyLock::new(Default::default);
+#[derive(Clone)]
+struct PdfBook {
+    ocr: reader_core::ocr::Pages,
+    doc: std::sync::Arc<reader_pdf::Document>,
+    cache: Option<reader_core::search_cache::SearchCache>,
+}
+static PDFS: LazyLock<Mutex<HashMap<i64, PdfBook>>> = LazyLock::new(Default::default);
 
+impl PdfBook {
+    fn searchable(&self, index: usize, cache: bool) -> Result<std::sync::Arc<str>, String> {
+        let extract = || self.doc.search_text(index);
+        let text = match self.cache.as_ref().filter(|_| cache) {
+            Some(c) => c.text(index, extract),
+            None => extract(),
+        }?;
+        Ok(self.ocr.text(index, text))
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_ocrSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jint {
+    match pdf_book(id) {
+        Ok(book) => book
+            .ocr
+            .get(index as usize)
+            .and_then(|p| p.use_for_embedded)
+            .map_or(-1, jint::from),
+        Err(e) => {
+            let _ = env.throw_new("java/io/IOException", e);
+            -1
+        }
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_setOcrSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    recognized: jboolean,
+) {
+    let result = pdf_book(id).and_then(|b| b.ocr.set_source(index as usize, recognized != 0));
+    deliver(&mut env, result);
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_needsOcr(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    language: jni::objects::JString,
+    include_embedded: jni::sys::jboolean,
+) -> jboolean {
+    let result = (|| {
+        let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
+        let book = pdf_book(id)?;
+        let page = index as usize;
+        Ok(book.ocr.needs_recognition(
+            page,
+            !book.doc.search_text(page)?.trim().is_empty(),
+            &lang,
+            include_embedded != 0,
+        ) as jboolean)
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_storeOcr(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    layout: jni::objects::JString,
+    language: jni::objects::JString,
+    include_embedded: jni::sys::jboolean,
+) -> jstring {
+    let result = (|| {
+        let book = pdf_book(id)?;
+        let html: String = env.get_string(&layout).map_err(|e| e.to_string())?.into();
+        let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
+        let mut page = reader_core::ocr::Page::from_hocr(&html, &lang)?;
+        let text = env
+            .new_string(&page.text)
+            .map_err(|e| e.to_string())?
+            .into_raw();
+        if index < 0 || index as usize >= book.doc.count {
+            return Err("Invalid physical page".into());
+        }
+        let n = index as usize;
+        page.use_for_embedded = (!book.doc.search_text(n)?.trim().is_empty()).then(|| {
+            include_embedded != 0
+                || book
+                    .ocr
+                    .get(n)
+                    .is_some_and(|p| p.use_for_embedded == Some(true))
+        });
+        book.ocr.put(n, page);
+        Ok(text)
+    })();
+    deliver(&mut env, result)
+}
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_openPdf(
     mut env: JNIEnv,
     _: JClass,
     fd: jint,
     library: jni::objects::JString,
+    identity: jni::objects::JString,
+    root: jni::objects::JString,
 ) -> jlong {
     let result = (|| {
         if fd < 0 {
@@ -292,23 +427,54 @@ pub extern "system" fn Java_org_rustreader_app_Native_openPdf(
         let owned = unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?;
-        let document =
-            reader_pdf::Document::from_file(owned.into(), std::path::Path::new(&library))?;
+        let file = std::fs::File::from(owned);
+        let cache = search_cache(&mut env, &file, identity, root)?;
+        let document = reader_pdf::Document::from_file(file, std::path::Path::new(&library))?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        PDFS.lock()
-            .map_err(|_| "PDF lock unavailable")?
-            .insert(id, std::sync::Arc::new(document));
+        PDFS.lock().map_err(|_| "PDF lock unavailable")?.insert(
+            id,
+            PdfBook {
+                ocr: reader_core::ocr::Pages::new(cache.as_ref()),
+                doc: std::sync::Arc::new(document),
+                cache,
+            },
+        );
         Ok(id)
     })();
     deliver(&mut env, result)
 }
 
 fn pdf(id: i64) -> Result<std::sync::Arc<reader_pdf::Document>, String> {
+    Ok(pdf_book(id)?.doc)
+}
+fn pdf_book(id: i64) -> Result<PdfBook, String> {
     PDFS.lock()
         .map_err(|_| "PDF lock unavailable")?
         .get(&id)
         .cloned()
         .ok_or_else(|| "PDF closed".into())
+}
+
+fn pdf_citation(
+    doc: &reader_pdf::Document,
+    page: usize,
+    last: usize,
+    filename: &str,
+) -> Result<String, String> {
+    let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
+    let last_label = if page != last {
+        doc.page_info(last)?.label
+    } else {
+        String::new()
+    };
+    let location = reader_core::citation::pdf_span(
+        page,
+        &label,
+        (page != last).then_some((last, last_label.as_str())),
+        doc.contents(),
+    );
+    let book = reader_core::citation::bibliography(doc.details(), filename, true);
+    Ok(format!("{book} · {location}"))
 }
 
 #[no_mangle]
@@ -317,16 +483,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
     _: JClass,
     id: jlong,
     page: jint,
+    end: jint,
     filename: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
         let filename: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
         let doc = pdf(id)?;
         let page = usize::try_from(page).map_err(|e| e.to_string())?;
-        let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
-        let location = reader_core::citation::pdf_location(page, &label, doc.contents());
-        let book = reader_core::citation::bibliography(doc.details(), &filename, true);
-        env.new_string(format!("{book} · {location}"))
+        let last = usize::try_from(end).map_err(|e| e.to_string())?;
+        env.new_string(pdf_citation(&doc, page, last, &filename)?)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     })();
@@ -433,8 +598,8 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfText(
     id: jlong,
     index: jint,
 ) -> jstring {
-    let result = pdf(id)
-        .and_then(|book| book.search_text(index as usize))
+    let result = pdf_book(id)
+        .and_then(|book| book.searchable(index as usize, false))
         .and_then(|s| {
             env.new_string(s.as_ref())
                 .map(|s| s.into_raw())
@@ -453,7 +618,27 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfMatch(
     end: jint,
 ) -> jni::sys::jfloatArray {
     let result = (|| {
-        let bounds = pdf(id)?.text_range_bounds(index as usize, start as usize..end as usize)?;
+        let book = pdf_book(id)?;
+        let page = index as usize;
+        let bounds = if let Some(ocr) = book.doc.active_ocr(page, &book.ocr)? {
+            let byte = |units: jint| -> Option<usize> {
+                let mut n = 0;
+                for (i, c) in ocr.text.char_indices() {
+                    if n == units {
+                        return Some(i);
+                    }
+                    n += c.len_utf16() as i32;
+                }
+                (n == units).then_some(ocr.text.len())
+            };
+            ocr.bounds(
+                byte(start).ok_or("Invalid UTF-16 start")?
+                    ..byte(end).ok_or("Invalid UTF-16 end")?,
+            )
+        } else {
+            book.doc
+                .text_range_bounds(page, start as usize..end as usize)?
+        };
         let values: Vec<_> = bounds.into_iter().flatten().collect();
         let array = env
             .new_float_array(values.len() as i32)
@@ -523,14 +708,29 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSelect(
     index: jint,
     x: f32,
     y: f32,
+    last: jint,
     end_x: f32,
     end_y: f32,
 ) -> jstring {
-    let result = pdf(id)
-        .and_then(|book| book.select(index as usize, [x, y], [end_x, end_y]))
+    let result = pdf_book(id)
+        .and_then(|book| {
+            book.doc.select_spread(
+                (index as usize, [x, y]),
+                (last as usize, [end_x, end_y]),
+                &book.ocr,
+            )
+        })
         .and_then(|selection| {
             let value = selection
-                .map(|s| serde_json::json!([s.text, s.boxes]))
+                .map(|s| {
+                    let mut quote = s.first.text;
+                    let next = s.second.map(|part| {
+                        quote.push('\n');
+                        quote.push_str(&part.text);
+                        part.boxes
+                    });
+                    serde_json::json!([s.first_page, quote, s.first.boxes, next])
+                })
                 .unwrap_or(serde_json::Value::Null);
             env.new_string(value.to_string())
                 .map(|v| v.into_raw())
@@ -558,9 +758,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
     fragment: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
-        let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-        let book = books.get_mut(&id).ok_or("Document is closed")?;
-        let chapter = book.epub.chapter(index as usize)?;
+        let chapter = with_book(id, |book| book.chapter(index as usize))?;
         // Android text layout uses UTF-16 indices. Convert the ordered UTF-8
         // anchors in a single pass so illustrated textbooks stay inexpensive.
         let mut to_utf16 = utf16_cursor(&chapter.text);
@@ -616,7 +814,12 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
                 *offset = to_utf16(*offset);
             }
         }
-        book.view = Some(ChapterView {
+        BOOKS
+            .lock()
+            .map_err(|_| "Reader lock unavailable")?
+            .get_mut(&id)
+            .ok_or("Document is closed")?
+            .view = Some(ChapterView {
             index: index as usize,
             figures: chapter.figures,
             info,
@@ -668,6 +871,258 @@ pub extern "system" fn Java_org_rustreader_app_Native_imageSizes(
     deliver(&mut env, result)
 }
 
+/// An empty destination requests the embedded text. Image output stays in the app cache.
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfPageSize(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jni::sys::jfloatArray {
+    let result = (|| {
+        let size = pdf(id)?.page_size(index as usize)?;
+        let array = env.new_float_array(2).map_err(|e| e.to_string())?;
+        env.set_float_array_region(&array, 0, &size)
+            .map_err(|e| e.to_string())?;
+        Ok(array.into_raw())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_adjustCrop(
+    mut env: JNIEnv,
+    _: JClass,
+    original: jni::objects::JFloatArray,
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    radius_x: f32,
+    radius_y: f32,
+    result: jni::objects::JFloatArray,
+) {
+    use reader_core::extraction::crop;
+    let update = (|| {
+        let mut b = [0.; 4];
+        env.get_float_array_region(&original, 0, &mut b)
+            .map_err(|e| e.to_string())?;
+        let from = [from_x, from_y];
+        let grip = crop::hit(b, from, [radius_x, radius_y]);
+        let bounds = crop::adjust(b, from, [to_x, to_y], grip);
+        env.set_float_array_region(&result, 0, &bounds)
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, update);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    page: jint,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    edge: jint,
+    output: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        let doc = pdf(id)?;
+        let bounds = [left, top, right, bottom];
+        let path: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
+        let reply = if path.is_empty() {
+            let text = doc.region_passage(page as usize, bounds, &pdf_book(id)?.ocr)?;
+            if text.trim().is_empty() {
+                return Err("The selected region contains no selectable text.".into());
+            }
+            text
+        } else {
+            std::fs::write(
+                path,
+                doc.region(
+                    page as usize,
+                    bounds,
+                    u16::try_from(edge).map_err(|_| "Invalid crop resolution")?,
+                )?
+                .png()?,
+            )
+            .map_err(|e| e.to_string())?;
+            "png".into()
+        };
+        env.new_string(reply)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+fn check_progress(
+    env: &mut JNIEnv,
+    callback: &jni::objects::JObject,
+    number: usize,
+) -> Result<(), String> {
+    let n = jint::try_from(number).map_err(|e| e.to_string())?;
+    let keep_going = env
+        .call_method(callback, "test", "(I)Z", &[jni::objects::JValue::Int(n)])
+        .and_then(|v| v.z())
+        .map_err(|e| e.to_string())?;
+    if keep_going {
+        Ok(())
+    } else {
+        Err("Cancelled".into())
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_epubQuotation(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    chapter_a: jint,
+    start_a: jint,
+    end_a: jint,
+    chapter_b: jint,
+    start_b: jint,
+    end_b: jint,
+    name: jni::objects::JString,
+    progress: jni::objects::JObject,
+) -> jstring {
+    use reader_core::extraction::quote::{Endpoint, Offsets, Quotation};
+    let result = (|| {
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let endpoint = |chapter, start, end| Endpoint {
+            chapter: chapter as usize,
+            words: start as usize..end as usize,
+        };
+        let json = with_book(id, |book| {
+            let quote = Quotation::between(
+                book,
+                endpoint(chapter_a, start_a, end_a),
+                endpoint(chapter_b, start_b, end_b),
+                Offsets::Utf16,
+                |n| check_progress(&mut env, &progress, n),
+            )?;
+            let bibliography = reader_core::citation::bibliography(&book.fields, &name, false);
+            Ok(serde_json::json!([quote, bibliography]).to_string())
+        })?;
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    is_pdf: jni::sys::jboolean,
+    first: jint,
+    last: jint,
+    name: jni::objects::JString,
+    source: jni::sys::jboolean,
+    progress: jni::objects::JObject,
+) -> jstring {
+    let result = (|| {
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let mut passage = reader_core::extraction::Passage::default();
+        if first < 1 || last < first {
+            return Err("Invalid selection range".into());
+        }
+        if is_pdf != 0 {
+            let book = pdf_book(id)?;
+            if last as usize > book.doc.count {
+                return Err("Invalid PDF page range".into());
+            }
+            if source != 0 {
+                passage.bibliography =
+                    reader_core::citation::bibliography(book.doc.details(), &name, true);
+            }
+            for n in first..=last {
+                check_progress(&mut env, &progress, n as usize)?;
+                book.doc
+                    .append_passage_page(&mut passage, (n - 1) as usize, &book.ocr)?;
+            }
+        } else {
+            if source != 0 {
+                passage.bibliography = with_book(id, |b| {
+                    Ok(reader_core::citation::bibliography(&b.fields, &name, false))
+                })?;
+            }
+            for n in first..=last {
+                check_progress(&mut env, &progress, n as usize)?;
+                with_book(id, |b| passage.push_chapter(b, (n - 1) as usize))?;
+            }
+        }
+        let mut passage = passage.finish()?;
+        let (mut byte, mut utf16) = (0, 0);
+        for (offset, _) in &mut passage.anchors {
+            utf16 += passage.text[byte..*offset].encode_utf16().count();
+            byte = *offset;
+            *offset = utf16;
+        }
+        let json = serde_json::json!([
+            passage.text,
+            passage.bibliography,
+            passage.anchors,
+            passage.skipped
+        ])
+        .to_string();
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_extractRange(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    is_pdf: jni::sys::jboolean,
+    first: jint,
+    last: jint,
+    output: jni::objects::JString,
+    progress: jni::objects::JObject,
+) {
+    use reader_core::extraction::{write_range, Section};
+    use std::io::Write;
+    let result = (|| {
+        let path: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
+        let mut out =
+            std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+        if is_pdf != 0 {
+            let doc = pdf(id)?;
+            write_range(
+                first as usize,
+                last as usize,
+                doc.count,
+                &mut out,
+                |index| {
+                    check_progress(&mut env, &progress, index + 1)?;
+                    let text = pdf_book(id)?.searchable(index, false)?;
+                    let text = if text.trim().is_empty() {
+                        "[No embedded text on this page]".into()
+                    } else {
+                        text.into()
+                    };
+                    Ok(Section::page(index, text))
+                },
+            )?;
+        } else {
+            let count = with_book(id, |b| Ok(b.chapters.len()))?;
+            write_range(first as usize, last as usize, count, &mut out, |index| {
+                check_progress(&mut env, &progress, index + 1)?;
+                with_book(id, |book| Section::chapter(book, index))
+            })?;
+        }
+        check_progress(&mut env, &progress, last as usize)?;
+        out.flush().map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_extractFile(
     mut env: JNIEnv,
@@ -685,13 +1140,13 @@ pub extern "system" fn Java_org_rustreader_app_Native_extractFile(
             match item {
                 -2 => ("png", book.page_png(section)?),
                 -1 => {
-                    let text = book.text(section)?;
+                    let text = pdf_book(id)?.searchable(section, false)?;
                     if text.trim().is_empty() {
                         return Err(
                             "This page has no embedded text. Choose Save page as PNG.".into()
                         );
                     }
-                    ("txt", text.into_bytes())
+                    ("txt", text.as_bytes().to_vec())
                 }
                 n if n >= 0 => ("png", book.image_png(section, n as usize)?),
                 _ => return Err("Invalid image".into()),

@@ -8,6 +8,7 @@ on:
       - 'packaging/icons/rustreader.png'
       - 'packaging/pdfium.py'
       - 'crates/reader-pdf/**'
+      - 'vendor/otf-pdf-syntax/**'
       - 'crates/reader-core/**'
       - '.github/workflows/android.yml'
 permissions:

@@ -28,6 +28,10 @@ pub struct Bookmark {
     pub reference: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_boxes: Option<Vec<[f32; 4]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<reader_core::extraction::quote::Fragment>,
 }
 
 impl Bookmark {
@@ -39,6 +43,8 @@ impl Bookmark {
             note: String::new(),
             reference: String::new(),
             boxes: Vec::new(),
+            facing_boxes: None,
+            fragments: Vec::new(),
         }
     }
 
@@ -57,6 +63,26 @@ impl Bookmark {
         }
     }
 
+    pub fn page_boxes(&self, page: usize) -> &[[f32; 4]] {
+        let Place::Page(first) = self.place else {
+            return &[];
+        };
+        if page == first {
+            &self.boxes
+        } else if first.checked_add(1) == Some(page) {
+            self.facing_boxes.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        }
+    }
+
+    pub fn facing_page(&self) -> Option<usize> {
+        match self.place {
+            Place::Page(first) if self.facing_boxes.is_some() => first.checked_add(1),
+            _ => None,
+        }
+    }
+
     pub fn annotated(&self) -> bool {
         !self.quote.is_empty() || !self.note.is_empty()
     }
@@ -68,6 +94,12 @@ impl Bookmark {
         else {
             return None;
         };
+        if !self.fragments.is_empty() {
+            let part = self.fragments.iter().find(|f| f.spine == spine)?;
+            let excerpt = self.quote.get(part.quote.clone())?;
+            let range = part.offset..part.offset.checked_add(excerpt.len())?;
+            return (text.get(range.clone()) == Some(excerpt)).then_some(range);
+        }
         if id != spine || self.quote.is_empty() {
             return None;
         }

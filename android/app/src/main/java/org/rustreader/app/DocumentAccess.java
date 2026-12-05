@@ -65,6 +65,29 @@ final class DocumentAccess {
     return null;
   }
 
+  static boolean sameFile(Context context, Uri a, Uri b) {
+    if (a.equals(b)) return true;
+    if (java.util.Objects.equals(a.getAuthority(), b.getAuthority())
+        && android.provider.DocumentsContract.isDocumentUri(context, a)
+        && android.provider.DocumentsContract.isDocumentUri(context, b)
+        && android.provider.DocumentsContract.getDocumentId(a)
+            .equals(android.provider.DocumentsContract.getDocumentId(b))) return true;
+    // A provider can expose one local file under several authorities or URIs.
+    try (ParcelFileDescriptor left = context.getContentResolver().openFileDescriptor(a, "r");
+        ParcelFileDescriptor right = context.getContentResolver().openFileDescriptor(b, "r")) {
+      if (left == null || right == null) return false;
+      android.system.StructStat x = Os.fstat(left.getFileDescriptor()),
+          y = Os.fstat(right.getFileDescriptor());
+      return OsConstants.S_ISREG(x.st_mode)
+          && x.st_ino != 0
+          && x.st_ino == y.st_ino
+          && x.st_dev == y.st_dev;
+    } catch (IOException | ErrnoException | SecurityException unavailable) {
+      // Write-only destinations may have no readable descriptor.
+      return false;
+    }
+  }
+
   static String name(Context context, Uri uri) {
     try (Cursor cursor =
         context
@@ -77,22 +100,68 @@ final class DocumentAccess {
     return path == null ? "Book" : path;
   }
 
+  static boolean canRename(Context context, Uri uri) {
+    if (!android.provider.DocumentsContract.isDocumentUri(context, uri)
+        || context.checkUriPermission(
+                uri,
+                android.os.Process.myPid(),
+                android.os.Process.myUid(),
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
+    String flags = android.provider.DocumentsContract.Document.COLUMN_FLAGS;
+    try (Cursor row =
+        context.getContentResolver().query(uri, new String[] {flags}, null, null, null)) {
+      return row != null
+          && row.moveToFirst()
+          && (row.getLong(0) & android.provider.DocumentsContract.Document.FLAG_SUPPORTS_RENAME)
+              != 0;
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  static int grantedFlags(Context context, Uri uri) {
+    int flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
+    int write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    if (context.checkUriPermission(
+            uri, android.os.Process.myPid(), android.os.Process.myUid(), write)
+        == android.content.pm.PackageManager.PERMISSION_GRANTED) flags |= write;
+    return flags;
+  }
+
   static android.content.Intent picker() {
     return new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
         .addCategory(android.content.Intent.CATEGORY_OPENABLE)
         .setType("*/*")
         .addFlags(
             android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
   }
 
-  static void retain(Context context, Uri uri) {
+  static android.content.Intent picker(Uri initial) {
+    return picker().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initial);
+  }
+
+  static boolean retain(Context context, Uri uri) {
+    int flags = grantedFlags(context, uri);
     try {
-      context
-          .getContentResolver()
-          .takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    } catch (SecurityException ignored) {
-      // File managers may offer access only for the lifetime of the opened task.
+      context.getContentResolver().takePersistableUriPermission(uri, flags);
+      return true;
+    } catch (SecurityException unavailable) {
+      // A provider can give temporary write access alongside a persistent read grant.
+      if ((flags & android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
+        try {
+          context
+              .getContentResolver()
+              .takePersistableUriPermission(
+                  uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+          return true;
+        } catch (SecurityException ignored) {
+          // A new document URI may require a new grant from the picker.
+        }
+      }
+      return false;
     }
   }
 

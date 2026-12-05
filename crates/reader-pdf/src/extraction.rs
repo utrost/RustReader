@@ -95,6 +95,107 @@ impl Document {
         result.ok_or_else(|| "Image is no longer available".into())
     }
 
+    /// Bounds use the displayed page orientation and a top-left origin.
+    pub fn append_passage_page(
+        &self,
+        passage: &mut reader_core::extraction::Passage,
+        index: usize,
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<()> {
+        let text = self.search_text(index)?;
+        let recognized = ocr.active(index, !text.trim().is_empty());
+        let label = self.page_info(index)?.label;
+        let mut location = reader_core::citation::pdf_location(index, &label, self.contents());
+        if !label.trim().is_empty() && label.trim() != (index + 1).to_string() {
+            location.push_str(&format!(" (physical {})", index + 1));
+        }
+        passage.push_page(
+            recognized
+                .as_ref()
+                .map_or(text.as_ref(), |page| page.text.as_str()),
+            location,
+        )
+    }
+
+    pub fn active_ocr(
+        &self,
+        index: usize,
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<Option<std::sync::Arc<reader_core::ocr::Page>>> {
+        let Some(recognized) = ocr.get(index) else {
+            return Ok(None);
+        };
+        let active =
+            recognized.use_for_embedded == Some(true) || self.search_text(index)?.trim().is_empty();
+        Ok(active.then_some(recognized))
+    }
+
+    pub fn region_passage(
+        &self,
+        index: usize,
+        bounds: [f32; 4],
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<String> {
+        validate_region(bounds)?;
+        if let Some(page) = self.active_ocr(index, ocr)? {
+            Ok(page.region(bounds))
+        } else {
+            self.region_text(index, bounds)
+        }
+    }
+
+    pub fn region_text(&self, index: usize, region: [f32; 4]) -> Result<String> {
+        validate_region(region)?;
+        let page = self.page(index)?;
+        let (config, w, h) = Self::coordinates(&page);
+        let point = |x: f32, y: f32| {
+            page.pixels_to_points((x * w).round() as i32, (y * h).round() as i32, &config)
+                .map_err(|e| e.to_string())
+        };
+        let (x1, y1) = point(region[0], region[1])?;
+        let (x2, y2) = point(region[2], region[3])?;
+        let bounds = PdfRect::new_from_values(
+            y1.value.min(y2.value),
+            x1.value.min(x2.value),
+            y1.value.max(y2.value),
+            x1.value.max(x2.value),
+        );
+        let text = page.text().map_err(|e| e.to_string())?;
+        Ok(text.inside_rect(bounds))
+    }
+
+    /// Limit painting to the crop's far edges, preserving annotations and form overlays.
+    pub fn region(
+        &self,
+        index: usize,
+        region: [f32; 4],
+        longest_edge: u16,
+    ) -> Result<super::Raster> {
+        validate_region(region)?;
+        if longest_edge > 4096 {
+            return Err("The largest supported PDF crop resolution is 4096 pixels.".into());
+        }
+        let page = self.page(index)?;
+        let (page_width, page_height) = Self::raster_size(&page, longest_edge)?;
+        let [left, top, right, bottom] =
+            reader_core::extraction::crop::pixels(region, [page_width, page_height]);
+        // Keep PDFium's page origin on the original pixel grid. Translating glyphs for a
+        // small bitmap can change antialiasing by a shade on some rotated pages.
+        let mut pixels = Self::paint(&page, (page_width, page_height), (right, bottom))?.rgba;
+        let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+        for y in 0..height {
+            let at = ((top as usize + y) * right as usize + left as usize) * 4;
+            pixels.copy_within(at..at + width * 4, y * width * 4);
+        }
+        pixels.truncate(width * height * 4);
+        pixels.shrink_to_fit();
+        Ok(super::Raster {
+            width,
+            height,
+            rgba: pixels,
+        })
+    }
+
     pub fn page_png(&self, page: usize) -> Result<Vec<u8>> {
         let raster = self.render(page, 2048)?;
         encode(
@@ -102,6 +203,25 @@ impl Document {
             raster.height as u32,
             png::ColorType::Rgba,
             &raster.rgba,
+        )
+    }
+}
+
+fn validate_region(bounds: [f32; 4]) -> Result<()> {
+    if reader_core::extraction::crop::valid(bounds) {
+        Ok(())
+    } else {
+        Err("Select a rectangle inside the page".into())
+    }
+}
+
+impl super::Raster {
+    pub fn png(&self) -> Result<Vec<u8>> {
+        encode(
+            self.width as u32,
+            self.height as u32,
+            png::ColorType::Rgba,
+            &self.rgba,
         )
     }
 }

@@ -2190,8 +2190,6 @@ dependencies = [
 [[package]]
 name = "otf-pdf-syntax"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "004e2604702267684bc4d74d9437619403ee5934cddc29aa25da5c7f2c4d5660"
 dependencies = [
  "aes",
  "cbc",
@@ -2474,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "reader-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2492,19 +2490,21 @@ dependencies = [
  "svgtypes",
  "tempfile",
  "unrar",
+ "windows-sys 0.61.2",
  "xmlparser",
  "zip",
 ]
 
 [[package]]
 name = "reader-pdf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-pdf-syntax",
  "pdfium-render",
  "png",
  "reader-core",
  "roxmltree 0.20.0",
+ "tempfile",
 ]
 
 [[package]]
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "rustreader"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cc",
  "directories",
@@ -2680,6 +2680,7 @@ dependencies = [
  "reader-core",
  "reader-pdf",
  "roxmltree 0.20.0",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2687,6 +2688,7 @@ dependencies = [
  "tinyfiledialogs",
  "turbojpeg",
  "wgpu",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

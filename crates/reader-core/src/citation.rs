@@ -86,7 +86,14 @@ pub fn bibliography(fields: &[(String, String)], filename: &str, pdf: bool) -> S
 }
 
 pub(crate) fn valid_isbn(s: &str) -> bool {
-    if !matches!(s.len(),10|13) || !s.bytes().enumerate().all(|(i,b)|b.is_ascii_digit() || (s.len()==10 && i==9 && b==b'X')) {return false;}
+    if !matches!(s.len(), 10 | 13)
+        || !s
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_digit() || (s.len() == 10 && i == 9 && b == b'X'))
+    {
+        return false;
+    }
 
     let len = s.len();
     let sum: usize = s
@@ -105,6 +112,32 @@ pub(crate) fn valid_isbn(s: &str) -> bool {
         })
         .sum();
     matches!(len, 10 | 13) && sum.is_multiple_of(if len == 10 { 11 } else { 10 })
+}
+
+pub fn pdf_span(
+    page: usize,
+    label: &str,
+    end: Option<(usize, &str)>,
+    contents: &[(usize, String)],
+) -> String {
+    let first = pdf_location(page, label, contents);
+    match end {
+        Some((last, other)) if last != page => {
+            let location = |index: usize, name: &str, printed: String| {
+                if !name.trim().is_empty() && name.trim() != (index + 1usize).to_string() {
+                    format!("{printed} (physical {})", index + 1)
+                } else {
+                    printed
+                }
+            };
+            format!(
+                "{} – {}",
+                location(page, label, first),
+                location(last, other, pdf_location(last, other, contents))
+            )
+        }
+        _ => first,
+    }
 }
 
 pub fn pdf_location(page: usize, label: &str, contents: &[(usize, String)]) -> String {

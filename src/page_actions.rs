@@ -16,6 +16,7 @@ enum Link {
 }
 
 struct Content {
+    ocr: Option<std::sync::Arc<reader_core::ocr::Page>>,
     text: Arc<str>,
     links: Vec<(String, Link)>,
 }
@@ -77,13 +78,14 @@ impl PageActions {
                     ));
                 }
                 this.content = Some(Content {
+                    ocr: None,
                     text: r.chapter.text[a..b].into(),
                     links,
                 });
             }
             Document::Pdf(pdf) => {
                 if let Some(engine) = &pdf.engine {
-                    this.load(ctx, engine, this.page);
+                    this.load(ctx, engine, this.page, r.extract.ocr_pages.clone());
                 } else {
                     this.error = "PDF text requires the bundled PDF engine.".into();
                 }
@@ -93,7 +95,13 @@ impl PageActions {
         this
     }
 
-    fn load(&mut self, ctx: &egui::Context, engine: &Engine, page: usize) {
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &Engine,
+        page: usize,
+        pages: reader_core::ocr::Pages,
+    ) {
         self.page = page;
         self.content = None;
         self.selection = 0..0;
@@ -102,7 +110,11 @@ impl PageActions {
         let engine = engine.clone();
         self.loading = Some(crate::pdf_navigation::task(ctx, move || {
             engine.lock().map_err(|e| e.to_string()).and_then(|doc| {
-                let text = doc.search_text(page)?;
+                let embedded = doc.search_text(page)?;
+                let ocr = pages.active(page, !embedded.trim().is_empty());
+                let text = ocr
+                    .as_ref()
+                    .map_or(embedded, |p| std::sync::Arc::from(p.text.as_str()));
                 let links = doc
                     .page_info(page)?
                     .links
@@ -115,7 +127,7 @@ impl PageActions {
                         )
                     })
                     .collect();
-                Ok(Content { text, links })
+                Ok(Content { text, links, ocr })
             })
         }));
     }
@@ -153,7 +165,7 @@ impl PageActions {
                                     .clicked()
                                     && page != self.page
                                 {
-                                    self.load(ctx, engine, page);
+                                    self.load(ctx, engine, page, r.extract.ocr_pages.clone());
                                 }
                             }
                         });
@@ -175,6 +187,7 @@ impl PageActions {
                     &content.text,
                     &mut self.focus,
                     &mut self.selection,
+                    true,
                 ) {
                     let range = self.selection.clone();
                     let quote = &content.text[range.clone()];
@@ -187,15 +200,19 @@ impl PageActions {
                     } else {
                         Place::Page(self.page)
                     };
-                    let mark = Bookmark::quotation(place, quote.to_owned());
+                    let mut mark = Bookmark::quotation(place, quote.to_owned());
                     close = match action {
                         Action::Copy => {
                             r.copy_passage(ctx, &mark, with_source);
                             true
                         }
+                        Action::Find => r.find_selection(quote),
                         Action::Highlight | Action::Note => {
                             let note = action == Action::Note;
-                            if let Document::Pdf(pdf) = &r.doc {
+                            if let Some(ocr) = &content.ocr {
+                                mark.boxes = ocr.bounds(range);
+                                marks.annotate(r, mark, note)
+                            } else if let Document::Pdf(pdf) = &r.doc {
                                 if let Some(engine) = &pdf.engine {
                                     let start = content.text[..range.start].encode_utf16().count();
                                     r.fixed.select_range(
@@ -244,6 +261,21 @@ impl PageActions {
                         }
                     });
             }
+            if matches!(r.doc, Document::Epub(_))
+                && !self.selection.is_empty()
+                && ui.button(r.extended.action()).clicked()
+            {
+                r.extend_selection(
+                    self.base + self.selection.start..self.base + self.selection.end,
+                    ctx,
+                );
+                close = true;
+            }
+            if !matches!(r.doc, Document::Comic(_)) && ui.button("Select across pages…").clicked()
+            {
+                r.extract.open_range(&r.doc, &r.pos);
+                close = true;
+            }
             close |= ui.button("Close").clicked();
         });
         close || modal.should_close()
@@ -253,8 +285,18 @@ impl PageActions {
 #[derive(PartialEq, Debug)]
 enum Action {
     Copy,
+    Find,
     Highlight,
     Note,
+}
+
+pub(crate) fn copy_selection(
+    ui: &mut egui::Ui,
+    text: &str,
+    focus: &mut bool,
+    selection: &mut Range<usize>,
+) -> bool {
+    select_text(ui, 0, text, focus, selection, false) == Some(Action::Copy)
 }
 
 fn select_text(
@@ -263,8 +305,9 @@ fn select_text(
     mut text: &str,
     focus: &mut bool,
     selection: &mut Range<usize>,
+    annotations: bool,
 ) -> Option<Action> {
-    ui.label("Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N to add a note.");
+    ui.label(if annotations {"Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N to add a note."} else {"Select a passage with the pointer or Shift+arrows, then copy."});
     let ctx = ui.ctx().clone();
     let id = ui.id().with(("page text", page));
     if *focus && ui.is_enabled() && !ui.is_sizing_pass() {
@@ -272,8 +315,11 @@ fn select_text(
         egui::TextEdit::store_state(&ctx, id, Default::default());
         ctx.memory_mut(|m| m.request_focus(id));
     }
-    let highlight = ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::H));
-    let note = ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::N));
+    let find =
+        annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+    let highlight =
+        annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::H));
+    let note = annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::N));
     // Some layouts deliver a Text event alongside an Alt shortcut. A read-only
     // TextEdit still collapses its selection on this event.
     let copy = ctx.memory(|m| m.has_focus(id))
@@ -320,14 +366,24 @@ fn select_text(
     let enabled = !text[selection.clone()].trim().is_empty();
     let mut action = None;
     ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Copy").clicked() || copy {
                 action = Some(Action::Copy);
             }
-            if ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight {
+            if annotations
+                && (ui
+                    .button("Find in book")
+                    .on_hover_text("Ctrl/Cmd+F")
+                    .clicked()
+                    || find)
+            {
+                action = Some(Action::Find);
+            }
+            if annotations && (ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight)
+            {
                 action = Some(Action::Highlight);
             }
-            if ui.button("Add note").on_hover_text("Alt+N").clicked() || note {
+            if annotations && (ui.button("Add note").on_hover_text("Alt+N").clicked() || note) {
                 action = Some(Action::Note);
             }
         })
@@ -361,7 +417,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        action = select_text(ui, 0, "🌳ü text", &mut focus, &mut range);
+                        action = select_text(ui, 0, "🌳ü text", &mut focus, &mut range, true);
                     });
                 },
             );

@@ -17,6 +17,12 @@ import org.json.*;
 // Each mark has its own preference key so two open windows can add independently.
 final class Bookmarks {
   private final Activity activity;
+
+  private static String pageLabel(JSONArray place) {
+    int first = place.optInt(0) + 1;
+    return place.optJSONArray(2) == null ? "Page " + first : "Pages " + first + "–" + (first + 1);
+  }
+
   private final SharedPreferences store;
   private final Runnable changed;
   private final ExecutorService worker;
@@ -127,7 +133,7 @@ final class Bookmarks {
       row.put("name", entry.name);
       String reference =
           entry.place.opt(0) instanceof Number
-              ? "Page " + (entry.place.optInt(0) + 1)
+              ? pageLabel(entry.place)
               : entry.place.optString(3, entry.place.optString(0));
       if (notes && !entry.note.isEmpty()) reference += " · " + entry.note;
       row.put("reference", reference);
@@ -176,11 +182,26 @@ final class Bookmarks {
 
   private void save(Entry entry, String name, String note) {
     String id = entry.key == null ? UUID.randomUUID().toString() : entry.key;
-    store
-        .edit()
-        .putString(
-            id, new JSONArray().put(name).put(entry.place).put(entry.quote).put(note).toString())
-        .apply();
+    String value = new JSONArray().put(name).put(entry.place).put(entry.quote).put(note).toString();
+    String kind = !note.isEmpty() ? "Note" : entry.quote.isEmpty() ? "Bookmark" : "Highlight";
+    persist(store.edit().putString(id, value), kind + " saved");
+  }
+
+  private void persist(SharedPreferences.Editor editor, String confirmation) {
+    // Acknowledge only after the record can be reopened by a new reader process.
+    worker.execute(
+        () -> {
+          boolean saved = editor.commit();
+          activity.runOnUiThread(
+              () -> {
+                if (!closed && !activity.isFinishing() && !activity.isDestroyed())
+                  Toast.makeText(
+                          activity,
+                          saved ? confirmation : "Could not save your change",
+                          Toast.LENGTH_SHORT)
+                      .show();
+              });
+        });
   }
 
   private void edit(Entry entry, boolean noteFirst) {
@@ -219,7 +240,7 @@ final class Bookmarks {
       builder.setNeutralButton(
           "Remove",
           (d, w) -> {
-            store.edit().remove(entry.key).apply();
+            persist(store.edit().remove(entry.key), "Removed");
           });
     AlertDialog dialog = builder.show();
     (noteFirst ? note : input).requestFocus();
@@ -272,7 +293,7 @@ final class Bookmarks {
       if (!entry.annotated()) continue;
       JSONArray p = entry.place;
       out.append("## ").append(entry.name.replace('\n', ' ')).append("\n\n");
-      if (chapters == null) out.append("Page ").append(p.optInt(0) + 1);
+      if (chapters == null) out.append(pageLabel(p));
       else if (!p.optString(3).isEmpty()) {
         out.append(p.optString(3));
         if (p.optInt(2, -1) < 0) out.append(" (Text offset ").append(p.optInt(1)).append(')');

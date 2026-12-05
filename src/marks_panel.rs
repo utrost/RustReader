@@ -62,7 +62,9 @@ impl Panel {
                 _ => true,
             };
             egui::SidePanel::right("bookmarks")
-                .default_width(260.)
+                .frame(r.style().theme.side_panel(ctx))
+                .default_width(280.)
+                .width_range(160.0..=(ctx.screen_rect().width() * 0.48).clamp(164., 480.))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.notes, false, "Bookmarks");
@@ -246,7 +248,12 @@ impl Panel {
     }
 
     pub fn annotate(&mut self, r: &mut Reader, mut mark: Bookmark, note: bool) -> bool {
-        mark.reference = r.reference(&mark.place);
+        if mark.reference.is_empty() {
+            mark.reference = r.reference(&mark.place);
+        }
+        if let Some(last) = mark.facing_page() {
+            mark.reference.push_str(&format!(" – Page {}", last + 1));
+        }
         if note {
             self.edit(mark, true);
             return true;
@@ -273,7 +280,7 @@ impl Panel {
             .anchor(egui::Align2::CENTER_BOTTOM, [0., -48.])
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy").clicked()
                             || (!ctx.wants_keyboard_input()
                                 && ctx.input(|i| {
@@ -283,8 +290,22 @@ impl Panel {
                             r.copy_passage(ctx, &mark, with_source);
                             dismiss = true;
                         }
+                        if ui
+                            .button("Find in book")
+                            .on_hover_text("Ctrl/Cmd+F")
+                            .clicked()
+                        {
+                            dismiss |= r.find_selection(&mark.quote);
+                        }
                         if ui.button("Highlight").clicked() {
                             dismiss |= self.annotate(r, mark.clone(), false);
+                        }
+                        if let Place::Passage { offset, .. } = &mark.place {
+                            if mark.fragments.is_empty() && ui.button(r.extended.action()).clicked()
+                            {
+                                r.extend_selection(*offset..*offset + mark.quote.len(), ctx);
+                                dismiss = true;
+                            }
                         }
                         if ui.button("Add note").clicked() {
                             dismiss |= self.annotate(r, mark, true);

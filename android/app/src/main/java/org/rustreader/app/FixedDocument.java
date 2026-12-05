@@ -32,7 +32,7 @@ final class FixedDocument implements Closeable {
   private final Map<Integer, PageImage> visible = new HashMap<>();
   private final Map<Integer, Size> dimensions = new HashMap<>();
   final int count;
-  final String name;
+  String name;
   JSONArray fields;
   boolean deferredFields;
   final String identity;

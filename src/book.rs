@@ -11,7 +11,8 @@ use std::{
 struct PendingCopy {
     page: usize,
     quote: String,
-    label: mpsc::Receiver<String>,
+    end: Option<usize>,
+    label: mpsc::Receiver<(String, String)>,
 }
 pub struct Pdf {
     copy: Option<PendingCopy>,
@@ -38,10 +39,9 @@ fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 impl Pdf {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, file: std::fs::File) -> Result<Self> {
         let library = reader_pdf::desktop_library()?;
         if library.is_file() {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let document = reader_pdf::Document::from_file(file, &library)?;
             return Ok(Self {
                 path: path.into(),
@@ -83,6 +83,7 @@ impl Pdf {
         &mut self,
         ctx: &egui::Context,
         page: usize,
+        end: Option<usize>,
         label: Option<&str>,
         quote: &str,
         with_source: bool,
@@ -93,22 +94,26 @@ impl Pdf {
             return;
         }
         let (send, recv) = mpsc::channel();
-        if let Some(label) = label {
-            let _ = send.send(label.to_owned());
+        if let Some(label) = label.filter(|_| end.is_none()) {
+            let _ = send.send((label.to_owned(), String::new()));
         } else {
             let engine = self.engine.clone();
             let wake = ctx.clone();
             std::thread::spawn(move || {
-                let label = engine
-                    .and_then(|e| e.lock().ok()?.page_info(page).ok())
-                    .map(|p| p.label)
-                    .unwrap_or_default();
-                let _ = send.send(label);
+                let info = |p| {
+                    engine
+                        .as_ref()
+                        .and_then(|e| e.lock().ok()?.page_info(p).ok())
+                        .map(|p| p.label)
+                        .unwrap_or_default()
+                };
+                let _ = send.send((info(page), end.map(info).unwrap_or_default()));
                 wake.request_repaint();
             });
         }
         self.copy = Some(PendingCopy {
             page,
+            end,
             quote: quote.to_owned(),
             label: recv,
         });
@@ -127,15 +132,20 @@ impl Pdf {
         if !self.details_loaded {
             return;
         }
-        let label = match self.copy.as_ref().unwrap().label.try_recv() {
+        let (label, last) = match self.copy.as_ref().unwrap().label.try_recv() {
             Ok(label) => label,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => String::new(),
+            Err(mpsc::TryRecvError::Disconnected) => Default::default(),
         };
         let request = self.copy.take().unwrap();
         let filename = self.path.file_name().unwrap_or_default().to_string_lossy();
         let book = reader_core::citation::bibliography(&self.fields, &filename, true);
-        let place = reader_core::citation::pdf_location(request.page, &label, contents);
+        let place = reader_core::citation::pdf_span(
+            request.page,
+            &label,
+            request.end.map(|p| (p, last.as_str())),
+            contents,
+        );
         ctx.copy_text(format!("{}\n\n— {book} · {place}", request.quote));
     }
 

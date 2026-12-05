@@ -1,11 +1,11 @@
 //! File-backed PDF text, rendering and navigation for the desktop and Android readers.
+pub mod editing;
 mod extraction;
 mod input;
 mod metadata;
-mod record;
-pub mod editing;
 mod navigation;
 mod outline;
+mod record;
 mod search;
 pub use navigation::{Destination, PageInfo};
 use pdfium_render::prelude::*;
@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::{
     fs::File,
-    io::BufReader,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -65,6 +64,12 @@ pub struct Raster {
     pub rgba: Vec<u8>,
 }
 
+pub struct SpreadSelection {
+    pub first_page: usize,
+    pub first: Selection,
+    pub second: Option<Selection>,
+}
+
 impl Document {
     pub fn from_file(file: File, library: &Path) -> Result<Self> {
         let engine = ENGINE
@@ -77,7 +82,7 @@ impl Document {
             .map_err(Clone::clone)?;
         let source = input::Input::new(file).map_err(|e| e.to_string())?;
         let inner = engine
-            .load_pdf_from_reader(BufReader::new(source.cursor()), None)
+            .load_pdf_from_reader(source.cursor(), None)
             .map_err(|e| format!("Could not open PDF: {e}"))?;
         let count = usize::try_from(inner.pages().len()).map_err(|_| "Invalid PDF page count")?;
         if count == 0 {
@@ -176,21 +181,42 @@ impl Document {
         Self::raster(&page, longest_edge)
     }
 
+    fn raster_size(page: &PdfPage<'_>, longest_edge: u16) -> Result<(i32, i32)> {
+        let [w, h] = reader_core::extraction::crop::raster_size(
+            [page.width().value, page.height().value],
+            longest_edge,
+        )?;
+        Ok((w, h))
+    }
     fn raster(page: &PdfPage<'_>, longest_edge: u16) -> Result<Raster> {
-        let edge = page.width().value.max(page.height().value);
-        if edge <= 0.0 || !edge.is_finite() {
-            return Err("Invalid PDF page dimensions".into());
-        }
-        let config = PdfRenderConfig::new()
-            .scale_page_by_factor(f32::from(longest_edge) / edge)
-            .set_reverse_byte_order(true);
-        let bitmap = page
-            .render_with_config(&config)
+        let (w, h) = Self::raster_size(page, longest_edge)?;
+        Self::paint(page, (w, h), (w, h))
+    }
+
+    fn paint(page: &PdfPage<'_>, page_size: (i32, i32), bitmap_size: (i32, i32)) -> Result<Raster> {
+        let (w, h) = bitmap_size;
+        let size = w
+            .checked_mul(h)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or("PDF bitmap exceeds the render size limit")?;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(size).map_err(|e| e.to_string())?;
+        rgba.resize(size, 0);
+        // PDFium writes directly into the returned RGBA allocation. BGRA rows are
+        // four-byte aligned, and the reverse-byte-order flag swaps B and R while painting.
+        let mut bitmap = PdfBitmap::from_bytes(w, h, PdfBitmapFormat::BGRA, &mut rgba)
             .map_err(|e| e.to_string())?;
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(page_size.0, page_size.1)
+            .set_reverse_byte_order(true);
+        page.render_into_bitmap_with_config(&mut bitmap, &config)
+            .map_err(|e| e.to_string())?;
+        drop(bitmap);
         Ok(Raster {
-            width: bitmap.width() as usize,
-            height: bitmap.height() as usize,
-            rgba: bitmap.as_rgba_bytes(),
+            width: w as usize,
+            height: h as usize,
+            rgba,
         })
     }
 
@@ -247,6 +273,62 @@ impl Document {
 
     /// The endpoints are relative to the rendered page, including its intrinsic rotation.
     pub fn select(&self, index: usize, from: [f32; 2], to: [f32; 2]) -> Result<Option<Selection>> {
+        self.select_part(index, Some(from), Some(to), None)
+    }
+
+    /// The physical document order determines the quote even for a backwards drag or RTL layout.
+    pub fn select_spread(
+        &self,
+        start: (usize, [f32; 2]),
+        end: (usize, [f32; 2]),
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<Option<SpreadSelection>> {
+        let ((first, from), (last, to)) = if start.0 <= end.0 {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if last - first > 1 {
+            return Err("Selection must begin and end on the same spread.".into());
+        }
+        let one_page = first == last;
+        let Some(leading) =
+            self.select_part(first, Some(from), one_page.then_some(to), Some(ocr))?
+        else {
+            return Ok(None);
+        };
+        let trailing = if one_page {
+            None
+        } else {
+            let Some(part) = self.select_part(last, None, Some(to), Some(ocr))? else {
+                return Ok(None);
+            };
+            Some(part)
+        };
+        Ok(Some(SpreadSelection {
+            first_page: first,
+            first: leading,
+            second: trailing,
+        }))
+    }
+
+    fn select_part(
+        &self,
+        index: usize,
+        from: Option<[f32; 2]>,
+        to: Option<[f32; 2]>,
+        ocr: Option<&reader_core::ocr::Pages>,
+    ) -> Result<Option<Selection>> {
+        if let Some(ocr) = ocr {
+            if let Some(recognized) = self.active_ocr(index, ocr)? {
+                return Ok(recognized
+                    .selected_words(from, to)
+                    .map(|(text, boxes)| Selection {
+                        text: text.to_owned(),
+                        boxes,
+                    }));
+            }
+        }
         let page = self.page(index)?;
         let text = page.text().map_err(|e| e.to_string())?;
         if text.is_empty() {
@@ -270,7 +352,15 @@ impl Document {
                 .get_char_near_point(x, tolerance, y, tolerance)
                 .map(|c| c.index()))
         };
-        let (Some(a), Some(b)) = (hit(from)?, hit(to)?) else {
+        let a = match from {
+            Some(p) => hit(p)?,
+            None => Some(0),
+        };
+        let b = match to {
+            Some(p) => hit(p)?,
+            None => chars.len().checked_sub(1),
+        };
+        let (Some(a), Some(b)) = (a, b) else {
             return Ok(None);
         };
         let (start, end) = (a.min(b), a.max(b));

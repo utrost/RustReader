@@ -12,6 +12,9 @@ import org.json.*;
 // session opens on the first request and owns its descriptor until close.
 final class PdfTools implements Closeable {
   private final FixedActivity activity;
+  private final PdfOcr ocr;
+  private final BookSearch search;
+  private final String identity;
   private final ParcelFileDescriptor fd;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private long handle;
@@ -22,15 +25,23 @@ final class PdfTools implements Closeable {
       new android.util.LruCache<>(12);
   private final java.util.Set<Integer> requested = new java.util.HashSet<>();
 
-  PdfTools(FixedActivity activity, ParcelFileDescriptor fd) {
+  PdfTools(FixedActivity activity, ParcelFileDescriptor fd, String identity) {
+    this.identity = identity;
     this.activity = activity;
+    search = new BookSearch(this::recognizeFromFind);
+    ocr = new PdfOcr(activity, search::invalidate);
     this.fd = fd;
   }
 
   private long document() throws IOException {
     if (handle == 0) {
       File library = new File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so");
-      handle = Native.openPdf(fd.getFd(), library.getAbsolutePath());
+      handle =
+          Native.openPdf(
+              fd.getFd(),
+              library.getAbsolutePath(),
+              activity.getIntent().getData().toString(),
+              activity.getCacheDir().getAbsolutePath());
     }
     return handle;
   }
@@ -48,7 +59,13 @@ final class PdfTools implements Closeable {
     java.util.function.Consumer<JSONArray> details =
         contents
             ? null
-            : BookDetails.show(activity, file, new JSONArray(), "Reading PDF metadata…", activity::saveMetadata);
+            : BookDetails.show(
+                activity,
+                file,
+                new JSONArray(),
+                "Reading PDF metadata…",
+                activity::saveMetadata,
+                activity::editMetadata);
     worker.execute(
         () -> {
           try {
@@ -68,6 +85,7 @@ final class PdfTools implements Closeable {
                           titles,
                           (d, i) -> activity.goToPage(fields.optJSONArray(i).optInt(0) + 1));
                   } else {
+                    activity.metadataReady(fields);
                     details.accept(fields);
                     return;
                   }
@@ -99,6 +117,10 @@ final class PdfTools implements Closeable {
                   actions.text(
                       text,
                       (choice, a, b, quote) -> {
+                        if (choice == PageActions.Action.FIND) {
+                          findSelection(quote);
+                          return;
+                        }
                         if (choice == PageActions.Action.COPY) {
                           activity.applySelection(page, choice, quote, null);
                           return;
@@ -143,16 +165,42 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void find(int count, int pageAtStart) {
-    int token = ++generation;
-    BookSearch.prompt(
+  void range(int first, int count, String filename, FileExport export) {
+    withDocument(id -> export.range(filename, id, true, first, count, activity.readerWindow()));
+  }
+
+  private void recognizeFromFind(int first, int last, int count, boolean includeEmbedded) {
+    withDocument(id -> ocr.show(id, first, last, count, true, includeEmbedded));
+  }
+
+  private void withDocument(java.util.function.LongConsumer ready) {
+    int token = generation;
+    worker.execute(
+        () -> {
+          try {
+            long id = document();
+            post(token, () -> ready.accept(id));
+          } catch (IOException e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void findSelection(String quote) {
+    if (search.seed(activity, quote)) activity.findText();
+  }
+
+  void find(int count, int pageAtStart, int direction, String filename) {
+    int token = ++generation, openedAt = navigation;
+    search.open(
         activity,
         worker,
-        "Find in PDF",
+        filename,
+        identity,
         "Page",
         count,
         pageAtStart,
-        () -> token == generation,
+        () -> token == generation && openedAt == navigation,
         true,
         this::document,
         (page, start, end) -> {
@@ -171,7 +219,8 @@ final class PdfTools implements Closeable {
                   // Extracted text may have no corresponding visible glyphs.
                 }
               });
-        });
+        },
+        direction);
   }
 
   String label(int page) {
@@ -281,31 +330,33 @@ final class PdfTools implements Closeable {
     navigation++;
   }
 
-  void select(int page, float[] from, float[] to) {
+  void select(int page, float[] from, int last, float[] to) {
     int token = ++generation;
     int visit = navigation;
     worker.execute(
         () -> {
           try {
-            String result = Native.pdfSelect(document(), page, from[0], from[1], to[0], to[1]);
+            String result =
+                Native.pdfSelect(document(), page, from[0], from[1], last, to[0], to[1]);
             if ("null".equals(result)) {
               post(
                   token,
                   () ->
                       android.widget.Toast.makeText(
                               activity,
-                              "Start and end on words in the PDF text layer",
+                              "Start and end on a word. Recognize scanned pages first.",
                               android.widget.Toast.LENGTH_LONG)
                           .show());
               return;
             }
             JSONArray selected = new JSONArray(result);
-            String quote = selected.getString(0);
-            JSONArray bounds = selected.getJSONArray(1);
+            int first = selected.getInt(0);
+            String quote = selected.getString(1);
+            JSONArray bounds = selected.getJSONArray(2), facing = selected.optJSONArray(3);
             post(
                 token,
                 () -> {
-                  if (visit == navigation) activity.offerSelection(page, quote, bounds);
+                  if (visit == navigation) activity.offerSelection(first, quote, bounds, facing);
                 });
           } catch (Exception e) {
             post(token, () -> message(e));
@@ -313,7 +364,7 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void extract(int page, String filename, FileExport export) {
+  void extract(int page, int count, String filename, FileExport export) {
     final int token = ++generation;
     worker.execute(
         () -> {
@@ -333,10 +384,12 @@ final class PdfTools implements Closeable {
                               android.widget.Toast.LENGTH_LONG)
                           .show());
             }
-            String[] items = new String[2 + sizes.length / 2];
+            int source = Native.ocrSource(id, page);
+            int afterImages = 2 + sizes.length / 2;
+            String[] items = new String[afterImages + 3 + (source >= 0 ? 1 : 0)];
             items[0] = "Save page text";
             items[1] = "Save page as PNG";
-            for (int i = 2; i < items.length; i++)
+            for (int i = 2; i < afterImages; i++) {
               items[i] =
                   "Save image "
                       + (i - 1)
@@ -344,6 +397,15 @@ final class PdfTools implements Closeable {
                       + sizes[(i - 2) * 2]
                       + " × "
                       + sizes[(i - 2) * 2 + 1];
+            }
+            if (source >= 0)
+              items[afterImages] =
+                  source == 1
+                      ? "Use embedded text for this page"
+                      : "Use recognized text for this page";
+            items[items.length - 3] = "Recognize scanned pages…";
+            items[items.length - 2] = "Select rectangular region…";
+            items[items.length - 1] = export.rangeAction(true);
             post(
                 token,
                 () ->
@@ -352,6 +414,36 @@ final class PdfTools implements Closeable {
                         .setItems(
                             items,
                             (d, i) -> {
+                              if (source >= 0 && i == afterImages) {
+                                worker.execute(
+                                    () -> {
+                                      try {
+                                        Native.setOcrSource(id, page, source == 0);
+                                        post(
+                                            token,
+                                            () -> {
+                                              search.invalidate();
+                                              activity.clearTextMatch();
+                                            });
+                                      } catch (IOException e) {
+                                        post(token, () -> message(e));
+                                      }
+                                    });
+                                return;
+                              }
+                              if (i == items.length - 3) {
+                                ocr.show(id, page, page, count, false, false);
+                                return;
+                              }
+                              if (i == items.length - 2) {
+                                activity.selectRegion(page, new float[] {.1f, .1f, .9f, .9f});
+                                return;
+                              }
+                              if (i == items.length - 1) {
+                                export.range(
+                                    filename, id, true, page, count, activity.readerWindow());
+                                return;
+                              }
                               String name =
                                   "Page " + (page + 1) + (i < 2 ? "" : " image " + (i - 1));
                               int item = i == 0 ? -1 : i == 1 ? -2 : i - 2;
@@ -370,12 +462,95 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void copySource(int page, String filename, java.util.function.Consumer<String> copy) {
+  void region(
+      int page,
+      float[] bounds,
+      android.graphics.Bitmap image,
+      String name,
+      FileExport export,
+      Runnable draw) {
+    java.util.function.Consumer<float[]> pageSize =
+        PdfRegion.show(
+            activity,
+            page,
+            bounds,
+            image,
+            draw,
+            (action, area, edge) -> {
+              if (action == PdfRegion.Action.SAVE) {
+                export.extract(
+                    worker,
+                    FileExport.name(name, "Page " + (page + 1) + " region"),
+                    file ->
+                        Native.pdfRegion(
+                            document(),
+                            page,
+                            area[0],
+                            area[1],
+                            area[2],
+                            area[3],
+                            edge,
+                            file.getAbsolutePath()));
+                return;
+              }
+              final int token = generation;
+              worker.execute(
+                  () -> {
+                    try {
+                      if (action == PdfRegion.Action.COPY_TEXT) {
+                        String quote =
+                            Native.pdfRegion(
+                                document(), page, area[0], area[1], area[2], area[3], edge, "");
+                        post(
+                            token,
+                            () ->
+                                activity.applySelection(
+                                    page, PageActions.Action.COPY, quote, null));
+                      } else {
+                        File png = ClipboardImage.create(activity);
+                        try {
+                          Native.pdfRegion(
+                              document(),
+                              page,
+                              area[0],
+                              area[1],
+                              area[2],
+                              area[3],
+                              edge,
+                              png.getAbsolutePath());
+                        } catch (IOException e) {
+                          png.delete();
+                          throw e;
+                        }
+                        post(
+                            token,
+                            () ->
+                                ClipboardImage.copy(
+                                    activity, png, "Page " + (page + 1) + " region"));
+                      }
+                    } catch (IOException e) {
+                      post(token, () -> message(e));
+                    }
+                  });
+            });
     int token = generation;
     worker.execute(
         () -> {
           try {
-            String source = Native.pdfSource(document(), page, filename);
+            float[] size = Native.pdfPageSize(document(), page);
+            post(token, () -> pageSize.accept(size));
+          } catch (IOException e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  void copySource(int page, int last, String filename, java.util.function.Consumer<String> copy) {
+    int token = generation;
+    worker.execute(
+        () -> {
+          try {
+            String source = Native.pdfSource(document(), page, last, filename);
             activity.runOnUiThread(() -> copy.accept(source));
           } catch (IOException e) {
             post(token, () -> message(e));
@@ -406,6 +581,7 @@ final class PdfTools implements Closeable {
 
   @Override
   public void close() {
+    ocr.close();
     ++generation;
     worker.execute(
         () -> {

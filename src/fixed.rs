@@ -116,6 +116,8 @@ pub struct FixedPages {
     focus_point: Option<[f32; 2]>,
     finding: Option<mpsc::Receiver<Match>>,
     pub select_text: bool,
+    pub draw_region: bool,
+    pub region: Option<(usize, [f32; 4])>,
     drag: Option<(usize, egui::Pos2)>,
     selecting: Option<mpsc::Receiver<Result<Option<Bookmark>>>>,
     pub selected: Option<Bookmark>,
@@ -125,6 +127,8 @@ pub struct FixedPages {
 
 impl FixedPages {
     pub fn cancel_selection(&mut self) {
+        self.draw_region = false;
+        self.region = None;
         self.select_text = false;
         self.drag = None;
         self.selected = None;
@@ -135,9 +139,9 @@ impl FixedPages {
     fn select(
         &mut self,
         engine: crate::book::Engine,
-        page: usize,
-        from: [f32; 2],
-        to: [f32; 2],
+        from: (usize, [f32; 2]),
+        to: (usize, [f32; 2]),
+        ocr: crate::search::OcrPages,
         ctx: &Context,
     ) {
         self.annotate_selection = None;
@@ -146,11 +150,18 @@ impl FixedPages {
             engine
                 .lock()
                 .map_err(|e| e.to_string())
-                .and_then(|doc| doc.select(page, from, to))
+                .and_then(|doc| doc.select_spread(from, to, &ocr))
                 .map(|selection| {
                     selection.map(|s| {
-                        let mut mark = Bookmark::quotation(Place::Page(page), s.text);
-                        mark.boxes = s.boxes;
+                        let mut quote = s.first.text;
+                        let facing = s.second.map(|part| {
+                            quote.push('\n');
+                            quote.push_str(&part.text);
+                            part.boxes
+                        });
+                        let mut mark = Bookmark::quotation(Place::Page(s.first_page), quote);
+                        mark.boxes = s.first.boxes;
+                        mark.facing_boxes = facing;
                         mark
                     })
                 })
@@ -277,6 +288,7 @@ impl FixedPages {
         pos: &mut Position,
         restore: &mut bool,
         marks: &Bookmarks,
+        ocr: &crate::search::OcrPages,
     ) -> Result<bool> {
         let visible = crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover);
         let ctx = ui.ctx();
@@ -284,7 +296,7 @@ impl FixedPages {
             self.selecting = None;
             self.selected = result?;
             if self.selected.is_none() {
-                return Err("No embedded text at those points. Start and end on a word.".into());
+                return Err("Start and end on a word. For scanned pages, use Recognize scanned pages first.".into());
             }
             self.select_text = false;
         }
@@ -381,12 +393,13 @@ impl FixedPages {
         }
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .drag_to_scroll(!self.select_text);
+            .drag_to_scroll(!self.select_text && !self.draw_region);
         if *restore {
             scroll = scroll.scroll_offset(pos.scroll.into());
             *restore = false;
         }
         let mut selection = None;
+        let mut page_rects = Vec::with_capacity(2);
         let area = scroll.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -401,6 +414,7 @@ impl FixedPages {
                     let i = visible.start + logical;
                     let size = sizes[logical];
                     let page = self.cache[&i].show(ui, size * scale, i + 1);
+                    page_rects.push((i, page));
                     if self.focus_page == Some(i) {
                         ui.scroll_to_rect(
                             egui::Rect::from_min_size(
@@ -419,7 +433,7 @@ impl FixedPages {
                             page.min + page.size() * egui::vec2(right, bottom),
                         )
                     };
-                    if !self.select_text {
+                    if !self.select_text && !self.draw_region {
                         if let Document::Pdf(pdf) = doc {
                             if let Some(engine) = &pdf.engine {
                                 self.navigation.link_area(ui, engine, i, page);
@@ -427,35 +441,35 @@ impl FixedPages {
                         }
                     }
                     for entry in &marks.entries {
-                        if entry.bookmark.place == Place::Page(i) {
-                            for &b in &entry.bookmark.boxes {
-                                ui.painter().rect_filled(
-                                    screen_rect(b),
-                                    1.,
-                                    egui::Color32::from_rgba_unmultiplied(174, 209, 59, 90),
-                                );
-                            }
+                        for &bounds in entry.bookmark.page_boxes(i) {
+                            ui.painter().rect_filled(
+                                screen_rect(bounds),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(174, 209, 59, 80),
+                            );
                         }
                     }
                     if let Some(mark) = &self.selected {
-                        if mark.place == Place::Page(i) {
-                            for &b in &mark.boxes {
-                                ui.painter().rect_filled(
-                                    screen_rect(b),
-                                    1.,
-                                    egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
-                                );
-                            }
+                        for &bounds in mark.page_boxes(i) {
+                            ui.painter().rect_filled(
+                                screen_rect(bounds),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
+                            );
                         }
                     }
-                    if self.select_text {
+                    if self.select_text || self.draw_region {
                         let input = ui
                             .interact(
                                 page,
                                 ui.id().with(("select pdf text", i)),
                                 egui::Sense::click_and_drag(),
                             )
-                            .on_hover_cursor(egui::CursorIcon::Text);
+                            .on_hover_cursor(if self.draw_region {
+                                egui::CursorIcon::Crosshair
+                            } else {
+                                egui::CursorIcon::Text
+                            });
                         if input.drag_started() {
                             if let Some(start) = ui.input(|k| k.pointer.press_origin()) {
                                 self.drag = Some((i, start));
@@ -465,19 +479,46 @@ impl FixedPages {
                             (self.drag, input.interact_pointer_pos())
                         {
                             if index == i {
-                                ui.painter().line_segment(
-                                    [from, to],
-                                    egui::Stroke::new(
-                                        1.5_f32,
-                                        egui::Color32::from_rgb(73, 134, 220),
-                                    ),
-                                );
+                                let stroke =
+                                    egui::Stroke::new(1.5_f32, ui.visuals().selection.stroke.color);
+                                if self.draw_region {
+                                    let rect =
+                                        egui::Rect::from_two_pos(page.clamp(from), page.clamp(to));
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        0.,
+                                        ui.visuals().selection.bg_fill.linear_multiply(0.25),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        0.,
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                } else {
+                                    ui.painter().line_segment([from, to], stroke);
+                                }
                                 if input.drag_stopped() {
                                     let normalized = |p: egui::Pos2| {
                                         let n = (p - page.min) / page.size();
                                         [n.x, n.y]
                                     };
-                                    selection = Some((i, normalized(from), normalized(to)));
+                                    if self.draw_region {
+                                        let a = normalized(page.clamp(from));
+                                        let b = normalized(page.clamp(to));
+                                        let bounds = [
+                                            a[0].min(b[0]),
+                                            a[1].min(b[1]),
+                                            a[0].max(b[0]),
+                                            a[1].max(b[1]),
+                                        ];
+                                        if bounds[0] < bounds[2] && bounds[1] < bounds[3] {
+                                            self.region = Some((i, bounds));
+                                            self.draw_region = false;
+                                        }
+                                    } else {
+                                        selection = Some(((i, normalized(from)), to));
+                                    }
                                     self.drag = None;
                                 }
                             }
@@ -503,9 +544,19 @@ impl FixedPages {
                 }
             });
         });
-        if let (Some((page, from, to)), Document::Pdf(pdf)) = (selection, doc) {
-            if let Some(engine) = &pdf.engine {
-                self.select(engine.clone(), page, from, to, ui.ctx());
+        if let (Some((from, end)), Document::Pdf(pdf)) = (selection, doc) {
+            if let Some((page, rect)) = page_rects.into_iter().find(|(_, rect)| rect.contains(end))
+            {
+                if let Some(engine) = &pdf.engine {
+                    let relative = (end - rect.min) / rect.size();
+                    self.select(
+                        engine.clone(),
+                        from,
+                        (page, [relative.x, relative.y]),
+                        ocr.clone(),
+                        ui.ctx(),
+                    );
+                }
             }
         }
         let offset = [area.state.offset.x, area.state.offset.y];

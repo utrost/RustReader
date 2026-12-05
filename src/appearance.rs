@@ -25,13 +25,38 @@ impl Theme {
             Self::Dark => Color32::from_rgb(29, 30, 32),
             Self::Contrast => Color32::WHITE,
         };
-        visuals.override_text_color = match self {
-            Self::Light => None,
-            Self::Sepia => Some(Color32::from_rgb(60, 43, 26)),
-            Self::Dark => Some(Color32::from_gray(226)),
-            Self::Contrast => Some(Color32::BLACK),
+        let (ink, accent, tint, control, edge) = match self {
+            Self::Light => (0x293734, 0x285e57, 0xdcece5, 0xe9ede8, 0xc8d1c9),
+            Self::Sepia => (0x3c2b1a, 0x695021, 0xe3ce9f, 0xe8d8b8, 0xc8b48e),
+            Self::Dark => (0xe3e9e5, 0xa2d9c9, 0x344c47, 0x333a37, 0x56635d),
+            Self::Contrast => (0x000000, 0x000000, 0xdadada, 0xf2f2f2, 0x222222),
         };
+        let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+        visuals.override_text_color = Some(color(ink));
+        visuals.selection.bg_fill = color(tint);
+        visuals.selection.stroke = egui::Stroke::new(1.5_f32, color(accent));
+        visuals.hyperlink_color = color(accent);
+        visuals.widgets.inactive.weak_bg_fill = color(control);
+        visuals.widgets.hovered.weak_bg_fill = color(tint);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, color(accent));
+        visuals.widgets.noninteractive.bg_stroke.color = color(edge);
+        visuals.window_stroke.color = color(edge);
         visuals
+    }
+
+    pub fn chrome(self) -> Color32 {
+        match self {
+            Self::Light => Color32::from_rgb(247, 249, 246),
+            Self::Sepia => Color32::from_rgb(243, 232, 209),
+            Self::Dark => Color32::from_rgb(35, 40, 38),
+            Self::Contrast => Color32::WHITE,
+        }
+    }
+
+    pub fn side_panel(self, ctx: &egui::Context) -> egui::Frame {
+        egui::Frame::side_top_panel(&ctx.style())
+            .fill(self.chrome())
+            .inner_margin(egui::Margin::symmetric(12, 9))
     }
 
     pub fn apply(self, ctx: &egui::Context) {

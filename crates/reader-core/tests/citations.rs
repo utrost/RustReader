@@ -1,8 +1,7 @@
 use reader_core::Epub;
 use std::io::Write;
 
-#[test]
-fn print_pages_subsections_and_reflowable_locations_follow_the_selected_text() {
+fn reference_book() -> Epub {
     let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
     for (name, data) in [
         (
@@ -30,7 +29,12 @@ fn print_pages_subsections_and_reflowable_locations_follow_the_selected_text() {
             .unwrap();
         zip.write_all(data.as_bytes()).unwrap();
     }
-    let book = Epub::from_file(zip.finish().unwrap()).unwrap();
+    Epub::from_file(zip.finish().unwrap()).unwrap()
+}
+
+#[test]
+fn print_pages_subsections_and_reflowable_locations_follow_the_selected_text() {
+    let book = reference_book();
     let chapter = book.chapter(0).unwrap();
     let birken = chapter.text.find("Birken").unwrap();
     assert_eq!(
@@ -52,4 +56,46 @@ fn print_pages_subsections_and_reflowable_locations_follow_the_selected_text() {
         last.locations.location(ufer, ufer + 1, None, 2),
         "Ende · p. vii"
     );
+}
+
+#[test]
+fn a_backward_selection_keeps_both_chapter_fragments_and_cites_the_printed_pages() {
+    use reader_core::extraction::quote::{Endpoint, Offsets, Quotation};
+    let book = reference_book();
+    let left = book.chapter(0).unwrap().text;
+    let right = book.chapter(1).unwrap().text;
+    for units in [Offsets::Bytes, Offsets::Utf16] {
+        let length = |s: &str| match units {
+            Offsets::Bytes => s.len(),
+            Offsets::Utf16 => s.encode_utf16().count(),
+        };
+        let endpoint = |chapter, text: &str, word: &str| {
+            let at = text.find(word).unwrap();
+            let start = length(&text[..at]);
+            Endpoint {
+                chapter,
+                words: start..start + length(word),
+            }
+        };
+        let quote = Quotation::between(
+            &book,
+            endpoint(1, &right, "Ufer"),
+            endpoint(0, &left, "Birken"),
+            units,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(quote.text, "Birkenwald\n\nWiese\n\nUfer");
+        assert!(
+            quote.location.contains("p. v") && quote.location.ends_with("p. vii"),
+            "{}",
+            quote.location
+        );
+        assert_eq!(quote.fragments.len(), 2);
+        assert_eq!(
+            quote.fragments[0].offset,
+            length(&left[..left.find("Birken").unwrap()])
+        );
+        assert_eq!(quote.fragments[1].quote.end, length(&quote.text));
+    }
 }

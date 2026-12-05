@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.widget.*;
 import java.util.concurrent.*;
 
@@ -19,7 +20,8 @@ public final class FixedActivity extends Activity
   private PdfTools tools;
   private SpreadView view;
   private TextView status;
-  private Button find, toggle, returnButton, previous, next;
+  private ReaderToolbar toolbar;
+  private Button find, extract, toggle, returnButton, previous, next;
   private FixedPosition position;
   private volatile int ticket;
   private boolean ready;
@@ -62,126 +64,17 @@ public final class FixedActivity extends Activity
               i.getSystemWindowInsetBottom());
           return i;
         });
-    LinearLayout top = new LinearLayout(this);
-    android.widget.HorizontalScrollView toolbar = new android.widget.HorizontalScrollView(this);
-    toolbar.setHorizontalScrollBarEnabled(false);
-    toolbar.addView(top);
+    toolbar = new ReaderToolbar(this);
     root.addView(toolbar);
-    if (fileManager) button(top, "Open", this::pick);
-    else button(top, "Books", this::finish);
-    toggle =
-        button(
-            top,
-            "Spread",
-            () -> {
-              if (document != null) {
-                position.autoSpread = false;
-                position.spread = !position.spread;
-                position.resetPan();
-                render();
-              }
-            });
-    button(top, "Fit width", () -> view.fit(false));
-    find = button(top, "Find", () -> tools.find(position.count, position.page));
-    find.setVisibility(android.view.View.GONE);
-
-    button(
-        top,
-        "Details",
-        () -> {
-          if (tools != null) tools.inspect(false, document.name);
-          else if (document != null) inspectComic();
-        });
-    button(
-        top,
-        "More",
-        () -> {
-          if (document == null) return;
-          java.util.ArrayList<String> choices =
-              new java.util.ArrayList<>(
-                  java.util.Arrays.asList(
-                      "Fit page",
-                      "Hide controls",
-                      "Reading options",
-                      "Bookmarks",
-                      "Notes & highlights"));
-          choices.add("Page layout");
-          choices.add("Keyboard controls");
-          if (tools != null) choices.add("Page actions");
-          choices.add("Page thumbnails");
-          if (tools != null) {
-            choices.add("Contents");
-            choices.add("Find in PDF");
-            choices.add("Extract content");
-            choices.add("Select PDF text");
-          }
-          if (!history.isEmpty()) choices.add("Back to reading position");
-          new AlertDialog.Builder(this)
-              .setItems(
-                  choices.toArray(new String[0]),
-                  (dialog, i) -> {
-                    switch (choices.get(i)) {
-                      case "Page actions":
-                        pageActions();
-                        break;
-                      case "Keyboard controls":
-                        window.help();
-                        break;
-                      case "Fit page":
-                        view.fit(true);
-                        break;
-                      case "Hide controls":
-                        window.toggle();
-                        break;
-                      case "Reading options":
-                        window.options();
-                        break;
-                      case "Page layout":
-                        layoutOptions();
-                        break;
-                      case "Page thumbnails":
-                        new PageThumbnails(this, document, worker, this::goToPage)
-                            .show(position.page);
-                        break;
-                      case "Bookmarks":
-                        bookmarks(false);
-                        break;
-                      case "Notes & highlights":
-                        bookmarks(true);
-                        break;
-                      case "Back to reading position":
-                        back();
-                        break;
-                      case "Select PDF text":
-                        view.selectText(true);
-                        Toast.makeText(
-                                this,
-                                "Drag from the first to the last word on one page",
-                                Toast.LENGTH_LONG)
-                            .show();
-                        break;
-                      case "Contents":
-                        tools.inspect(true, document.name);
-                        break;
-                      case "Extract content":
-                        int first = position.start(), end = position.end();
-                        if (end == first + 1) tools.extract(first, document.name, export);
-                        else
-                          new AlertDialog.Builder(this)
-                              .setTitle("Extract from page")
-                              .setItems(
-                                  new String[] {"Page " + (first + 1), "Page " + (first + 2)},
-                                  (dialog2, index) ->
-                                      tools.extract(first + index, document.name, export))
-                              .show();
-                        break;
-                      case "Find in PDF":
-                        tools.find(position.count, position.page);
-                        break;
-                    }
-                  })
-              .show();
-        });
+    toolbar.add("Open", "Open book", 0, this::pick);
+    toggle = toolbar.add("Two pages", null, 3, this::toggleSpread);
+    toolbar.add("Fit width", "Fit width", 5, () -> view.fit(false));
+    find = toolbar.add("Find", "Find in PDF", 1, this::findText);
+    extract = toolbar.add("Extract", "Extract content", 2, this::extractContent);
+    toolbar.available(find, false);
+    toolbar.available(extract, false);
+    toolbar.add("Book details", "Book details", 4, this::details);
+    toolbar.more(this::more);
     view = new SpreadView(this, this);
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout bottom = new LinearLayout(this);
@@ -199,7 +92,7 @@ public final class FixedActivity extends Activity
     next = button(bottom, "›", () -> turn(true));
     next.setContentDescription("Next page");
     setContentView(root);
-    window = new ReadingWindow(this, top, bottom, view, this);
+    window = new ReadingWindow(this, toolbar, bottom, view, this);
     if (state != null && state.getBoolean("focus")) window.toggle();
     status.setText("Opening…");
   }
@@ -233,6 +126,7 @@ public final class FixedActivity extends Activity
             // last book. An expired grant or corrupt download is recoverable.
             Positions.app(this).edit().putString("last", uri.toString()).apply();
             document = book;
+            toolbar.title(BookDetails.title(book.fields, book.name));
             position = restored;
             marks =
                 new Bookmarks(this, book.identity, worker, () -> view.highlights(marks.entries()));
@@ -240,8 +134,9 @@ public final class FixedActivity extends Activity
             window.style.open(Positions.book(this, book.identity));
             android.os.ParcelFileDescriptor textFd = book.takeTextDescriptor();
             if (textFd != null) {
-              tools = new PdfTools(this, textFd);
-              find.setVisibility(android.view.View.VISIBLE);
+              tools = new PdfTools(this, textFd, book.identity);
+              toolbar.available(find, true);
+              toolbar.available(extract, true);
             }
             openingImages = images;
             openingSize = size;
@@ -267,6 +162,12 @@ public final class FixedActivity extends Activity
         || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
   }
 
+  void metadataReady(org.json.JSONArray fields) {
+    if (document == null) return;
+    document.fields = fields;
+    toolbar.title(BookDetails.title(fields, document.name));
+  }
+
   private void inspectComic() {
     FixedDocument book = document;
     if (!book.deferredFields) {
@@ -285,7 +186,7 @@ public final class FixedActivity extends Activity
                       if (isDestroyed() || isFinishing()) return;
                       inspectingComic = false;
                       book.deferredFields = false;
-                      book.fields = fields;
+                      metadataReady(fields);
                       updateFields.accept(fields);
                       updateFields = null;
                     });
@@ -319,7 +220,7 @@ public final class FixedActivity extends Activity
       startActivity(
           new Intent(this, ReaderActivity.class)
               .setData(selected)
-              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+              .addFlags(DocumentAccess.grantedFlags(this, selected)));
     }
   }
 
@@ -331,14 +232,84 @@ public final class FixedActivity extends Activity
     state.putParcelableArrayList("history", new java.util.ArrayList<>(history));
   }
 
+  private void toggleSpread() {
+    if (document == null) return;
+    position.autoSpread = false;
+    position.spread = !position.spread;
+    position.resetPan();
+    render();
+  }
+
+  private void details() {
+    if (document == null) return;
+    if (tools != null) tools.inspect(false, document.name);
+    else inspectComic();
+  }
+
+  @Override
+  public void exportRange() {
+    if (tools != null && document != null)
+      tools.range(position.start(), position.count, document.name, export);
+  }
+
+  void clearTextMatch() {
+    view.clearMatch();
+  }
+
+  private void extractContent() {
+    if (tools == null || document == null) return;
+    int first = position.start();
+    if (position.end() == first + 1) {
+      tools.extract(first, position.count, document.name, export);
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Extract from page")
+        .setItems(
+            new String[] {"Page " + (first + 1), "Page " + (first + 2)},
+            (dialog, index) -> tools.extract(first + index, position.count, document.name, export))
+        .show();
+  }
+
+  private void more() {
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    if (!Intent.ACTION_VIEW.equals(getIntent().getAction()))
+      items.put("Back to EPUB reader", this::finish);
+    if (document != null) {
+      items.put("Fit page", () -> view.fit(true));
+      items.put("Hide controls", window::toggle);
+      items.put("Bookmarks", () -> bookmarks(false));
+      items.put("Notes & highlights", () -> bookmarks(true));
+      items.put("Page layout", this::layoutOptions);
+      items.put(
+          "Page thumbnails",
+          () -> new PageThumbnails(this, document, worker, this::goToPage).show(position.page));
+      items.put("Book details", this::details);
+      if (tools != null) {
+        items.put("Page actions", this::pageActions);
+        items.put("Contents", () -> tools.inspect(true, document.name));
+        items.put("Find in PDF", this::findText);
+        items.put("Extract content", this::extractContent);
+        items.put(
+            "Select PDF text",
+            () -> {
+              view.selectText(true);
+              Toast.makeText(
+                      this, "Drag from the first to the last word on the spread", Toast.LENGTH_LONG)
+                  .show();
+            });
+        items.put("Select PDF region", this::drawRegion);
+      }
+      if (!history.isEmpty()) items.put("Back to reading position", this::back);
+    }
+    items.put("Reading options", window::options);
+    items.put("Keyboard controls", window::help);
+    toolbar.showMore(items);
+  }
+
   private Button button(LinearLayout row, String text, Runnable run) {
-    Button b = new Button(this);
-    b.setText(text);
-    b.setAllCaps(false);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
+    Button b = ReadingWindow.control(this, text, run);
     row.addView(b);
-    b.setOnClickListener(v -> run.run());
     return b;
   }
 
@@ -436,13 +407,20 @@ public final class FixedActivity extends Activity
 
   @Override
   public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+    if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_ESCAPE
+        && view != null
+        && view.isSelecting()) {
+      if (event.getAction() == android.view.KeyEvent.ACTION_UP) view.selectText(false);
+      return true;
+    }
     if (window != null && window.key(event, document != null)) return true;
     return super.dispatchKeyEvent(event);
   }
 
   @Override
   public void onBackPressed() {
-    if (window != null && window.hidden()) window.toggle();
+    if (view != null && view.isSelecting()) view.selectText(false);
+    else if (window != null && window.hidden()) window.toggle();
     else if (!history.isEmpty()) back();
     else super.onBackPressed();
   }
@@ -567,25 +545,77 @@ public final class FixedActivity extends Activity
   }
 
   @Override
-  public void selectText(int page, float[] from, float[] to) {
-    if (tools != null) tools.select(page, from, to);
+  public void selectText(int page, float[] from, int last, float[] to) {
+    if (tools != null) tools.select(page, from, last, to);
   }
 
-  void offerSelection(int page, String quote, org.json.JSONArray bounds) {
+  private void drawRegion() {
+    view.drawRegion();
+    Toast.makeText(this, "Drag a rectangle on the page", Toast.LENGTH_SHORT).show();
+  }
+
+  @Override
+  public void selectRegion(int page, float[] bounds) {
+    if (tools != null)
+      tools.region(page, bounds, view.visiblePage(page), document.name, export, this::drawRegion);
+  }
+
+  void offerSelection(
+      int page, String quote, org.json.JSONArray bounds, org.json.JSONArray facing) {
     if (page < position.start() || page >= position.end()) return;
-    view.highlight(page, SpreadView.rectangles(bounds));
-    new AlertDialog.Builder(this)
-        .setTitle("Selected PDF text")
-        .setMessage(quote)
-        .setPositiveButton(
-            "Copy", (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds))
-        .setNegativeButton(
-            "Highlight",
-            (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds))
-        .setNeutralButton(
-            "Add note", (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds))
-        .setOnDismissListener(d -> view.clearMatch())
-        .show();
+    view.showSelection(page, bounds, facing);
+    Button find = new Button(this);
+    find.setText("Find in book");
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Selected PDF text")
+            .setMessage(quote)
+            .setView(find)
+            .setPositiveButton(
+                "Copy",
+                (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing))
+            .setNegativeButton(
+                "Highlight",
+                (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing))
+            .setNeutralButton(
+                "Add note",
+                (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing))
+            .setOnDismissListener(d -> view.clearMatch())
+            .create();
+    Runnable search =
+        () -> {
+          dialog.dismiss();
+          if (tools != null) tools.findSelection(quote);
+        };
+    find.setOnClickListener(v -> search.run());
+    dialog.setOnKeyListener(
+        (d, key, event) -> {
+          if (key != KeyEvent.KEYCODE_F || !event.isCtrlPressed()) return false;
+          if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+            search.run();
+          return true;
+        });
+    dialog.show();
+  }
+
+  ReadingWindow readerWindow() {
+    return window;
+  }
+
+  void editMetadata() {
+    Uri before = getIntent().getData();
+    MetadataEditor.open(
+        this,
+        worker,
+        before,
+        true,
+        export,
+        (updated, name) -> {
+          if (!before.equals(getIntent().getData()) || document == null) return;
+          setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
+          document.name = name;
+          toolbar.title(BookDetails.title(document.fields, name));
+        });
   }
 
   void saveMetadata() {
@@ -619,7 +649,12 @@ public final class FixedActivity extends Activity
 
   @Override
   public void findText() {
-    if (tools != null) tools.find(position.count, position.page);
+    stepSearch(0);
+  }
+
+  @Override
+  public void stepSearch(int direction) {
+    if (tools != null) tools.find(position.count, position.page, direction, document.name);
   }
 
   @Override
@@ -659,13 +694,25 @@ public final class FixedActivity extends Activity
 
   void applySelection(
       int page, PageActions.Action action, String quote, org.json.JSONArray bounds) {
+    applySelection(page, action, quote, bounds, null);
+  }
+
+  private void applySelection(
+      int page,
+      PageActions.Action action,
+      String quote,
+      org.json.JSONArray bounds,
+      org.json.JSONArray facing) {
     if (action == PageActions.Action.COPY) {
       java.util.function.Consumer<String> clipboard = window.copyPassage(quote);
-      if (window.copyWithSource()) tools.copySource(page, document.name, clipboard);
+      if (window.copyWithSource())
+        tools.copySource(page, facing == null ? page : page + 1, document.name, clipboard);
       else clipboard.accept(null);
     } else
       marks.selection(
-          new org.json.JSONArray().put(page).put(bounds), quote, action == PageActions.Action.NOTE);
+          new org.json.JSONArray().put(page).put(bounds).put(facing),
+          quote,
+          action == PageActions.Action.NOTE);
   }
 
   private void jump() {
@@ -733,6 +780,7 @@ public final class FixedActivity extends Activity
 
   @Override
   protected void onDestroy() {
+    export.cancelRange();
     ++ticket;
     if (marks != null) marks.close();
     if (tools != null) tools.close();

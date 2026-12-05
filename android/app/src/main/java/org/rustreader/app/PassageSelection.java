@@ -100,8 +100,11 @@ final class PassageSelection {
             new ActionMode.Callback2() {
               @Override
               public boolean onCreateActionMode(ActionMode m, Menu menu) {
-                for (String action : new String[] {"Copy", "Highlight", "Add note"})
+                for (String action : new String[] {"Copy", "Find in book", "Highlight", "Add note"})
                   menu.add(action).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+                String extend = view.extendAction();
+                if (extend != null)
+                  menu.add(extend).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
                 return true;
               }
 
@@ -114,7 +117,9 @@ final class PassageSelection {
               public boolean onActionItemClicked(ActionMode m, MenuItem item) {
                 String action = item.getTitle().toString();
                 String quote = view.selectedText(from, to);
-                if ("Copy".equals(action)) {
+                if (action.equals(view.extendAction())) view.extend(from, to);
+                else if ("Find in book".equals(action)) view.findSelection(quote);
+                else if ("Copy".equals(action)) {
                   view.copy(from, to, quote);
                 } else view.annotate(from, quote, "Add note".equals(action));
                 m.finish();

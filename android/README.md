@@ -2,11 +2,17 @@
 
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
-## Reading tools in the development build
+## Reading tools in 0.4.0
 
-Tap **Find** in an EPUB or PDF. Type a word or phrase and press Search on the keyboard. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
+Tap **Find** in an EPUB or PDF. Choose **Find in book** on selected text to look for the phrase throughout the book. In the keyboard passage selector, **Ctrl+F** does the same. The toolbar keeps **More** visible when the window narrows or the system font grows. Open **More** for actions that no longer fit, including **Book details** and **Appearance**. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
 
-A plain phrase can cross line breaks and find words split by a line-end hyphen. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. A scanned PDF needs a text layer.
+Two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** open the next or previous match from the reading page or the Find dialog. When you reopen Find, **Current match** identifies the last result you visited. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
+
+A plain phrase can cross line breaks and find words split by a line-end hyphen. Open **Find → Options** for **Match case**, **Whole words**, or an inclusive range of physical PDF pages or EPUB chapters. **This page** or **This chapter** searches only the current section. F3 wraps within the selected range. Choose **Entire book** to expand the search again. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. If Find encounters pages without searchable text, tap **Recognize scanned pages**. The proposed range covers the missing pages found by that search. Choose English, German or both. Find refreshes the same query when recognition finishes. You can also start recognition from **Extract**.
+
+The **Copy** button beside a Find result copies the exact match, its EPUB paragraph or its PDF lines, including a source reference when enabled. Within Find, **Ctrl+Shift+C** copies the current match.
+
+In Find, **Saved → Save current search** keeps the query, filters and section range for this book. Select a saved query to rerun it. Each entry has a **Remove** action.
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.
 
@@ -14,7 +20,9 @@ Use **More → Bookmarks** to add, name, revisit or remove a place. In a spread 
 
 In an EPUB, **Aa** controls type size, font, line spacing, margins and appearance. Changes apply to the open book. **Set as device defaults** applies these choices to books that inherit them. **Use device defaults** clears the current book’s overrides. For a PDF or comic use **More → Reading options → Appearance**. High contrast is the starting appearance on devices identifying themselves as BOOX or Onyx.
 
-Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag from the first to the last word on a page with embedded text. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
+Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag between two words on a page. You can also drag across both pages of a spread, in either direction, on embedded or previously recognized text. A saved highlight reappears on both pages. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
+
+To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.
 
 Enable **More → Reading options → Copy with source reference** to append the available title, authors, ISBN and location when copying selected EPUB or PDF text. The preference is off by default and applies across books. EPUB references use publisher page numbers when supplied and otherwise include the chapter and paragraph. PDF references use the selected page’s printed label or file page and the nearest preceding outline heading.
 
@@ -23,8 +31,6 @@ For PDFs and comics, **More → Page thumbnails** opens a visual list at the cur
 Tap a linked PDF footnote or contents entry on the page. **Back** restores the previous page, zoom and pan. **Go to** accepts printed labels such as `xiv`, `1` or `A-1`. For an exact file page, enter `#12`. Repeated printed labels open their first occurrence.
 
 The EPUB footer shows chapter progress and an estimated percentage of the whole book. The estimate uses chapter sizes and the current text position, so it survives type changes and rotation. Advancing past the final page records the end.
-
-These controls ship in version 0.3.0.
 
 ## Read on an e-ink device
 
@@ -59,13 +65,19 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.3.0/RustReader-0.3.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.3.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.4.0/RustReader-0.4.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.4.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
 
 ```sh
 adb install -r /path/to/RustReader-android.apk
 adb install -r RustReader-benchmark.apk
 python3 device.py --csv tablet.csv /path/to/book.pdf /path/to/comic.cbz
 python3 device.py --csv boox.csv /path/to/novel.epub
+```
+
+With the 0.4.0 reader and its matching benchmark kit, `--search` makes one empty-cache and one reopened-cache scan. It reports the time to the first result and the complete result set, and checks that every location agrees. Choose a term present in each book.
+
+```sh
+python3 device.py --search language /path/to/book.pdf /path/to/novel.epub
 ```
 
 On Windows use `py -3` in place of `python3`. With multiple connected devices, use `adb -s SERIAL install ...` and `device.py --serial SERIAL ...`. Each PDF, CBZ or CBR needs at least 23 pages. Each EPUB needs at least 20 readable pages. The script runs three trials per book, prints means and maxima, and can write observations with the device model, Android version, ABI and viewport. The CSV identifies each book by format and its position in the command line. Staging copies travel over USB before timing begins. The script reserves a temporary filename for each format, preserves existing files and removes its own copies on exit. The Android runner restores the app's previous last-book setting.
@@ -113,8 +125,50 @@ adb shell am instrument -w -e mode pdf-resume org.rustreader.benchmark/org.rustr
 ```
 
 
-### Using a hardware keyboard in the development build
+### Quick Find check on a connected device
+
+Install the reader and its matching benchmark kit, then run either command from the repository root. Each performs one search with an empty text cache and one after reopening. The runner reports the number of matches, the time to the first match and the time to finish. You can substitute a local book and a word it contains.
+
+```sh
+python3 android/benchmark/device.py --search Garten tests/fixtures/illustrated.epub
+python3 android/benchmark/device.py --search "winter garden" tests/fixtures/search-lines.pdf
+```
+
+### Using a hardware keyboard
 
 Press **F6** to switch between the page and the toolbar. Tab visits controls, Left and Right move between toolbar buttons, and Enter activates the focused control. On the page, Left and Right turn pages. Page Down always advances, including in right-to-left comics. **F9** toggles the controls.
 
-**F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
+In Find, the **×** button clears the query and returns focus to the search field. Search options stay selected. On a short landscape screen the software keyboard can use its own editor. Use the keyboard’s Search action to return to the results.
+
+**Ctrl+Shift+E** opens the range picker for EPUB chapters or PDF pages. Enter the first and last section. Longer exports show the current section and offer **Cancel**. **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
+
+
+## Copy or export a range
+
+Open **Extract → Select or export pages** in a PDF, or **Select or export chapters** in an EPUB. Enter the first and last section. **Select passage** opens the combined text and identifies any sections without selectable words. Choose **Copy entire range** to copy everything shown with a single optional source reference. For a shorter quotation, select its text and choose **Copy**. **Save text** writes the full range to a UTF-8 file. For a longer range, choose **Keep reading** to return to the book during preparation. **Extract → Text preparation progress** reopens the progress and its Cancel action.
+
+## Edit metadata
+
+Open **Book details → Edit metadata**. Expand **Contributors** to edit an individual credit or add a creator or contributor. In an EPUB you can add an editor or translator with its role. Expand **Languages** or **Subjects** to add, change or remove individual entries. Cancelling the system save picker brings you back to your draft. **Filename format** switches between title-first, author-first and title-only previews. Turn on **Include ISBN when available** to distinguish editions. **Copy filename** copies the exact name and extension, including on read-only providers. **Save edited copy** opens the Android file picker. An untitled scan can receive metadata and use its original filename with an “edited” suffix. A writable provider that supports renaming also offers **Rename open file**. If the provider changes the document URI, select the renamed book when prompted to retain access after a restart.
+
+In **Book details → Edit metadata**, **Review changes** shows previous and new values, including additions, removals and matching PDF author fields that update together. **Back to editing** keeps the draft open.
+
+## Crop a PDF page
+
+Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Image detail** sets the full page’s long edge to 1,024, 2,048 or 4,096 pixels. The dialog shows the exact PNG size as you adjust the rectangle and remembers your chosen detail for other books. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
+
+<img src="../docs/screenshots/android-region.png" width="370" alt="Android crop dialog with a rectangle around a diagram, editable percentage bounds, and image and text actions">
+
+The separate device benchmark kit includes a clipboard recipient. Launch the recipient after copying a crop or quotation. **Paste RustReader image** shows the PNG and its dimensions. **Paste book passage** displays the text exactly as the other app received it, including any source reference.
+
+```sh
+adb shell am start -n org.rustreader.benchmark/org.rustreader.app.PasteImage
+```
+
+In the PDF crop preview, drag to draw a new rectangle, move its center handle or resize from any edge or corner. With a hardware keyboard, Tab to the preview and press Enter. Arrow keys move the crop by one percentage point and Shift+arrows resize it. The four percentage fields remain available for exact bounds.
+
+## Offline OCR
+
+Open **Extract content → Recognize scanned pages**, choose the physical page range and select English, German or both. The current page is selected initially. **Keep reading** lets recognition continue while the book is open. Find highlights the recognized words, and saved pages remain searchable after a process restart for the same file revision. Closing the document cancels the job. The app copies the chosen language model to private storage on first use. For a page with a selectable header and a scanned body, turn on **Use OCR on pages with embedded text**. Find, selection and text export use the recognized words on that page. Switch back from **Extract → Use embedded text for this page**. Both text sources stay available when you reopen the same PDF.
+
+The build downloads and checksums Tesseract4Android 4.9.0 and the two fast language models. Runtime OCR works offline. The APK includes the OCR component licenses under `assets/notices`. [OCR engine](https://github.com/adaptech-cz/Tesseract4Android) · [Language models](https://github.com/tesseract-ocr/tessdata_fast)
