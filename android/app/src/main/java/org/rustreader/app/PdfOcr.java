@@ -13,7 +13,10 @@ final class PdfOcr {
   private Job job;
   private boolean closed;
 
-  PdfOcr(FixedActivity activity) {
+  private final Runnable textChanged;
+
+  PdfOcr(FixedActivity activity, Runnable textChanged) {
+    this.textChanged = textChanged;
     this.activity = activity;
   }
 
@@ -195,12 +198,14 @@ final class PdfOcr {
                   + " searchable · "
                   + blank
                   + " blank";
+      final boolean hasNewText = recognized > 0;
       final boolean one = first == last && recognized == 1 && !cancelled.get();
       activity.runOnUiThread(
           () -> {
             if (progress != null) progress.dismiss();
             job = null;
             if (closed || activity.isFinishing() || activity.isDestroyed()) return;
+            if (hasNewText) textChanged.run();
             if (one)
               new AlertDialog.Builder(activity)
                   .setTitle("Recognized text · Page " + first)

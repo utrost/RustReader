@@ -6,6 +6,8 @@ Install the signed APK from [GitHub Releases](https://github.com/utrost/RustRead
 
 Tap **Find** in an EPUB or PDF. Type a word or phrase and press Search on the keyboard. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
 
+In the development build, two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** step through the results while reading. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
+
 A plain phrase can cross line breaks and find words split by a line-end hyphen. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. In a development build, use **Extract content → Recognize scanned pages** to make image-only pages searchable offline.
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.

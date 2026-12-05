@@ -74,6 +74,10 @@ final class Native {
       int limit)
       throws IOException;
 
+  static native String neighborMatch(
+      long book, boolean pdf, int section, String term, boolean regex, int cursor, boolean forward)
+      throws IOException;
+
   static native float[] pdfMatch(long book, int page, int start, int end) throws IOException;
 
   static native long openComic(int fd, boolean zip, String cache) throws IOException;

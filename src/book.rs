@@ -39,10 +39,9 @@ fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 impl Pdf {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, file: std::fs::File) -> Result<Self> {
         let library = reader_pdf::desktop_library()?;
         if library.is_file() {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let document = reader_pdf::Document::from_file(file, &library)?;
             return Ok(Self {
                 path: path.into(),

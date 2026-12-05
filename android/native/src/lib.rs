@@ -45,20 +45,13 @@ fn search_cache(
     identity: jni::objects::JString,
     root: jni::objects::JString,
 ) -> Result<Option<reader_core::search_cache::SearchCache>, String> {
-    use std::os::unix::fs::MetadataExt;
     let identity: String = env.get_string(&identity).map_err(|e| e.to_string())?.into();
     let root: String = env.get_string(&root).map_err(|e| e.to_string())?.into();
-    Ok(file
-        .metadata()
-        .ok()
-        .filter(|m| m.nlink() > 0 && m.ino() != 0)
-        .and_then(|m| {
-            reader_core::search_cache::SearchCache::from_metadata(
-                identity.as_bytes(),
-                &m,
-                std::path::Path::new(&root),
-            )
-        }))
+    Ok(reader_core::search_cache::SearchCache::from_file(
+        identity.as_bytes(),
+        file,
+        std::path::Path::new(&root),
+    ))
 }
 
 #[no_mangle]

@@ -19,6 +19,8 @@ final class ReadingWindow {
 
     void findText();
 
+    void stepSearch(int direction);
+
     void pageActions();
 
     void readerBack();
@@ -148,8 +150,9 @@ final class ReadingWindow {
                 + " toolbar and the page. Page Up and Page Down turn pages. Left and Right also"
                 + " turn pages while reading. F7 opens page actions. Use Shift and the arrow keys"
                 + " to select text. F9 hides or shows controls. Ctrl+O opens a book, Ctrl+F finds"
-                + " text and Alt+Left returns to the previous place. In a PDF or comic, Ctrl+G goes"
-                + " to a page, + and − zoom, and Shift+arrows pan.")
+                + " text, F3 and Shift+F3 visit matches, and Alt+Left returns to the previous"
+                + " place. In a PDF or comic, Ctrl+G goes to a page, + and − zoom, and Shift+arrows"
+                + " pan.")
         .setPositiveButton("Close", null)
         .show();
   }
@@ -178,6 +181,9 @@ final class ReadingWindow {
     else if (!ready) return false;
     else if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_F)
       action = listener::findText;
+    else if (code == KeyEvent.KEYCODE_F3
+        && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)))
+      action = () -> listener.stepSearch(event.isShiftPressed() ? -1 : 1);
     else if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_G)
       action = listener::goTo;
     else if (event.hasModifiers(KeyEvent.META_ALT_ON) && code == KeyEvent.KEYCODE_DPAD_LEFT)

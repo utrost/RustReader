@@ -2,20 +2,28 @@ package org.rustreader.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.widget.ArrayAdapter;
-import android.widget.CheckBox;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ListView;
+import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextWatcher;
+import android.text.style.StyleSpan;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.json.*;
 
-// Read one page or chapter at a time on the document's worker. A result can be
-// opened as soon as it arrives, even if the remaining text takes minutes to scan.
+// One instance belongs to one open document. Closing Find keeps its query, results and cursor.
 final class BookSearch {
   interface Document {
     long handle() throws IOException;
@@ -26,8 +34,52 @@ final class BookSearch {
   }
 
   private static final int BATCH_SIZE = 200;
+  private String draft = "";
+  private boolean regex;
+  private Results results;
+  private Prompt showing;
+  private volatile int visit;
 
-  static void prompt(
+  private static final class Hit {
+    final int section, start, end;
+    final SpannableString excerpt;
+
+    Hit(int section, JSONArray data) throws JSONException {
+      this.section = section;
+      start = data.getInt(0);
+      end = data.getInt(1);
+      excerpt = new SpannableString(data.getString(2));
+      excerpt.setSpan(
+          new StyleSpan(Typeface.BOLD),
+          data.getInt(3),
+          data.getInt(4),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+  }
+
+  // Positions, results and adapter changes are committed together on the UI thread.
+  private static final class Results {
+    final String query;
+    final boolean regex;
+    final int origin;
+    final ArrayList<Hit> hits = new ArrayList<>();
+    int scanned, fromByte, utf16, skipped, limit = BATCH_SIZE, selected = -1;
+    Hit location;
+
+    Results(String query, boolean regex, int origin) {
+      this.query = query;
+      this.regex = regex;
+      this.origin = origin;
+    }
+  }
+
+  void invalidate() {
+    visit++;
+    results = null;
+    if (showing != null) showing.submit();
+  }
+
+  void open(
       Activity activity,
       Executor worker,
       String title,
@@ -37,178 +89,364 @@ final class BookSearch {
       BooleanSupplier current,
       boolean pdf,
       Document source,
-      Selection selection) {
-    EditText term = new EditText(activity);
-    term.setSingleLine(true);
-    term.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-    CheckBox regex = new CheckBox(activity);
-    regex.setText("Regular expression");
-    LinearLayout fields = new LinearLayout(activity);
-    fields.setOrientation(LinearLayout.VERTICAL);
-    fields.addView(term);
-    fields.addView(regex);
-    AlertDialog prompt =
-        new AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setView(fields)
-            .setPositiveButton("Search", null)
-            .setNegativeButton("Cancel", null)
-            .create();
-    prompt.setOnShowListener(
-        d -> {
-          Runnable submit =
-              () -> {
-                String query = term.getText().toString();
-                if (!regex.isChecked()) query = query.trim();
-                if (!query.isEmpty() && current.getAsBoolean()) {
-                  try {
-                    Native.checkSearch(query, regex.isChecked());
-                  } catch (IOException e) {
-                    term.setError(e.getMessage());
-                    term.requestFocus();
-                    return;
-                  }
-                  prompt.dismiss();
-                  results(
-                      activity,
-                      worker,
-                      query,
-                      unit,
-                      count,
-                      first,
-                      current,
-                      pdf,
-                      source,
-                      selection,
-                      regex.isChecked());
-                }
-              };
-          prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submit.run());
-          term.setOnEditorActionListener(
-              (v, action, event) -> {
-                if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-                    || (event != null
-                        && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                        && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
-                  submit.run();
-                  return true;
-                }
-                return false;
-              });
-          term.requestFocus();
-        });
-    prompt
-        .getWindow()
-        .setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-    prompt.show();
-  }
-
-  private static void results(
-      Activity activity,
-      Executor worker,
-      String query,
-      String unit,
-      int count,
-      int first,
-      BooleanSupplier current,
-      boolean pdf,
-      Document source,
       Selection selection,
-      boolean regex) {
-    AtomicBoolean closed = new AtomicBoolean();
-    BooleanSupplier active = () -> !closed.get() && current.getAsBoolean();
-    ArrayList<int[]> locations = new ArrayList<>();
-    ArrayAdapter<String> rows = new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1);
-    ListView list = new ListView(activity);
-    list.setAdapter(rows);
-    AlertDialog dialog =
-        new AlertDialog.Builder(activity)
-            .setTitle("Searching…")
-            .setView(list)
-            .setPositiveButton("More results", null)
-            .setNegativeButton("Close", null)
-            .create();
-    dialog.setOnDismissListener(d -> closed.set(true));
-    list.setOnItemClickListener(
-        (parent, view, index, id) -> {
-          int[] hit = locations.get(index);
-          dialog.dismiss();
-          if (current.getAsBoolean()) selection.open(hit[0], hit[1], hit[2]);
-        });
-    dialog.show();
-    android.widget.Button more = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-    more.setVisibility(android.view.View.GONE);
-    class Scan implements Runnable {
-      int scanned, found, skipped, from, units;
-
-      @Override
-      public void run() {
-        int begin = found;
-        while (active.getAsBoolean() && scanned < count && found - begin < BATCH_SIZE) {
-          int section = (int) (((long) first + scanned) % count);
-          ArrayList<String> batch = new ArrayList<>();
-          ArrayList<int[]> targets = new ArrayList<>();
-          try {
-            JSONArray result =
-                new JSONArray(
-                    Native.searchBatch(
+      int direction) {
+    int token = ++visit;
+    if (direction != 0 && results != null && !results.hits.isEmpty()) {
+      Results r = results;
+      boolean forward = direction > 0;
+      int next = r.location == null ? (forward ? 0 : r.hits.size() - 1) : r.selected + direction;
+      boolean indexed = r.location == null || r.selected >= 0;
+      if (indexed && r.scanned == count) next = Math.floorMod(next, r.hits.size());
+      if (indexed
+          && next >= 0
+          && next < r.hits.size()
+          && (r.location != null || forward || r.scanned == count)) {
+        r.selected = next;
+        r.location = r.hits.get(next);
+        selection.open(r.location.section, r.location.start, r.location.end);
+        return;
+      }
+      // A shortcut may move beyond the 200 rows loaded into Find. Read just far enough to
+      // reach that occurrence, including a backward wrap at the start of the book.
+      Hit location = r.location;
+      int origin = location == null ? r.origin : location.section;
+      int offset = location == null ? 0 : forward ? location.end : location.start;
+      worker.execute(
+          () -> {
+            int unreadable = 0;
+            for (int i = 0; i <= count; i++) {
+              if (visit != token || !current.getAsBoolean()) return;
+              int section =
+                  (int)
+                      Math.floorMod((long) origin + (forward ? (long) i : -(long) i), (long) count);
+              try {
+                String row =
+                    Native.neighborMatch(
                         source.handle(),
                         pdf,
                         section,
-                        query,
-                        regex,
-                        from,
-                        units,
-                        BATCH_SIZE - (found - begin)));
-            from = result.getInt(0);
-            units = result.getInt(1);
-            JSONArray hits = result.getJSONArray(2);
-            for (int i = 0; i < hits.length(); i++) {
-              JSONArray hit = hits.getJSONArray(i);
-              batch.add(unit + " " + (section + 1) + " · " + hit.getString(2));
-              targets.add(new int[] {section, hit.getInt(0), hit.getInt(1)});
+                        r.query,
+                        r.regex,
+                        i == 0 ? offset : -1,
+                        forward);
+                if ("null".equals(row)) continue;
+                Hit hit = new Hit(section, new JSONArray(row));
+                activity.runOnUiThread(
+                    () -> {
+                      if (visit != token || results != r || !current.getAsBoolean()) return;
+                      r.location = hit;
+                      r.selected = -1;
+                      for (int n = 0; n < r.hits.size(); n++) {
+                        Hit known = r.hits.get(n);
+                        if (known.section == hit.section && known.start == hit.start) {
+                          r.selected = n;
+                          break;
+                        }
+                      }
+                      selection.open(hit.section, hit.start, hit.end);
+                    });
+                return;
+              } catch (IOException | JSONException e) {
+                unreadable++;
+              }
             }
-            found += batch.size();
-          } catch (IOException | JSONException e) {
-            skipped++;
-            from = -1;
-          }
-          if (from < 0) {
-            scanned++;
-            from = 0;
-            units = 0;
-          }
-          if (!batch.isEmpty())
+            final String reason =
+                unreadable > 0 ? "Some sections could not be searched" : "No matches";
             activity.runOnUiThread(
                 () -> {
-                  if (!active.getAsBoolean()) return;
-                  boolean firstNew = begin > 0 && locations.size() == begin;
-                  locations.addAll(targets);
-                  rows.addAll(batch);
-                  if (firstNew) list.setSelection(begin);
+                  if (visit == token && current.getAsBoolean())
+                    Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show();
                 });
-        }
-        boolean paused = scanned < count;
-        String result = found == 0 ? "No matches" : found + (found == 1 ? " match" : " matches");
-        if (paused) result += " so far";
-        String summary = skipped == 0 ? result : result + " · " + skipped + " unreadable";
-        activity.runOnUiThread(
-            () -> {
-              if (!active.getAsBoolean()) return;
-              dialog.setTitle(summary);
-              more.setVisibility(paused ? android.view.View.VISIBLE : android.view.View.GONE);
-            });
-      }
+          });
+      return;
     }
-    Scan scan = new Scan();
-    more.setOnClickListener(
-        v -> {
-          more.setVisibility(android.view.View.GONE);
-          dialog.setTitle("Searching…");
-          worker.execute(scan);
-        });
-    worker.execute(scan);
+    if (showing != null) showing.dialog.dismiss();
+    showing =
+        new Prompt(activity, worker, title, unit, count, first, current, pdf, source, selection);
+    showing.show(direction);
   }
 
-  private BookSearch() {}
+  private final class Prompt {
+    final Activity activity;
+    final Executor worker;
+    final String unit;
+    final int count, first;
+    final BooleanSupplier current;
+    final boolean pdf;
+    final Document source;
+    final Selection selection;
+    final Handler handler = new Handler(Looper.getMainLooper());
+    final EditText term;
+    final CheckBox advanced;
+    final TextView status;
+    final ListView list;
+    final BaseAdapter rows;
+    final AlertDialog dialog;
+    final Runnable delayed = this::submit;
+    volatile int generation;
+    boolean scanning;
+    long lastStatus;
+
+    Prompt(
+        Activity activity,
+        Executor worker,
+        String title,
+        String unit,
+        int count,
+        int first,
+        BooleanSupplier current,
+        boolean pdf,
+        Document source,
+        Selection selection) {
+      this.activity = activity;
+      this.worker = worker;
+      this.unit = unit;
+      this.count = count;
+      this.first = first;
+      this.current = current;
+      this.pdf = pdf;
+      this.source = source;
+      this.selection = selection;
+      LinearLayout fields = new LinearLayout(activity);
+      fields.setOrientation(LinearLayout.VERTICAL);
+      int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+      fields.setPadding(pad, 0, pad, 0);
+      term = new EditText(activity);
+      term.setSingleLine(true);
+      term.setHint("Search this book");
+      term.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+      term.setText(draft);
+      term.selectAll();
+      fields.addView(term);
+      advanced = new CheckBox(activity);
+      advanced.setText("Regular expression");
+      advanced.setChecked(regex);
+      fields.addView(advanced);
+      status = new TextView(activity);
+      status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+      fields.addView(status);
+      list = new ListView(activity);
+      rows =
+          new BaseAdapter() {
+            public int getCount() {
+              return results == null ? 0 : results.hits.size();
+            }
+
+            public Hit getItem(int i) {
+              return results.hits.get(i);
+            }
+
+            public long getItemId(int i) {
+              return i;
+            }
+
+            public View getView(int index, View recycled, ViewGroup parent) {
+              View row =
+                  recycled != null
+                      ? recycled
+                      : activity
+                          .getLayoutInflater()
+                          .inflate(android.R.layout.simple_list_item_2, parent, false);
+              Hit hit = getItem(index);
+              ((TextView) row.findViewById(android.R.id.text1)).setText(hit.excerpt);
+              ((TextView) row.findViewById(android.R.id.text2))
+                  .setText(unit + " " + (hit.section + 1));
+              return row;
+            }
+          };
+      list.setAdapter(rows);
+      fields.addView(list, new LinearLayout.LayoutParams(-1, -2, 1));
+      dialog =
+          new AlertDialog.Builder(activity)
+              .setTitle(title)
+              .setView(fields)
+              .setNeutralButton("More results", null)
+              .setNegativeButton("Close", null)
+              .setPositiveButton("Search", null)
+              .create();
+    }
+
+    void show(int direction) {
+      dialog.setOnDismissListener(
+          d -> {
+            generation++;
+            handler.removeCallbacks(delayed);
+            if (showing == this) showing = null;
+          });
+      dialog.show();
+      dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submit());
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> more());
+      list.setOnItemClickListener((parent, view, index, id) -> visit(index));
+      term.addTextChangedListener(
+          new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+              changed();
+            }
+
+            public void afterTextChanged(Editable s) {}
+          });
+      advanced.setOnCheckedChangeListener((box, checked) -> changed());
+      term.setOnEditorActionListener(
+          (v, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_SEARCH
+                || (event != null
+                    && event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+              submit();
+              return true;
+            }
+            return false;
+          });
+      term.requestFocus();
+      if (results != null) {
+        rows.notifyDataSetChanged();
+        if (results.selected >= 0) list.setSelection(results.selected);
+        if (direction > 0 && results.hits.size() >= results.limit) more();
+        else resume();
+      } else changed();
+    }
+
+    void visit(int index) {
+      if (!current.getAsBoolean() || results == null || index >= results.hits.size()) return;
+      results.selected = index;
+      Hit hit = results.hits.get(index);
+      results.location = hit;
+      dialog.dismiss();
+      selection.open(hit.section, hit.start, hit.end);
+    }
+
+    void changed() {
+      generation++;
+      scanning = false;
+      handler.removeCallbacks(delayed);
+      draft = term.getText().toString();
+      regex = advanced.isChecked();
+      results = null;
+      rows.notifyDataSetChanged();
+      term.setError(null);
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
+      String q = regex ? draft : draft.trim();
+      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!q.isEmpty());
+      if (q.isEmpty()) status.setText("");
+      else if (regex || q.codePointCount(0, q.length()) < 2)
+        status.setText("Press Search to find matches");
+      else {
+        status.setText("");
+        handler.postDelayed(delayed, 300);
+      }
+    }
+
+    void submit() {
+      handler.removeCallbacks(delayed);
+      if (!current.getAsBoolean()) return;
+      String q = regex ? draft : draft.trim();
+      if (q.isEmpty()) return;
+      if (results == null || !results.query.equals(q) || results.regex != regex) {
+        try {
+          Native.checkSearch(q, regex);
+        } catch (IOException e) {
+          String reason = e.getMessage() == null ? "Invalid search" : e.getMessage().trim();
+          status.setText(reason.substring(reason.lastIndexOf('\n') + 1));
+          term.setError(reason);
+          term.requestFocus();
+          return;
+        }
+        generation++;
+        scanning = false;
+        results = new Results(q, regex, first);
+        rows.notifyDataSetChanged();
+      }
+      resume();
+    }
+
+    void more() {
+      if (results == null) return;
+      results.limit = results.hits.size() + BATCH_SIZE;
+      resume();
+    }
+
+    void resume() {
+      if (scanning || results == null || !current.getAsBoolean()) return;
+      Results r = results;
+      boolean pending = r.scanned < count && r.hits.size() < r.limit;
+      boolean paused = r.scanned < count && !pending;
+      dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(paused ? View.VISIBLE : View.GONE);
+      long now = SystemClock.uptimeMillis();
+      if (!pending || r.scanned == 0 || now - lastStatus > 350) {
+        String matches = r.hits.size() + (r.hits.size() == 1 ? " match" : " matches");
+        if (pending)
+          status.setText(
+              "Searching… "
+                  + r.scanned
+                  + " / "
+                  + count
+                  + (r.hits.isEmpty() ? "" : " · " + matches));
+        else
+          status.setText(
+              (r.hits.isEmpty() ? "No matches" : matches)
+                  + (paused ? " so far" : "")
+                  + (r.skipped == 0 ? "" : " · " + r.skipped + " unreadable"));
+        lastStatus = now;
+      }
+      if (!pending) return;
+      scanning = true;
+      int token = generation, scanned = r.scanned, from = r.fromByte, units = r.utf16;
+      int remaining = r.limit - r.hits.size();
+      worker.execute(() -> slice(r, token, scanned, from, units, remaining));
+    }
+
+    void slice(Results r, int token, int scanned, int from, int units, int remaining) {
+      ArrayList<Hit> batch = new ArrayList<>();
+      int skipped = 0, stop = Math.min(count, scanned + 8);
+      long deadline = SystemClock.uptimeMillis() + 65;
+      do {
+        if (generation != token || !current.getAsBoolean()) return;
+        int section = (int) (((long) r.origin + scanned) % count);
+        try {
+          JSONArray data =
+              new JSONArray(
+                  Native.searchBatch(
+                      source.handle(),
+                      pdf,
+                      section,
+                      r.query,
+                      r.regex,
+                      from,
+                      units,
+                      remaining - batch.size()));
+          from = data.getInt(0);
+          units = data.getInt(1);
+          JSONArray hits = data.getJSONArray(2);
+          for (int i = 0; i < hits.length(); i++) batch.add(new Hit(section, hits.getJSONArray(i)));
+        } catch (IOException | JSONException e) {
+          skipped++;
+          from = -1;
+        }
+        if (from < 0) {
+          scanned++;
+          from = 0;
+          units = 0;
+        }
+      } while (scanned < stop && batch.size() < remaining && SystemClock.uptimeMillis() < deadline);
+      final int next = scanned, byteOffset = from, utf16 = units, unreadable = skipped;
+      activity.runOnUiThread(
+          () -> {
+            if (generation != token || results != r || !current.getAsBoolean()) return;
+            scanning = false;
+            r.scanned = next;
+            r.fromByte = byteOffset;
+            r.utf16 = utf16;
+            r.skipped += unreadable;
+            if (!batch.isEmpty()) {
+              r.hits.addAll(batch);
+              rows.notifyDataSetChanged();
+            }
+            resume();
+          });
+    }
+  }
 }

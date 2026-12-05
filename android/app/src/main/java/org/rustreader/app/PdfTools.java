@@ -13,6 +13,7 @@ import org.json.*;
 final class PdfTools implements Closeable {
   private final FixedActivity activity;
   private final PdfOcr ocr;
+  private final BookSearch search = new BookSearch();
   private final ParcelFileDescriptor fd;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private long handle;
@@ -25,7 +26,7 @@ final class PdfTools implements Closeable {
 
   PdfTools(FixedActivity activity, ParcelFileDescriptor fd) {
     this.activity = activity;
-    ocr = new PdfOcr(activity);
+    ocr = new PdfOcr(activity, search::invalidate);
     this.fd = fd;
   }
 
@@ -156,16 +157,16 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void find(int count, int pageAtStart) {
-    int token = ++generation;
-    BookSearch.prompt(
+  void find(int count, int pageAtStart, int direction) {
+    int token = ++generation, openedAt = navigation;
+    search.open(
         activity,
         worker,
         "Find in PDF",
         "Page",
         count,
         pageAtStart,
-        () -> token == generation,
+        () -> token == generation && openedAt == navigation,
         true,
         this::document,
         (page, start, end) -> {
@@ -184,7 +185,8 @@ final class PdfTools implements Closeable {
                   // Extracted text may have no corresponding visible glyphs.
                 }
               });
-        });
+        },
+        direction);
   }
 
   String label(int page) {

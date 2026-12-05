@@ -19,6 +19,7 @@ import org.json.*;
 public final class ReaderActivity extends Activity
     implements ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
+  private BookSearch search = new BookSearch();
   private Bookmarks marks;
   private FileExport export;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -234,6 +235,7 @@ public final class ReaderActivity extends Activity
                   if (uri != null && !key.equals(identity)) history.clear();
                   release(book);
                   book = opened;
+                  search = new BookSearch();
                   progressIndex = null;
                   uri = selected;
                   identity = key;
@@ -566,9 +568,14 @@ public final class ReaderActivity extends Activity
   }
 
   private void findInBook() {
+    stepSearch(0);
+  }
+
+  @Override
+  public void stepSearch(int direction) {
     long handle = book;
     int token = generation;
-    BookSearch.prompt(
+    search.open(
         this,
         worker,
         "Find in book",
@@ -581,7 +588,8 @@ public final class ReaderActivity extends Activity
         (section, start, end) -> {
           remember();
           load(section, start, -1, 0, "", end);
-        });
+        },
+        direction);
   }
 
   private void editMetadata() {

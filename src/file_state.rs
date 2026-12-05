@@ -23,19 +23,9 @@ pub fn identity(file: &File) -> io::Result<String> {
     }
     #[cfg(windows)]
     {
-        use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        };
-        let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-        // Windows supplies the volume and stable file index for this live handle.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-            return Err(io::Error::last_os_error());
+        for part in reader_core::search_cache::windows_file_index(file)? {
+            key.update(part.to_le_bytes());
         }
-        let info = unsafe { info.assume_init() };
-        key.update(info.dwVolumeSerialNumber.to_le_bytes());
-        key.update(info.nFileIndexHigh.to_le_bytes());
-        key.update(info.nFileIndexLow.to_le_bytes());
     }
     #[cfg(unix)]
     if let Some(time) = meta

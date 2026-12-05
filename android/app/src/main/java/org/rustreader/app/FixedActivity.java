@@ -82,7 +82,7 @@ public final class FixedActivity extends Activity
               }
             });
     button(top, "Fit width", () -> view.fit(false));
-    find = button(top, "Find", () -> tools.find(position.count, position.page));
+    find = button(top, "Find", this::findText);
     find.setVisibility(android.view.View.GONE);
 
     button(
@@ -182,7 +182,7 @@ public final class FixedActivity extends Activity
                               .show();
                         break;
                       case "Find in PDF":
-                        tools.find(position.count, position.page);
+                        findText();
                         break;
                     }
                   })
@@ -663,7 +663,12 @@ public final class FixedActivity extends Activity
 
   @Override
   public void findText() {
-    if (tools != null) tools.find(position.count, position.page);
+    stepSearch(0);
+  }
+
+  @Override
+  public void stepSearch(int direction) {
+    if (tools != null) tools.find(position.count, position.page, direction);
   }
 
   @Override

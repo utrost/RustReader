@@ -173,24 +173,37 @@ impl Reader {
             .and_then(|b| serde_json::from_slice(&b).ok());
         let fresh = saved.is_none();
         let mut pos = saved.unwrap_or_default();
-        let search_cache = search_cache::SearchCache::open(&path, dirs.cache_dir());
-        let doc = match path
+        let extension = path
             .extension()
             .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "epub" => Document::Epub(std::sync::Arc::new(Epub::open(&path)?)),
-            "pdf" => Document::Pdf(Pdf::open(&path)?),
-            "cbr" | "cbz" => Document::Comic(std::sync::Arc::new(Comic::open_cached(
-                &path,
-                Some(dirs.cache_dir()),
-            )?)),
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (doc, search_cache) = match extension.as_str() {
+            "epub" | "pdf" => {
+                let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+                let cache = search_cache::SearchCache::from_file(
+                    path.as_os_str().as_encoded_bytes(),
+                    &file,
+                    dirs.cache_dir(),
+                );
+                let doc = if extension == "epub" {
+                    Document::Epub(std::sync::Arc::new(Epub::from_file(file)?))
+                } else {
+                    Document::Pdf(Pdf::open(&path, file)?)
+                };
+                (doc, cache)
+            }
+            "cbr" | "cbz" => (
+                Document::Comic(std::sync::Arc::new(Comic::open_cached(
+                    &path,
+                    Some(dirs.cache_dir()),
+                )?)),
+                None,
+            ),
             _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),
         };
-        let fields = doc.fields();
-        let title = fields
+        let title = doc
+            .fields()
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("title"))
             .map(|(_, v)| v.clone())
@@ -976,7 +989,6 @@ impl eframe::App for App {
                 self.marks_panel.open = false;
             } else if self.find {
                 self.find = false;
-                self.search = None;
             } else if self.reader.as_ref().is_some_and(|r| r.previews.open) {
                 self.reader.as_mut().unwrap().previews.toggle();
             } else if self.contents {
@@ -1038,7 +1050,6 @@ impl eframe::App for App {
                                     self.contents = !self.contents;
                                     if self.contents {
                                         self.find = false;
-                                        self.search = None;
                                         if r.previews.open {
                                             r.previews.toggle();
                                         }
@@ -1058,8 +1069,6 @@ impl eframe::App for App {
                                         r.previews.toggle();
                                     }
                                     focus_find = true;
-                                } else {
-                                    self.search = None;
                                 }
                             }
                             if ui
@@ -1148,7 +1157,6 @@ impl eframe::App for App {
                                         r.previews.toggle();
                                         if r.previews.open {
                                             self.find = false;
-                                            self.search = None;
                                             self.contents = false;
                                         }
                                         ui.close_menu();
@@ -1418,6 +1426,9 @@ impl eframe::App for App {
                 p.load_contents(ctx);
             }
         }
+        if let Some(search) = &self.search {
+            search.pause(!self.find || self.focus_mode);
+        }
         if (self.contents || self.find) && !self.focus_mode {
             let mut to = None;
             let mut fragment = None;
@@ -1439,8 +1450,6 @@ impl eframe::App for App {
                                     |ui| {
                                         if ui.small_button("Close").clicked() {
                                             self.find = false;
-                                            self.search = None;
-                                            self.search_due = None;
                                         }
                                     },
                                 );
@@ -1563,12 +1572,23 @@ impl eframe::App for App {
                                     if self.search.is_some() {
                                         ui.spinner();
                                     }
-                                    let label = match (self.match_count, self.search.is_some()) {
-                                        (0, true) => "Searching…".into(),
-                                        (0, false) => "No matches".into(),
-                                        (1, _) => "1 match".into(),
-                                        (n, _) => format!("{n} matches"),
+                                    let mut label = match self.match_count {
+                                        0 if self.search.is_some() => "Searching…".into(),
+                                        0 => "No matches".into(),
+                                        1 => "1 match".into(),
+                                        n => format!("{n} matches"),
                                     };
+                                    if let Some(job) = &self.search {
+                                        let total = match &r.doc {
+                                            Document::Epub(e) => e.chapters.len(),
+                                            Document::Pdf(p) => p.count,
+                                            _ => 0,
+                                        };
+                                        label.push_str(&format!(
+                                            " · {} / {total}",
+                                            job.scanned().min(total)
+                                        ));
+                                    }
                                     ui.label(label);
                                 });
                             }
@@ -1594,65 +1614,65 @@ impl eframe::App for App {
                             } else {
                                 ui.available_height()
                             };
-                            egui::ScrollArea::vertical()
+                            let row_height = ui.text_style_height(&egui::TextStyle::Small)
+                                + ui.spacing().item_spacing.y
+                                + ui.spacing().interact_size.y;
+                            let stride = row_height + ui.spacing().item_spacing.y;
+                            let mut scroll = egui::ScrollArea::vertical()
                                 .id_salt("matches")
-                                .max_height(max_height)
-                                .show_rows(
-                                    ui,
-                                    ui.text_style_height(&egui::TextStyle::Small)
-                                        + ui.spacing().item_spacing.y
-                                        + ui.spacing().interact_size.y,
-                                    self.hits.len(),
-                                    |ui, range| {
-                                        keyboard::scroll_region(ui, "Scroll search results");
-                                        for index in range {
-                                            let hit = &self.hits[index];
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(&hit.label).small(),
-                                                )
-                                                .truncate(),
-                                            );
-                                            let normal = egui::TextFormat {
-                                                font_id: egui::TextStyle::Body.resolve(ui.style()),
-                                                color: ui.visuals().text_color(),
-                                                ..Default::default()
-                                            };
-                                            let matched = egui::TextFormat {
-                                                underline: egui::Stroke::new(1.0_f32, normal.color),
-                                                ..normal.clone()
-                                            };
-                                            let mut line = egui::text::LayoutJob::default();
-                                            line.append(
-                                                &hit.snippet[..hit.emphasis.start],
-                                                0.,
-                                                normal.clone(),
-                                            );
-                                            line.append(
-                                                &hit.snippet[hit.emphasis.clone()],
-                                                0.,
-                                                matched,
-                                            );
-                                            line.append(
-                                                &hit.snippet[hit.emphasis.end..],
-                                                0.,
-                                                normal,
-                                            );
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(line).truncate().selected(
-                                                        self.selected_match
-                                                            .is_some_and(|(row, _)| row == index),
-                                                    ),
-                                                )
-                                                .on_hover_text(&hit.snippet)
-                                                .clicked()
-                                            {
-                                                select = Some((index, 0));
-                                            }
-                                        }
-                                    },
-                                );
+                                .max_height(max_height);
+                            if let Some((index, _)) = select {
+                                let id = ui.make_persistent_id(egui::Id::new("matches"));
+                                let offset = egui::scroll_area::State::load(ctx, id)
+                                    .map_or(0.0, |state| state.offset.y);
+                                let top = index as f32 * stride;
+                                let height = max_height.max(stride);
+                                if top < offset {
+                                    scroll = scroll.vertical_scroll_offset(top);
+                                } else if top + stride > offset + height {
+                                    scroll = scroll.vertical_scroll_offset(top + stride - height);
+                                }
+                            }
+                            scroll.show_rows(ui, row_height, self.hits.len(), |ui, range| {
+                                keyboard::scroll_region(ui, "Scroll search results");
+                                for index in range {
+                                    let hit = &self.hits[index];
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&hit.label).small())
+                                            .truncate(),
+                                    );
+                                    let normal = egui::TextFormat {
+                                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                                        color: ui.visuals().text_color(),
+                                        ..Default::default()
+                                    };
+                                    let matched = egui::TextFormat {
+                                        underline: egui::Stroke::new(1.0_f32, normal.color),
+                                        ..normal.clone()
+                                    };
+                                    let mut line = egui::text::LayoutJob::default();
+                                    line.append(
+                                        &hit.snippet[..hit.emphasis.start],
+                                        0.,
+                                        normal.clone(),
+                                    );
+                                    line.append(&hit.snippet[hit.emphasis.clone()], 0., matched);
+                                    line.append(&hit.snippet[hit.emphasis.end..], 0., normal);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(line).truncate().selected(
+                                                select
+                                                    .or(self.selected_match)
+                                                    .is_some_and(|(row, _)| row == index),
+                                            ),
+                                        )
+                                        .on_hover_text(&hit.snippet)
+                                        .clicked()
+                                    {
+                                        select = Some((index, 0));
+                                    }
+                                }
+                            });
                         }
                         if let Document::Epub(e) = &r.doc {
                             if self.contents {

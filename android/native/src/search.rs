@@ -30,6 +30,32 @@ fn compiled(input: String, advanced: bool) -> Result<SearchQuery, String> {
     });
     Ok(query)
 }
+fn section_text(id: jlong, pdf: bool, section: usize) -> Result<std::sync::Arc<str>, String> {
+    if pdf {
+        pdf_book(id)?.searchable(section, true)
+    } else {
+        let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+        let book = books.get(&id).ok_or("Document closed")?;
+        let extract = || book.epub.search_text(section);
+        match &book.cache {
+            Some(c) => c.text(section, extract),
+            None => extract(),
+        }
+    }
+}
+
+fn snippet_row(
+    text: &str,
+    range: std::ops::Range<usize>,
+    start: usize,
+    end: usize,
+) -> (usize, usize, String, usize, usize) {
+    let (snippet, mark) = excerpt(text, range);
+    let left = snippet[..mark.start].encode_utf16().count();
+    let right = left + snippet[mark].encode_utf16().count();
+    (start, end, snippet, left, right)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_checkSearch(
     mut env: JNIEnv,
@@ -60,17 +86,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
     let result = (|| {
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
         let query = compiled(term, advanced != 0)?;
-        let text = if is_pdf != 0 {
-            pdf_book(id)?.searchable(section as usize, true)?
-        } else {
-            let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-            let book = books.get(&id).ok_or("Document closed")?;
-            let extract = || book.epub.search_text(section as usize);
-            match &book.cache {
-                Some(c) => c.text(section as usize, extract),
-                None => extract(),
-            }?
-        };
+        let text = section_text(id, is_pdf != 0, section as usize)?;
         let (mut byte, mut utf16) = (from as usize, units as usize);
         if !text.is_char_boundary(byte) || units < 0 || !(1..=200).contains(&limit) {
             return Err("Invalid search cursor".into());
@@ -82,7 +98,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
             let start = utf16;
             utf16 += text[r.clone()].encode_utf16().count();
             byte = r.end;
-            rows.push((start, utf16, excerpt(&text, r).0));
+            rows.push(snippet_row(&text, r, start, utf16));
         }
         let resume = if rows.len() == limit as usize && byte < text.len() {
             byte as i64
@@ -90,6 +106,57 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
             -1
         };
         let json = serde_json::json!([resume, utf16, rows]).to_string();
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_neighborMatch(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    is_pdf: jboolean,
+    section: jint,
+    input: JString,
+    advanced: jboolean,
+    cursor: jint,
+    forward: jboolean,
+) -> jstring {
+    let result = (|| {
+        let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
+        let query = compiled(term, advanced != 0)?;
+        let text = section_text(id, is_pdf != 0, section as usize)?;
+        // -1 searches the entire section. Other positions are native Android UTF-16 offsets.
+        let byte = if cursor < 0 {
+            if forward != 0 {
+                0
+            } else {
+                text.len()
+            }
+        } else {
+            let mut used = 0;
+            text.char_indices()
+                .find_map(|(i, c)| {
+                    let found = used >= cursor as usize;
+                    used += c.len_utf16();
+                    found.then_some(i)
+                })
+                .unwrap_or(text.len())
+        };
+        let found = if forward != 0 {
+            query.ranges(&text, byte).next()
+        } else {
+            query.ranges(&text, 0).take_while(|r| r.end <= byte).last()
+        };
+        let row = found.map(|r| {
+            let start = text[..r.start].encode_utf16().count();
+            let end = start + text[r.clone()].encode_utf16().count();
+            snippet_row(&text, r, start, end)
+        });
+        let json = serde_json::to_string(&row).map_err(|e| e.to_string())?;
         env.new_string(json)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())

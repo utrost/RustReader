@@ -2490,6 +2490,7 @@ dependencies = [
  "svgtypes",
  "tempfile",
  "unrar",
+ "windows-sys 0.61.2",
  "xmlparser",
  "zip",
 ]

@@ -8,8 +8,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc, Arc, Condvar, Mutex,
     },
 };
 
@@ -50,6 +50,32 @@ pub type Hits = Vec<Hit>;
 struct Cancellation {
     cancelled: AtomicBool,
     pdf: Mutex<Option<Child>>,
+    paused: Mutex<bool>,
+    wake: Condvar,
+    scanned: AtomicUsize,
+}
+
+impl Cancellation {
+    fn pause(&self, paused: bool) {
+        let mut current = self.paused.lock().unwrap();
+        if *current != paused {
+            *current = paused;
+            if !paused {
+                self.wake.notify_all();
+            }
+        }
+    }
+
+    fn active(&self) -> bool {
+        let guard = self.paused.lock().unwrap();
+        let _guard = self
+            .wake
+            .wait_while(guard, |paused| {
+                *paused && !self.cancelled.load(Ordering::Acquire)
+            })
+            .unwrap();
+        !self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 pub enum Source {
@@ -65,6 +91,7 @@ pub struct Search {
 impl Drop for Search {
     fn drop(&mut self) {
         self.cancellation.cancelled.store(true, Ordering::Release);
+        self.cancellation.pause(false);
         if let Some(child) = self.cancellation.pdf.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
@@ -72,6 +99,13 @@ impl Drop for Search {
 }
 
 impl Search {
+    pub fn pause(&self, paused: bool) {
+        self.cancellation.pause(paused);
+    }
+    pub fn scanned(&self) -> usize {
+        self.cancellation.scanned.load(Ordering::Relaxed)
+    }
+
     pub fn start(
         path: PathBuf,
         cache: Option<SearchCache>,
@@ -80,14 +114,15 @@ impl Search {
         pattern: SearchQuery,
         ctx: egui::Context,
     ) -> Self {
-        let (send, results) = mpsc::channel();
+        let (send, results) = mpsc::sync_channel(16);
         let cancellation = Arc::new(Cancellation::default());
         let task = Arc::clone(&cancellation);
         std::thread::spawn(move || {
             let emit = |hits: Result<Hits>| {
-                if task.cancelled.load(Ordering::Acquire) {
+                if !task.active() {
                     return false;
                 }
+                task.scanned.fetch_add(1, Ordering::Relaxed);
                 if hits.as_ref().is_ok_and(Vec::is_empty) {
                     return true;
                 }
