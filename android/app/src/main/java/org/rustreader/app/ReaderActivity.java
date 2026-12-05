@@ -657,7 +657,7 @@ public final class ReaderActivity extends Activity
     final int section = chapter;
     String[] captions = page.captions();
     String[] items = new String[captions.length + 2];
-    items[items.length - 1] = "Select or export chapters…";
+    items[items.length - 1] = export.rangeAction(false);
     items[0] = "Save chapter text";
     for (int i = 0; i < captions.length; i++)
       items[i + 1] = "Save illustration " + (i + 1) + " · " + captions[i];

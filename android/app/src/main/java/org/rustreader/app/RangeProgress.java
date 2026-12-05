@@ -32,18 +32,28 @@ final class RangeProgress implements IntPredicate {
 
   private void update() {
     if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
-    String label = SectionRange.progress(unit, first, section, last);
+    if (dialog == null) {
+      show();
+      return;
+    }
+    dialog.setMessage(SectionRange.progress(unit, first, section, last));
+    handler.postDelayed(update, 175);
+  }
+
+  void show() {
+    handler.removeCallbacks(update);
+    if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
     if (dialog == null) {
       dialog =
           new AlertDialog.Builder(activity)
               .setTitle("Preparing text")
-              .setMessage(label)
               .setNegativeButton("Cancel", (d, w) -> cancel())
+              .setPositiveButton("Keep reading", (d, w) -> handler.removeCallbacks(update))
               .setOnCancelListener(d -> cancel())
-              .show();
-    } else {
-      dialog.setMessage(label);
+              .create();
     }
+    dialog.setMessage(SectionRange.progress(unit, first, section, last));
+    dialog.show();
     handler.postDelayed(update, 175);
   }
 

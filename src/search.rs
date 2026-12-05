@@ -103,6 +103,51 @@ pub enum Source {
     Pdf(Option<Arc<Mutex<reader_pdf::Document>>>, OcrPages),
 }
 
+fn cached_text(
+    cache: Option<&SearchCache>,
+    section: usize,
+    extract: impl FnOnce() -> Result<Arc<str>>,
+) -> Result<Arc<str>> {
+    match cache {
+        Some(cache) => cache.text(section, extract),
+        None => extract(),
+    }
+}
+
+impl Source {
+    pub fn from_reader(reader: &crate::Reader) -> Option<Self> {
+        match &reader.doc {
+            crate::Document::Epub(book) => Some(Self::Epub(book.clone())),
+            crate::Document::Pdf(pdf) => Some(Self::Pdf(
+                pdf.engine.clone(),
+                reader.extract.ocr_pages.clone(),
+            )),
+            crate::Document::Comic(_) => None,
+        }
+    }
+
+    pub fn section_text(
+        &self,
+        path: &Path,
+        section: usize,
+        cache: Option<&SearchCache>,
+    ) -> Result<Arc<str>> {
+        match self {
+            Self::Epub(book) => cached_text(cache, section, || book.search_text(section)),
+            Self::Pdf(Some(engine), ocr) => {
+                let text = cached_text(cache, section, || {
+                    engine
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .search_text(section)
+                })?;
+                Ok(ocr.text(section, text))
+            }
+            Self::Pdf(None, _) => poppler_page(path, section),
+        }
+    }
+}
+
 /// Absolute physical pages or spine chapters. Wrap once inside the chosen range.
 #[derive(Clone, Debug)]
 pub struct SearchOrder {
@@ -241,11 +286,8 @@ fn search_epub(
 ) -> Result<()> {
     for index in order.sections(book.chapters.len()) {
         let extract = || book.search_text(index);
-        let hits = match cache {
-            Some(c) => c.text(index, extract),
-            None => extract(),
-        }
-        .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
+        let hits = cached_text(cache, index, extract)
+            .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
         if !emit(hits) {
             break;
         }
@@ -265,10 +307,7 @@ fn search_native_pdf(
     let count = engine.lock().map_err(|e| e.to_string())?.count;
     for index in order.sections(count) {
         let extract = || engine.lock().map_err(|e| e.to_string())?.search_text(index);
-        let text = match cache {
-            Some(c) => c.text(index, extract),
-            None => extract(),
-        };
+        let text = cached_text(cache, index, extract);
         let hits = text.map(|s| {
             let has_embedded = !s.trim().is_empty();
             if let Some(recognized) = ocr.active(index, has_embedded) {

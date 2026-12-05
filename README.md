@@ -62,7 +62,7 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 ## Development preview
 
-**Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
+**Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. On desktop, the result preview follows the exact occurrence selected with F3. Android labels the last visited result when you reopen Find. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
 Each result has a **Copy** menu. Copy the exact match, its EPUB paragraph or its PDF lines with your source-reference preference. Within Find, **Ctrl/Cmd+Shift+C** copies the current match. The reader stays on the current passage.
 
@@ -72,9 +72,13 @@ Use **Saved** in Find to keep a query with its case, whole-word, regex and page 
 
 **Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. On desktop, **OCR setup** can locate a Tesseract installation or language-data folder, and the dialog shows which languages are available. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
 
+The crop preview shows the exact output dimensions and remembers the chosen detail (1,024, 2,048 or 4,096 pixels on the full page’s long edge).
+
+**Copy or export a range.** Press **Ctrl/Cmd+Shift+E** and enter the first and last PDF page or EPUB chapter. **Select passage** previews the text and flags any sections without selectable words. Use **Copy entire range** for one quotation with an optional start and end reference, or select a smaller passage. **Save text** exports longer ranges as UTF-8. You can keep reading or cancel while the file is being prepared, including in desktop focus mode.
+
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 
-**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. Switch the filename preview between author-first, title-first and title-only formats. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
+**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. Switch the filename preview between author-first, title-first and title-only formats. **Copy filename** puts the proposed name and extension on the clipboard for use in your file manager. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
 
 ## Reading tools in 0.3.0
 
@@ -82,7 +86,7 @@ Version 0.3.0 includes the following reading tools. The screenshots show the Lin
 
 ### Read with a keyboard
 
-Press **Ctrl/Cmd+Shift+E** to select or export an inclusive chapter or PDF page range. In development builds, long exports show the current section, its position in the selected range and a Cancel action, including in desktop focus mode. Press **F1** for keyboard help. **F6** moves focus between the reading page and the toolbar. Use **Tab** or **Shift+Tab** to move between controls and **Enter** to activate one. On an Android keyboard without function keys, open **More → Page actions** or **More → Keyboard controls**.
+Press **F1** for keyboard help. **F6** moves focus between the reading page and the toolbar. Use **Tab** or **Shift+Tab** to move between controls and **Enter** to activate one. On an Android keyboard without function keys, open **More → Page actions** or **More → Keyboard controls**.
 
 | While reading | Keys |
 | --- | --- |
@@ -104,7 +108,7 @@ On desktop, tab to a scroll area and use arrows or Page Up / Page Down to browse
 
 ### Copy passages and extract images
 
-- **Extract content.** Choose **Extract** on desktop or **More → Extract content** on Android to save an EPUB chapter or PDF page as UTF-8 text. EPUB illustrations keep their original format, including SVG. In PDFs you can save an individual embedded raster as PNG at its own dimensions, or save the whole page as a PNG with a 2,048-pixel long edge for diagrams and scans. For a rectangular crop, choose an image detail of 1,024, 2,048 or 4,096 pixels on the full page’s long edge. The crop preview shows the exact exported dimensions and remembers your chosen detail. In a spread, choose the source page first. For a short quotation, select text and choose **Copy**.
+- **Extract content.** Choose **Extract** on desktop or **More → Extract content** on Android to save an EPUB chapter or PDF page as UTF-8 text. EPUB illustrations keep their original format, including SVG. In PDFs you can save an individual embedded raster as PNG at its own dimensions, or save the whole page as a PNG with a 2,048-pixel long edge for diagrams and scans. In a spread, choose the source page first. For a short quotation, select text and choose **Copy**.
 - **Keep a quotation.** Drag across EPUB text on desktop. On Android, hold a word and drag the selection handles. Choose **Copy**, **Highlight** or **Add note**. For a PDF with embedded text, choose **Select text** on desktop or **More → Select PDF text** on Android, then drag between words on one page. Notes can also belong to a page in a scan or comic.
 - **Copy with source reference.** Enable this in **Options** on desktop or **More → Reading options** on Android. Copy a selection as usual to append the available title, authors, ISBN, chapter or section, and page. The setting is off by default and applies to all books on this device. PDF uses the printed page label when available. EPUB uses publisher page markers or a page list. For unnumbered EPUB passages, the reference gives a paragraph and, when known, the reader page within the chapter.
 - **Export notes.** Open **Bookmarks → Notes & highlights** on desktop or **More → Notes & highlights** on Android. Choose a note to revisit it, or export Markdown with the book title, available authors, quotations and notes. EPUB exports include the chapter and paragraph or illustration. PDF and comic exports use the page number.

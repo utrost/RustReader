@@ -26,57 +26,36 @@ impl Copy {
         let first = hit.range.clone();
         let section = hit.section;
         let path = r.path.clone();
-        self.pdf_source = None;
-        self.pending = Some(match &r.doc {
-            Document::Epub(book) => {
-                let book = book.clone();
-                task(ctx, move || {
-                    let text = book.search_text(section)?;
-                    let bytes = search_result::range(
-                        &text,
-                        first,
-                        Offsets::Bytes,
-                        number,
-                        &query,
-                        surrounding,
-                        false,
-                    )?;
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    search_result::epub(
-                        &book,
-                        section,
-                        &text,
-                        bytes,
-                        with_source.then_some(name.as_ref()),
-                    )
-                })
+        let Some(source) = search::Source::from_reader(r) else {
+            return;
+        };
+        let pdf = matches!(source, search::Source::Pdf(..));
+        self.pdf_source = (pdf && with_source).then_some(section);
+        let cache = r.search_cache.clone();
+        self.pending = Some(task(ctx, move || {
+            let text = source.section_text(&path, section, cache.as_ref())?;
+            let bytes = search_result::range(
+                &text,
+                first,
+                Offsets::Bytes,
+                number,
+                &query,
+                surrounding,
+                pdf,
+            )?;
+            if let search::Source::Epub(book) = source {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                search_result::epub(
+                    &book,
+                    section,
+                    &text,
+                    bytes,
+                    with_source.then_some(name.as_ref()),
+                )
+            } else {
+                Ok(text[bytes].to_owned())
             }
-            Document::Pdf(pdf) => {
-                self.pdf_source = with_source.then_some(section);
-                let engine = pdf.engine.clone();
-                let ocr = r.extract.ocr_pages.clone();
-                task(ctx, move || {
-                    let text = match engine {
-                        Some(e) => ocr.text(
-                            section,
-                            e.lock().map_err(|e| e.to_string())?.search_text(section)?,
-                        ),
-                        None => search::poppler_page(&path, section)?,
-                    };
-                    let bytes = search_result::range(
-                        &text,
-                        first,
-                        Offsets::Bytes,
-                        number,
-                        &query,
-                        surrounding,
-                        true,
-                    )?;
-                    Ok(text[bytes].to_owned())
-                })
-            }
-            Document::Comic(_) => return,
-        });
+        }));
     }
     pub fn poll(&mut self, ctx: &egui::Context, r: &mut Reader) {
         let Some(result) = self.pending.as_ref().map(Receiver::try_recv) else {

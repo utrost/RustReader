@@ -21,6 +21,8 @@ The four privately supplied editions were edited as copies and reopened on Linux
 
 On Linux and the Android 15 emulator, cancelling a 480-chapter EPUB export kept the current passage and left no partial output. A subsequent two-chapter export preserved the chapter order and German text. A keyboard-only check on both systems exported PDF pages 42–48 through the native file chooser and marked the missing text on page 45. On Android, a crop of a rotated two-column PDF pasted into a second app as a 2,159 × 1,804 PNG with its chart annotation intact. Copy text from the same rectangle included the caption and excluded the adjacent column.
 
+Android 12 emulator checks reopened saved Find queries for an EPUB and PDF, including their case filter and scope. A separate app pasted the exact match, an EPUB paragraph and the matching PDF lines, with source references both on and off. The rotated chart crop pasted at the predicted 2,159 × 1,804 pixels. Offline recognition found a German scanned paragraph underneath a selectable header and restored the chosen text layer after reopening. A system-picker check saved edited EPUB and PDF copies and independently read back their languages and subjects.
+
 For a short local crop benchmark, run the packaged PDFium timing example with `--crop`. It measures rasterization and PNG encoding separately at all three image sizes.
 
 ```sh
@@ -88,7 +90,7 @@ These priorities concern the open file. Books open directly from their folders, 
 | Work with a passage | EPUB mouse and touch selection, embedded PDF text selection, copy, persistent highlights and notes. Page notes work on comics and scanned PDFs. Markdown export includes the available author metadata. Selections span lines within one displayed page. |
 | Illustrated books and comics | On-demand page thumbnails, automatic landscape spreads, adjustable first-page pairing and right-to-left comic navigation. The source page number stays stable across these layout changes. |
 
-The [desktop guide](../README.md#reading-tools-in-the-development-build) and [Android guide](../android/README.md#reading-tools-in-the-development-build) describe the controls. Source changes are local to the development build until the next release.
+The [desktop guide](../README.md#development-preview) and [Android guide](../android/README.md#reading-tools-in-the-development-build) describe the controls. Source changes are local to the development build until the next release.
 
 ## Nonfiction navigation and book progress
 
@@ -102,9 +104,9 @@ The [desktop guide](../README.md#reading-tools-in-the-development-build) and [An
 - **English and German word lookup.** Use an installed dictionary where available and open the definition without losing the passage.
 - **Accessibility and read-aloud.** Check keyboard and screen-reader access, then add offline EPUB narration with system voices and sentence-level resume.
 
-## What has been checked
+## Earlier reading-tools verification
 
-The development build passed 43 Rust tests, including five using the bundled PDF engine. The PDF fixtures cover selection on a rotated page, direct and named internal links, and Roman, decimal, duplicate and prefixed page labels.
+The earlier reading-tools build passed 43 Rust tests, including five using the bundled PDF engine. The PDF fixtures cover selection on a rotated page, direct and named internal links, and Roman, decimal, duplicate and prefixed page labels.
 
 | Environment | Focused reader checks |
 | --- | --- |
@@ -117,6 +119,6 @@ Clipboard checks on Linux and the Android emulator pasted EPUB and PDF quotation
 
 Search and extraction checks used short fixtures on Linux x64 and an Android 15 emulator. Searches started in the open section. Files saved through the system pickers included UTF-8 text, a byte-for-byte copy of an EPUB illustration and a nested PDF image whose dimensions and pixel colors matched the source.
 
-Windows x64, Apple silicon macOS and physical BOOX and tablet checks are pending for these changes. Physical checks should include grayscale control contrast on the BOOX and touch selection near the edge of a spread on the tablet. The [device roadmap](https://github.com/utrost/RustReader/issues/4) tracks hardware validation. The [0.2.0 performance report](performance-0.2.0.md) remains the baseline.
+GitHub Actions also opens packaged books on Windows x64 and Linux x64 and uses the Finder document handler on Apple silicon macOS. Manual Windows and Mac interaction checks and physical BOOX and tablet checks remain open. Physical checks should include grayscale control contrast on the BOOX and touch selection near the edge of a spread on the tablet. The [device roadmap](https://github.com/utrost/RustReader/issues/4) tracks hardware validation. The [0.2.0 performance report](performance-0.2.0.md) remains the baseline.
 
 Familiar interaction patterns include Kobo’s reading settings, Apple Books’ selectable highlights and notes, and YACReader’s right-to-left comic navigation. [Kobo typography](https://help.kobo.com/hc/en-us/articles/360017639913-Adjust-font-size-and-change-the-font-style-on-your-Kobo-eReader) · [Apple Books annotations](https://support.apple.com/en-asia/guide/books/ibks3975f128/mac) · [YACReader reading modes](https://www.yacreader.com/features)

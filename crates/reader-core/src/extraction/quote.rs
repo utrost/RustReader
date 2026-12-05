@@ -102,7 +102,7 @@ impl Quotation {
                 }
                 quote
                     .skipped
-                    .push(format!("Chapter {} · {title}", index + 1));
+                    .push(super::chapter_reference(index + 1, title, ""));
                 continue;
             }
             let start = if index == first.chapter {
@@ -147,12 +147,7 @@ impl Quotation {
             let at = |byte: usize| {
                 let para = 1 + chapter.text[..byte].matches("\n\n").count();
                 let detail = chapter.locations.location(byte, byte + 1, None, para);
-                let chapter_label = format!("Chapter {}", index + 1);
-                if detail.starts_with(&chapter_label) || detail.starts_with(title) {
-                    detail
-                } else {
-                    format!("{title} · {detail}")
-                }
+                super::chapter_reference(index + 1, title, &detail)
             };
             if quote.location.is_empty() {
                 quote.location = at(start + selected.len() - selected.trim_start().len());

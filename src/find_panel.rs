@@ -4,7 +4,9 @@ use crate::{
     Document, Reader,
 };
 use eframe::egui;
-use std::sync::mpsc;
+use std::{ops::Range, sync::mpsc};
+
+type Excerpt = (String, Range<usize>);
 
 #[derive(Default)]
 pub struct Panel {
@@ -19,6 +21,8 @@ pub struct Panel {
     search_due: Option<std::time::Instant>,
     pub pattern: Option<reader_core::search::SearchQuery>,
     pub selected_match: Option<(usize, usize)>,
+    excerpt: Option<Excerpt>,
+    loading_excerpt: Option<mpsc::Receiver<reader_core::Result<Excerpt>>>,
     search: Option<Search>,
     pub hits: search::Hits,
     match_count: usize,
@@ -235,6 +239,8 @@ impl Panel {
             self.search_error.clear();
             self.hits.clear();
             self.selected_match = None;
+            self.excerpt = None;
+            self.loading_excerpt = None;
             self.match_count = 0;
             r.fixed.clear_match();
             r.highlight = None;
@@ -272,6 +278,8 @@ impl Panel {
             self.hits.clear();
             self.match_count = 0;
             self.selected_match = None;
+            self.excerpt = None;
+            self.loading_excerpt = None;
             self.pattern = None;
             self.search = None;
             self.search_error.clear();
@@ -298,13 +306,7 @@ impl Panel {
                     self.search = Some(Search::start(
                         r.path.clone(),
                         r.search_cache.clone(),
-                        match &r.doc {
-                            Document::Pdf(p) => {
-                                search::Source::Pdf(p.engine.clone(), r.extract.ocr_pages.clone())
-                            }
-                            Document::Epub(e) => search::Source::Epub(e.clone()),
-                            Document::Comic(_) => unreachable!(),
-                        },
+                        search::Source::from_reader(r).expect("searchable book"),
                         search::SearchOrder {
                             current,
                             range: self.scope.clone().unwrap_or(0..count),
@@ -419,6 +421,14 @@ impl Panel {
                 scroll = scroll.vertical_scroll_offset(top + stride - height);
             }
         }
+        if let Some(result) = self
+            .loading_excerpt
+            .as_ref()
+            .and_then(|job| job.try_recv().ok())
+        {
+            self.loading_excerpt = None;
+            self.excerpt = result.ok();
+        }
         let mut copy = shortcut.then(|| {
             let (row, n) = self.selected_match.unwrap_or((0, 0));
             (row, n, false)
@@ -427,13 +437,17 @@ impl Panel {
             keyboard::scroll_region(ui, "Scroll search results");
             for index in range {
                 let hit = &self.hits[index];
-                let active = select
+                let occurrence = select
                     .or(self.selected_match)
-                    .is_some_and(|(row, _)| row == index);
+                    .filter(|(row, _)| *row == index)
+                    .map(|(_, n)| n);
+                let excerpt = (select.is_none() && occurrence.is_some_and(|n| n > 0))
+                    .then_some(self.excerpt.as_ref())
+                    .flatten();
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         let width = (ui.available_width() - 54.).max(40.);
-                        let row = result_row(ui, hit, active, row_height, width);
+                        let row = result_row(ui, hit, occurrence, excerpt, row_height, width);
                         if shortcut && row.has_focus() {
                             copy = Some((
                                 index,
@@ -474,6 +488,26 @@ impl Panel {
                 });
             }
         });
+        if let Some((index, number)) = select {
+            self.excerpt = None;
+            self.loading_excerpt = None;
+            if number > 0 {
+                if let (Some(pattern), Some(source)) =
+                    (self.pattern.clone(), search::Source::from_reader(r))
+                {
+                    let hit = &self.hits[index];
+                    let (section, first, path) = (hit.section, hit.range.clone(), r.path.clone());
+                    let cache = r.search_cache.clone();
+                    self.loading_excerpt = Some(crate::pdf_navigation::task(ctx, move || {
+                        let text = source.section_text(&path, section, cache.as_ref())?;
+                        let range = pattern
+                            .occurrence(&text, first, number)
+                            .ok_or("Search result has changed")?;
+                        Ok(reader_core::search::excerpt(&text, range))
+                    }));
+                }
+            }
+        }
         if let (Some((index, number, context)), Some(query)) = (copy, self.pattern.as_ref()) {
             self.copy.start(
                 r,
@@ -492,22 +526,34 @@ impl Panel {
 fn result_row(
     ui: &mut egui::Ui,
     hit: &search::Hit,
-    active: bool,
+    occurrence: Option<usize>,
+    excerpt: Option<&Excerpt>,
     height: f32,
     width: f32,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    let label = if hit.count > 1 {
-        format!("{} · {} matches", hit.label, hit.count)
+    let active = occurrence.is_some();
+    let (snippet, emphasis) = if let Some((text, range)) = excerpt {
+        (text.as_str(), range.clone())
     } else {
-        hit.label.clone()
+        let range = if occurrence.is_some_and(|n| n > 0) {
+            0..0
+        } else {
+            hit.emphasis.clone()
+        };
+        (hit.snippet.as_str(), range)
+    };
+    let label = match (hit.count, occurrence) {
+        (1, _) => hit.label.clone(),
+        (count, Some(n)) => format!("{} · {} of {count} here", hit.label, n + 1),
+        (count, None) => format!("{} · {count} matches", hit.label),
     };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             ui.is_enabled(),
             active,
-            format!("{label} · {}", hit.snippet),
+            format!("{label} · {snippet}"),
         )
     });
     if ui.is_rect_visible(rect) {
@@ -562,11 +608,11 @@ fn result_row(
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = text_rect.width();
         job.wrap.max_rows = 2;
-        job.append(&hit.snippet[..hit.emphasis.start], 0., normal.clone());
-        job.append(&hit.snippet[hit.emphasis.clone()], 0., matched);
-        job.append(&hit.snippet[hit.emphasis.end..], 0., normal);
+        job.append(&snippet[..emphasis.start], 0., normal.clone());
+        job.append(&snippet[emphasis.clone()], 0., matched);
+        job.append(&snippet[emphasis.end..], 0., normal);
         ui.painter()
             .galley(origin, ui.fonts(|f| f.layout_job(job)), ink);
     }
-    response.on_hover_text(&hit.snippet)
+    response.on_hover_text(snippet)
 }

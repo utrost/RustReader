@@ -14,7 +14,6 @@ import android.text.style.StyleSpan;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.io.IOException;
@@ -78,6 +77,14 @@ final class BookSearch {
     }
   }
 
+  private static int indexOf(java.util.List<Hit> hits, Hit wanted) {
+    for (int i = 0; i < hits.size(); i++) {
+      Hit hit = hits.get(i);
+      if (hit.section == wanted.section && hit.start == wanted.start) return i;
+    }
+    return -1;
+  }
+
   // Positions, results and adapter changes are committed together on the UI thread.
   private static final class Results {
     final String query;
@@ -137,70 +144,7 @@ final class BookSearch {
       int direction) {
     int token = ++visit;
     if (direction != 0 && results != null && !results.hits.isEmpty()) {
-      Results r = results;
-      boolean forward = direction > 0;
-      int next = r.location == null ? (forward ? 0 : r.hits.size() - 1) : r.selected + direction;
-      boolean indexed = r.location == null || r.selected >= 0;
-      if (indexed && r.scanned == r.area.size()) next = Math.floorMod(next, r.hits.size());
-      if (indexed
-          && next >= 0
-          && next < r.hits.size()
-          && (r.location != null || forward || r.scanned == r.area.size())) {
-        r.selected = next;
-        r.location = r.hits.get(next);
-        selection.open(r.location.section, r.location.start, r.location.end);
-        return;
-      }
-      // A shortcut may move beyond the 200 rows loaded into Find. Read just far enough to
-      // reach that occurrence, including a backward wrap at the start of the book.
-      Hit location = r.location;
-      int origin = location == null ? r.origin : location.section;
-      int offset = location == null ? 0 : forward ? location.end : location.start;
-      worker.execute(
-          () -> {
-            int unreadable = 0;
-            for (int i = 0; i <= r.area.size(); i++) {
-              if (visit != token || !current.getAsBoolean()) return;
-              int section = r.area.step(origin, forward ? i : -(long) i);
-              try {
-                String row =
-                    Native.neighborMatch(
-                        source.handle(),
-                        pdf,
-                        section,
-                        r.query,
-                        r.flags,
-                        i == 0 ? offset : -1,
-                        forward);
-                if ("null".equals(row)) continue;
-                Hit hit = new Hit(section, new JSONArray(row));
-                activity.runOnUiThread(
-                    () -> {
-                      if (visit != token || results != r || !current.getAsBoolean()) return;
-                      r.location = hit;
-                      r.selected = -1;
-                      for (int n = 0; n < r.hits.size(); n++) {
-                        Hit known = r.hits.get(n);
-                        if (known.section == hit.section && known.start == hit.start) {
-                          r.selected = n;
-                          break;
-                        }
-                      }
-                      selection.open(hit.section, hit.start, hit.end);
-                    });
-                return;
-              } catch (IOException | JSONException e) {
-                unreadable++;
-              }
-            }
-            final String reason =
-                unreadable > 0 ? "Some sections could not be searched" : "No matches";
-            activity.runOnUiThread(
-                () -> {
-                  if (visit == token && current.getAsBoolean())
-                    Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show();
-                });
-          });
+      step(results, activity, worker, current, pdf, source, selection, direction, token);
       return;
     }
     if (showing != null) showing.dialog.dismiss();
@@ -209,6 +153,74 @@ final class BookSearch {
             activity, worker, filename, identity, unit, count, first, current, pdf, source,
             selection);
     showing.show(direction);
+  }
+
+  private void step(
+      Results r,
+      Activity activity,
+      Executor worker,
+      BooleanSupplier current,
+      boolean pdf,
+      Document source,
+      Selection selection,
+      int direction,
+      int token) {
+    boolean forward = direction > 0;
+    int next = r.location == null ? (forward ? 0 : r.hits.size() - 1) : r.selected + direction;
+    boolean indexed = r.location == null || r.selected >= 0;
+    if (indexed && r.scanned == r.area.size()) next = Math.floorMod(next, r.hits.size());
+    if (indexed
+        && next >= 0
+        && next < r.hits.size()
+        && (r.location != null || forward || r.scanned == r.area.size())) {
+      r.selected = next;
+      r.location = r.hits.get(next);
+      selection.open(r.location.section, r.location.start, r.location.end);
+      return;
+    }
+    // A shortcut may move beyond the 200 rows loaded into Find. Read just far enough to
+    // reach that occurrence, including a backward wrap at the start of the book.
+    Hit location = r.location;
+    int origin = location == null ? r.origin : location.section;
+    int offset = location == null ? 0 : forward ? location.end : location.start;
+    worker.execute(
+        () -> {
+          int unreadable = 0;
+          for (int i = 0; i <= r.area.size(); i++) {
+            if (visit != token || !current.getAsBoolean()) return;
+            int section = r.area.step(origin, forward ? i : -(long) i);
+            try {
+              String row =
+                  Native.neighborMatch(
+                      source.handle(),
+                      pdf,
+                      section,
+                      r.query,
+                      r.flags,
+                      i == 0 ? offset : -1,
+                      forward);
+              if ("null".equals(row)) continue;
+              Hit hit = new Hit(section, new JSONArray(row));
+              activity.runOnUiThread(
+                  () -> {
+                    if (visit != token || results != r || !current.getAsBoolean()) return;
+                    r.location = hit;
+                    r.selected = indexOf(r.hits, hit);
+                    selection.open(hit.section, hit.start, hit.end);
+                  });
+              return;
+            } catch (IOException | JSONException e) {
+              unreadable++;
+            }
+          }
+          final String reason =
+              unreadable > 0 ? "Some sections could not be searched" : "No matches";
+          activity.runOnUiThread(
+              () -> {
+                if (visit == token && current.getAsBoolean())
+                  Toast.makeText(activity, reason, Toast.LENGTH_SHORT).show();
+              });
+        });
   }
 
   private final class Prompt {
@@ -284,7 +296,7 @@ final class BookSearch {
 
       status = new TextView(activity);
       status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-      boolean compact = activity.getResources().getConfiguration().screenHeightDp < 510;
+      boolean compact = ReadingWindow.shortDisplay(activity);
       LinearLayout options = new LinearLayout(activity);
       options.setGravity(android.view.Gravity.CENTER_VERTICAL);
       options.addView(advanced);
@@ -382,8 +394,10 @@ final class BookSearch {
               Hit hit = getItem(index);
               View passage = row.getChildAt(0);
               ((TextView) passage.findViewById(android.R.id.text1)).setText(hit.excerpt);
+              boolean active = results != null && index == results.selected;
+              passage.setSelected(active);
               ((TextView) passage.findViewById(android.R.id.text2))
-                  .setText(unit + " " + (hit.section + 1));
+                  .setText(unit + " " + (hit.section + 1) + (active ? " · Current match" : ""));
               passage.setOnClickListener(v -> visit(index));
               Button copy = (Button) row.getChildAt(1);
               copy.setContentDescription("Copy result " + (index + 1));
@@ -412,12 +426,7 @@ final class BookSearch {
             if (showing == this) showing = null;
           });
       dialog.show();
-      if (activity.getResources().getConfiguration().screenHeightDp < 510)
-        dialog
-            .getWindow()
-            .setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
-      dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+      ReadingWindow.fitDialog(activity, dialog);
       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submitFromKeyboard());
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> more());
       list.setOnItemClickListener((parent, view, index, id) -> visit(index));
@@ -434,6 +443,26 @@ final class BookSearch {
       advanced.setOnCheckedChangeListener((box, checked) -> changed());
       dialog.setOnKeyListener(
           (d, key, event) -> {
+            if (key == KeyEvent.KEYCODE_F3
+                && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))) {
+              if (results != null
+                  && !results.hits.isEmpty()
+                  && event.getAction() == KeyEvent.ACTION_DOWN
+                  && event.getRepeatCount() == 0) {
+                dialog.dismiss();
+                step(
+                    results,
+                    activity,
+                    worker,
+                    current,
+                    pdf,
+                    source,
+                    selection,
+                    event.isShiftPressed() ? -1 : 1,
+                    ++visit);
+              }
+              return true;
+            }
             if (key != KeyEvent.KEYCODE_C
                 || !event.isCtrlPressed()
                 || !event.isShiftPressed()
@@ -740,6 +769,10 @@ final class BookSearch {
             r.firstMissing = Math.min(r.firstMissing, minBlank);
             r.lastMissing = Math.max(r.lastMissing, maxBlank);
             if (!batch.isEmpty()) {
+              if (r.location != null && r.selected < 0) {
+                int i = indexOf(batch, r.location);
+                if (i >= 0) r.selected = r.hits.size() + i;
+              }
               r.hits.addAll(batch);
               rows.notifyDataSetChanged();
             }

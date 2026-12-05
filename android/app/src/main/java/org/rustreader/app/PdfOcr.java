@@ -45,12 +45,10 @@ final class PdfOcr {
     include.setText("Use OCR on pages with embedded text");
     include.setChecked(includeEmbedded);
     range.addView(include);
-    ScrollView scroll = new ScrollView(activity);
-    scroll.addView(range);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Recognize scanned pages")
-            .setView(scroll)
+            .setView(range.scrollable())
             .setPositiveButton("Recognize", null)
             .setNegativeButton("Cancel", null)
             .create();
@@ -72,6 +70,7 @@ final class PdfOcr {
                       new Thread(job, "PDF OCR").start();
                     }));
     dialog.show();
+    ReadingWindow.fitDialog(activity, dialog);
   }
 
   private synchronized File model(String language) throws IOException {

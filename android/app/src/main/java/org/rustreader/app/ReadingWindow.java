@@ -159,6 +159,21 @@ final class ReadingWindow {
                   | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY));
   }
 
+  static boolean shortDisplay(Activity activity) {
+    return activity.getResources().getConfiguration().screenHeightDp < 510;
+  }
+
+  static void fitDialog(Activity activity, AlertDialog dialog) {
+    if (shortDisplay(activity)) {
+      dialog
+          .getWindow()
+          .setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+    dialog
+        .getWindow()
+        .setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+  }
+
   boolean copyWithSource() {
     return copyWithSource(activity);
   }
@@ -178,16 +193,23 @@ final class ReadingWindow {
   }
 
   static void copyText(android.app.Activity activity, String text) {
-    try {
-      activity
-          .getSystemService(android.content.ClipboardManager.class)
-          .setPrimaryClip(android.content.ClipData.newPlainText("Book passage", text));
-    } catch (RuntimeException e) {
+    if (!copyText(activity, "Book passage", text)) {
       android.widget.Toast.makeText(
               activity,
               "Could not copy the passage to the clipboard. You can save the text from Extract.",
               android.widget.Toast.LENGTH_LONG)
           .show();
+    }
+  }
+
+  static boolean copyText(Activity activity, String label, String text) {
+    try {
+      activity
+          .getSystemService(android.content.ClipboardManager.class)
+          .setPrimaryClip(android.content.ClipData.newPlainText(label, text));
+      return true;
+    } catch (RuntimeException e) {
+      return false;
     }
   }
 

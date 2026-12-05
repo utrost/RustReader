@@ -18,7 +18,7 @@ final class FileExport {
   private Uri editedSource;
   private Consumer<Boolean> completion;
   private boolean preparing;
-  private RangeProgress rangeProgress;
+  private volatile RangeProgress rangeProgress;
   private static final java.util.concurrent.Executor RANGE_WORKER =
       work -> new Thread(work, "range extraction").start();
 
@@ -101,20 +101,32 @@ final class FileExport {
         });
   }
 
+  String rangeAction(boolean pdf) {
+    return rangeProgress == null
+        ? "Select or export " + (pdf ? "pages…" : "chapters…")
+        : "Text preparation progress…";
+  }
+
   void range(
       String filename, long book, boolean pdf, int current, int count, ReadingWindow window) {
-    if (preparing || pending != null || rangeProgress != null) {
+    if (rangeProgress != null) {
+      rangeProgress.show();
+      return;
+    }
+    if (preparing || pending != null) {
       Toast.makeText(activity, "Another export is in progress.", Toast.LENGTH_SHORT).show();
       return;
     }
     String units = pdf ? "pages" : "chapters";
     SectionRange range =
         new SectionRange(activity, current + 1, Math.min(current + 2, count), count);
+    android.widget.TextView limits = new android.widget.TextView(activity);
+    limits.setText("Choose from 1 through " + count + ".");
+    range.addView(limits, 0);
     android.app.AlertDialog dialog =
         new android.app.AlertDialog.Builder(activity)
             .setTitle("Select or export " + units)
-            .setMessage("Choose from 1 through " + count + ".")
-            .setView(range)
+            .setView(range.scrollable())
             .setNegativeButton("Cancel", null)
             .setNeutralButton("Select passage…", null)
             .setPositiveButton("Save text…", null)
@@ -151,6 +163,7 @@ final class FileExport {
                   });
         });
     dialog.show();
+    ReadingWindow.fitDialog(activity, dialog);
   }
 
   private void selectPassage(

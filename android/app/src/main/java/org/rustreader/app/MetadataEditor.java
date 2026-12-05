@@ -113,6 +113,10 @@ final class MetadataEditor {
     TextView preview = new TextView(activity);
     preview.setTextIsSelectable(true);
     form.addView(preview);
+    Button copyName = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+    copyName.setText("Copy filename");
+    form.addView(copyName);
+
     Button review = new Button(activity);
     review.setText("Review changes…");
     form.addView(review);
@@ -151,6 +155,20 @@ final class MetadataEditor {
                       Native.metadataFilename(
                           pdf, old, credits.metadata(inputs, subjects, languages), order[0]);
                   preview.setText("Suggested filename\n" + name);
+                  copyName.setEnabled(true);
+                  copyName.setOnClickListener(
+                      v -> {
+                        boolean copied =
+                            ReadingWindow.copyText(activity, "Suggested filename", name);
+                        if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
+                          Toast.makeText(
+                                  activity,
+                                  copied ? "Filename copied" : "Could not copy the filename",
+                                  Toast.LENGTH_SHORT)
+                              .show();
+                        }
+                      });
+
                   save.setEnabled(true);
                   boolean changed =
                       credits.changed()
@@ -162,6 +180,7 @@ final class MetadataEditor {
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   save.setEnabled(false);
+                  copyName.setEnabled(false);
                   review.setEnabled(false);
                   rename.setEnabled(false);
                 }

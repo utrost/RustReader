@@ -61,15 +61,9 @@ final class PageActions {
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Select passage")
-            .setMessage(
-                (notice == null ? "" : notice + "\n\n")
-                    + (annotations
-                        ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight"
-                            + " and Alt+N to add a note."
-                        : "Select across the boundary with the handles or Shift+arrows."))
             .setPositiveButton("Copy", null)
             .setNegativeButton(annotations ? "Highlight" : "Cancel", null)
-            .setNeutralButton(annotations ? "Add note" : null, null)
+            .setNeutralButton(annotations ? "Add note" : "Copy entire range", null)
             .create();
     EditText field =
         new EditText(activity) {
@@ -94,17 +88,29 @@ final class PageActions {
     field.setMaxLines(12);
     field.setShowSoftInputOnFocus(false);
     field.setContentDescription("Page text. Use Shift and arrow keys to select.");
+    android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+    android.widget.LinearLayout fields = new android.widget.LinearLayout(activity);
+    fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+    int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
+    fields.setPadding(pad, 0, pad, 0);
+    scroll.addView(fields);
+    android.widget.TextView help = new android.widget.TextView(activity);
+    help.setText(
+        (notice == null ? "" : notice + "\n\n")
+            + (annotations
+                ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N"
+                      + " to add a note."
+                : "Select across the boundary with the handles or Shift+arrows."));
+    fields.addView(help);
+    fields.addView(field);
     if (annotations) {
-      android.widget.LinearLayout fields = new android.widget.LinearLayout(activity);
-      fields.setOrientation(android.widget.LinearLayout.VERTICAL);
-      fields.addView(field, new android.widget.LinearLayout.LayoutParams(-1, -2, 1));
       android.widget.LinearLayout actions = new android.widget.LinearLayout(activity);
       fields.addView(actions);
       if (extend != null)
         actionButton(actions, extend, () -> submit(dialog, field, text, action, Action.EXTEND));
       actionButton(actions, "Find in book", () -> submit(dialog, field, text, action, Action.FIND));
-      dialog.setView(fields);
-    } else dialog.setView(field);
+    }
+    dialog.setView(scroll);
     dialog.setOnShowListener(
         d -> {
           field.requestFocus();
@@ -116,10 +122,17 @@ final class PageActions {
             dialog
                 .getButton(AlertDialog.BUTTON_NEGATIVE)
                 .setOnClickListener(v -> submit(dialog, field, text, action, Action.HIGHLIGHT));
-          if (annotations)
-            dialog
-                .getButton(AlertDialog.BUTTON_NEUTRAL)
-                .setOnClickListener(v -> submit(dialog, field, text, action, Action.NOTE));
+          dialog
+              .getButton(AlertDialog.BUTTON_NEUTRAL)
+              .setOnClickListener(
+                  v -> {
+                    if (annotations) {
+                      submit(dialog, field, text, action, Action.NOTE);
+                    } else {
+                      dialog.dismiss();
+                      action.run(Action.COPY, 0, text.length(), text);
+                    }
+                  });
         });
     dialog.setOnKeyListener(
         (d, key, event) -> {
@@ -137,6 +150,7 @@ final class PageActions {
           return true;
         });
     dialog.show();
+    ReadingWindow.fitDialog(activity, dialog);
   }
 
   private void actionButton(android.widget.LinearLayout row, String label, Runnable action) {

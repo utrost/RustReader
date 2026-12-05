@@ -22,9 +22,20 @@ impl SectionRange {
                 let field = ui
                     .add(egui::TextEdit::singleline(value).desired_width(58.))
                     .labelled_by(name.id);
-                if self.focus {
+                let first_focus = self.focus && ui.is_enabled() && !ui.is_sizing_pass();
+                if first_focus {
                     field.request_focus();
                     self.focus = false;
+                }
+                if first_focus || field.gained_focus() {
+                    use egui::text::{CCursor, CCursorRange};
+                    let mut state =
+                        egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(value.chars().count()),
+                    )));
+                    state.store(ui.ctx(), field.id);
                 }
             }
             ui.label(format!("of {count}"));
@@ -54,6 +65,37 @@ fn parse_bounds(first: &str, last: &str, count: usize) -> Result<(usize, usize)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typing_replaces_each_default_when_tabbing_through_the_modal() {
+        let ctx = egui::Context::default();
+        let mut range = SectionRange::new(1, 2);
+        let mut frame = |events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Modal::new("range test".into()).show(ctx, |ui| {
+                        let _ = range.show(ui, 53);
+                    });
+                },
+            );
+        };
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![egui::Event::Text("44".into())]);
+        frame(vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        frame(vec![]);
+        frame(vec![egui::Event::Text("46".into())]);
+        assert_eq!(parse_bounds(&range.first, &range.last, 53), Ok((44, 46)));
+    }
     #[test]
     fn typed_range_validates_both_fields_before_starting_work() {
         assert_eq!(parse_bounds("42", " 48 ", 51).unwrap(), (42, 48));

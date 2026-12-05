@@ -82,8 +82,7 @@ pub(super) enum Entry {
 struct Setup {
     engine: Engine,
     count: usize,
-    first: usize,
-    last: usize,
+    bounds: crate::section_range::SectionRange,
     language: &'static str,
     review: bool,
     include_embedded: bool,
@@ -166,8 +165,7 @@ impl Recognition {
             self.setup = Some(Setup {
                 engine: engine.clone(),
                 count,
-                first: first + 1,
-                last: last + 1,
+                bounds: crate::section_range::SectionRange::new(first + 1, last + 1),
                 language: self.language.unwrap_or("eng"),
                 review: entry == Entry::Extract,
                 include_embedded: entry == Entry::PageImages,
@@ -177,18 +175,24 @@ impl Recognition {
             ui.close_menu();
         }
     }
-    fn start(&mut self, ctx: &egui::Context, s: Setup, pages: Pages, config: Config) {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        s: Setup,
+        (first, last): (usize, usize),
+        pages: Pages,
+        config: Config,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let running = cancel.clone();
-        let current = Arc::new(AtomicUsize::new(s.first));
+        let current = Arc::new(AtomicUsize::new(first));
         let progress = current.clone();
         let wake = ctx.clone();
-        let (first, last) = (s.first, s.last);
         let result = super::worker(ctx, move || {
             let mut recognized = 0;
             let mut skipped = 0;
             let mut blank = 0;
-            for n in s.first..=s.last {
+            for n in first..=last {
                 if running.load(Ordering::Acquire) {
                     break;
                 }
@@ -198,7 +202,7 @@ impl Recognition {
                 let (image, has_embedded) = {
                     let doc = s.engine.lock().map_err(|e| e.to_string())?;
                     let has_embedded = !doc.search_text(page)?.trim().is_empty();
-                    if s.first != s.last
+                    if first != last
                         && !pages.needs_recognition(
                             page,
                             has_embedded,
@@ -235,7 +239,11 @@ impl Recognition {
             } else {
                 "OCR complete"
             };
-            Ok(((s.review && s.first==s.last && recognized==1).then_some(s.first-1),format!("{status} · {recognized} recognized · {skipped} already searchable · {blank} blank")))
+            let review_page = (s.review && first == last && recognized == 1).then_some(first - 1);
+            let summary = format!(
+                "{status} · {recognized} recognized · {skipped} already searchable · {blank} blank"
+            );
+            Ok((review_page, summary))
         });
         self.job = Some(Job {
             cancel,
@@ -282,60 +290,66 @@ impl Recognition {
             return Ok(page);
         }
         if let Some(s) = &mut self.setup {
-            let mut start = false;
+            let mut start = None;
             let mut cancel = false;
             let modal = egui::Modal::new("recognize scan".into()).show(ctx, |ui| {
                 ui.heading("Recognize scanned pages");
-                ui.horizontal(|ui| {
-                    for (label, v) in [("From", &mut s.first), ("Through", &mut s.last)] {
-                        let caption = ui.label(label);
-                        ui.add(egui::DragValue::new(v).range(1..=s.count))
-                            .labelled_by(caption.id);
-                    }
-                });
-                if s.probe.as_ref().is_none_or(|p|p.config!=options.ocr) {
-                    s.probe=Some(Probe::new(ctx,options.ocr.clone()));
+                let bounds = s.bounds.show(ui, s.count).ok();
+                if s.probe.as_ref().is_none_or(|p| p.config != options.ocr) {
+                    s.probe = Some(Probe::new(ctx, options.ocr.clone()));
                 }
-                let probe=s.probe.as_mut().unwrap();
+                let probe = s.probe.as_mut().unwrap();
                 probe.poll();
-                let mut recheck=false;
-                let installed=probe.answer.as_ref().and_then(|a|a.as_ref().ok());
-                if let Some(info)=installed {
-                    if !info.supports(s.language) {s.language=if info.english {"eng"}else{"deu"};}
-                    if !(info.english && info.german) {
-                        let needed=match (info.english,info.german){(true,false)=>"deu.traineddata",(false,true)=>"eng.traineddata",_=>"eng.traineddata or deu.traineddata"};
-                        ui.label(format!("To enable the missing language, install {needed} or choose its folder in OCR setup.")).on_hover_text(info.path.display().to_string());
+                let installed = probe.answer.as_ref().and_then(|result| result.as_ref().ok());
+                if let Some(info) = installed {
+                    if !info.supports(s.language) {
+                        s.language = if info.english { "eng" } else { "deu" };
                     }
-                } else if let Some(Err(message))=&probe.answer {
-                    ui.colored_label(ui.visuals().error_fg_color,message);
-                } else {ui.label("Checking installed languages…");}
-                ui.horizontal_wrapped(|ui|{
+                    if !(info.english && info.german) {
+                        let needed = match (info.english, info.german) {
+                            (true, false) => "deu.traineddata",
+                            (false, true) => "eng.traineddata",
+                            _ => "eng.traineddata or deu.traineddata",
+                        };
+                        ui.label(format!("To enable the missing language, install {needed} or choose its folder in OCR setup."))
+                            .on_hover_text(info.path.display().to_string());
+                    }
+                } else if let Some(Err(message)) = &probe.answer {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                } else {
+                    ui.label("Checking installed languages…");
+                }
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Language");
-                    for (code,label) in [("eng","English"),("deu","German"),("eng+deu","English + German")] {
-                        ui.add_enabled_ui(installed.is_some_and(|i|i.supports(code)),|ui|ui.radio_value(&mut s.language,code,label));
+                    for (code, label) in [("eng", "English"), ("deu", "German"), ("eng+deu", "English + German")] {
+                        ui.add_enabled_ui(installed.is_some_and(|info| info.supports(code)), |ui| {
+                            ui.radio_value(&mut s.language, code, label)
+                        });
                     }
                 });
-                let available=installed.is_some_and(|i|i.supports(s.language));
-                if !available || installed.is_some_and(|i|!(i.english && i.german)) {recheck=ui.small_button("Check again").clicked();}
-                if let Err(e)=options.ocr_setup(ui){ui.colored_label(ui.visuals().error_fg_color,e.to_string());}
-                let available=available && probe.config==options.ocr && !recheck;
-                if recheck {s.probe=None;}
-                ui.checkbox(&mut s.include_embedded,"Use OCR on pages with embedded text")
-                    .on_hover_text("Use recognized words for Find, selection and export on these pages. Switch back from Extract.");
-                if s.last < s.first {
-                    ui.label("The end must follow the start.");
+                let language_ready = installed.is_some_and(|info| info.supports(s.language));
+                let recheck = installed.is_none_or(|info| !(info.english && info.german))
+                    && ui.small_button("Check again").clicked();
+                if let Err(e) = options.ocr_setup(ui) {
+                    ui.colored_label(ui.visuals().error_fg_color, e.to_string());
                 }
+                let available = language_ready && probe.config == options.ocr && !recheck;
+                if recheck {
+                    s.probe = None;
+                }
+                ui.checkbox(&mut s.include_embedded, "Use OCR on pages with embedded text")
+                    .on_hover_text("Use recognized words for Find, selection and export on these pages. Switch back from Extract.");
                 ui.horizontal(|ui| {
-                    start = ui
-                        .add_enabled(available && s.last >= s.first, egui::Button::new("Recognize"))
-                        .clicked();
+                    if ui.add_enabled(available && bounds.is_some(), egui::Button::new("Recognize")).clicked() {
+                        start = bounds;
+                    }
                     cancel = ui.button("Cancel").clicked();
                 });
             });
-            if start {
+            if let Some(bounds) = start {
                 let setup = self.setup.take().unwrap();
                 self.language = Some(setup.language);
-                self.start(ctx, setup, pages.clone(), options.ocr.clone());
+                self.start(ctx, setup, bounds, pages.clone(), options.ocr.clone());
             } else if cancel || modal.should_close() {
                 self.setup = None;
             }

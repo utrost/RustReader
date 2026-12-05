@@ -64,6 +64,26 @@ pub fn write_range(
     Ok(())
 }
 
+/// Include the spine chapter and a more specific section or page when the book provides one.
+fn chapter_reference(number: usize, title: &str, detail: &str) -> String {
+    let chapter = format!("Chapter {number}");
+    let title = title.trim();
+    let mut label = if title.is_empty() || title == chapter {
+        chapter.clone()
+    } else {
+        format!("{chapter} · {title}")
+    };
+    let detail = [title, chapter.as_str()]
+        .into_iter()
+        .find_map(|heading| detail.strip_prefix(heading)?.strip_prefix(" · "))
+        .unwrap_or(detail);
+    if !detail.is_empty() {
+        label.push_str(" · ");
+        label.push_str(detail);
+    }
+    label
+}
+
 /// A selectable excerpt keeps location changes as UTF-8 byte offsets into the combined text.
 #[derive(Default)]
 pub struct Passage {
@@ -103,16 +123,12 @@ impl Passage {
     }
     pub fn push_chapter(&mut self, book: &Epub, index: usize) -> Result<()> {
         let chapter = book.read_chapter(index, false)?;
-        let name = format!(
-            "Chapter {} · {}",
-            index + 1,
-            book.chapters
-                .get(index)
-                .ok_or("Chapter is outside this EPUB")?
-                .1
-        );
+        let (_, title) = book
+            .chapters
+            .get(index)
+            .ok_or("Chapter is outside this EPUB")?;
         if chapter.image_only || chapter.text.trim().is_empty() {
-            self.skipped.push(name);
+            self.skipped.push(chapter_reference(index + 1, title, ""));
             return Ok(());
         }
         let base = self.append(&chapter.text)?;
@@ -138,7 +154,7 @@ impl Passage {
             let detail = chapter
                 .locations
                 .location(offset, offset + 1, None, paragraph);
-            let label = format!("{name} · {detail}");
+            let label = chapter_reference(index + 1, title, &detail);
             if self.anchors.last().is_none_or(|(_, last)| last != &label) {
                 self.anchors.push((base + offset, label));
             }
@@ -170,6 +186,23 @@ impl Passage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chapter_references_use_each_heading_once_and_distinguish_subsections() {
+        assert_eq!(
+            chapter_reference(1, "The garden", "The garden · p. iv"),
+            "Chapter 1 · The garden · p. iv"
+        );
+        assert_eq!(
+            chapter_reference(2, "Chapter 2", "Chapter 2 · para. 3"),
+            "Chapter 2 · para. 3"
+        );
+        assert_eq!(
+            chapter_reference(1, "Field", "Field notes · p. 6"),
+            "Chapter 1 · Field · Field notes · p. 6"
+        );
+        assert_eq!(chapter_reference(3, "", ""), "Chapter 3");
+    }
+
     #[test]
     fn blank_sections_are_reported_without_entering_the_quotation() {
         let mut p = Passage::default();

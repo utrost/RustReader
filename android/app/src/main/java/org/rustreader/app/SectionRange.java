@@ -3,6 +3,7 @@ package org.rustreader.app;
 import android.content.Context;
 import android.text.InputType;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 
 /** Inclusive, one-based range of physical pages or spine chapters. */
@@ -26,6 +27,16 @@ final class SectionRange extends LinearLayout {
     setPadding(pad, pad / 2, pad, 0);
     first = field("From", from);
     last = field("Through", through);
+    first.setNextFocusForwardId(last.getId());
+    int embedded = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+    first.setImeOptions(embedded | EditorInfo.IME_ACTION_NEXT);
+    last.setImeOptions(embedded | EditorInfo.IME_ACTION_DONE);
+  }
+
+  ScrollView scrollable() {
+    ScrollView scroll = new ScrollView(getContext());
+    scroll.addView(this);
+    return scroll;
   }
 
   private EditText field(String label, int n) {

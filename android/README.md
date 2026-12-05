@@ -6,9 +6,13 @@ Install the signed APK from [GitHub Releases](https://github.com/utrost/RustRead
 
 Tap **Find** in an EPUB or PDF. Choose **Find in book** on selected text to look for the phrase throughout the book. In the keyboard passage selector, **Ctrl+F** does the same. The toolbar keeps **More** visible when the window narrows or the system font grows. Open **More** for actions that no longer fit, including **Book details** and **Appearance**. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
 
-In the development build, two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** step through the results while reading. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
+In the development build, two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** open the next or previous match from the reading page or the Find dialog. When you reopen Find, **Current match** identifies the last result you visited. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
 
 A plain phrase can cross line breaks and find words split by a line-end hyphen. Open **Find → Options** for **Match case**, **Whole words**, or an inclusive range of physical PDF pages or EPUB chapters. **This page** or **This chapter** searches only the current section. F3 wraps within the selected range. Choose **Entire book** to expand the search again. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. If Find encounters pages without searchable text, tap **Recognize scanned pages**. The proposed range covers the missing pages found by that search. Choose English, German or both. Find refreshes the same query when recognition finishes. You can also start recognition from **Extract**.
+
+The **Copy** button beside a Find result copies the exact match, its EPUB paragraph or its PDF lines, including a source reference when enabled. Within Find, **Ctrl+Shift+C** copies the current match.
+
+In Find, **Saved → Save current search** keeps the query, filters and section range for this book. Select a saved query to rerun it. Each entry has a **Remove** action.
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.
 
@@ -17,6 +21,8 @@ Use **More → Bookmarks** to add, name, revisit or remove a place. In a spread 
 In an EPUB, **Aa** controls type size, font, line spacing, margins and appearance. Changes apply to the open book. **Set as device defaults** applies these choices to books that inherit them. **Use device defaults** clears the current book’s overrides. For a PDF or comic use **More → Reading options → Appearance**. High contrast is the starting appearance on devices identifying themselves as BOOX or Onyx.
 
 Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag between two words on a page. Development builds also accept a drag across both pages of a spread, in either direction, on embedded or previously recognized text. A saved highlight reappears on both pages. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
+
+To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.
 
 Enable **More → Reading options → Copy with source reference** to append the available title, authors, ISBN and location when copying selected EPUB or PDF text. The preference is off by default and applies across books. EPUB references use publisher page numbers when supplied and otherwise include the chapter and paragraph. PDF references use the selected page’s printed label or file page and the nearest preceding outline heading.
 
@@ -128,9 +134,15 @@ Press **F6** to switch between the page and the toolbar. Tab visits controls, Le
 **Ctrl+Shift+E** opens the range picker for EPUB chapters or PDF pages. Enter the first and last section. Longer exports show the current section and offer **Cancel**. **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
 
 
+## Copy or export a range
+
+Open **Extract → Select or export pages** in a PDF, or **Select or export chapters** in an EPUB. Enter the first and last section. **Select passage** opens the combined text and identifies any sections without selectable words. Choose **Copy entire range** to copy everything shown with a single optional source reference. For a shorter quotation, select its text and choose **Copy**. **Save text** writes the full range to a UTF-8 file. For a longer range, choose **Keep reading** to return to the book during preparation. **Extract → Text preparation progress** reopens the progress and its Cancel action.
+
 ## Edit metadata in the development build
 
-Open **Book details → Edit metadata**. Expand **Contributors** to edit an individual credit or add a creator or contributor. In an EPUB you can add an editor or translator with its role. Expand **Languages** or **Subjects** to add, change or remove individual entries. Cancelling the system save picker brings you back to your draft. **Filename format** switches between title-first, author-first and title-only previews. **Save edited copy** opens the Android file picker. A writable provider that supports renaming also offers **Rename open file**. If the provider changes the document URI, select the renamed book when prompted to retain access after a restart.
+Open **Book details → Edit metadata**. Expand **Contributors** to edit an individual credit or add a creator or contributor. In an EPUB you can add an editor or translator with its role. Expand **Languages** or **Subjects** to add, change or remove individual entries. Cancelling the system save picker brings you back to your draft. **Filename format** switches between title-first, author-first and title-only previews. **Copy filename** copies the exact name and extension, including on read-only providers. **Save edited copy** opens the Android file picker. A writable provider that supports renaming also offers **Rename open file**. If the provider changes the document URI, select the renamed book when prompted to retain access after a restart.
+
+In **Book details → Edit metadata**, **Review changes** shows previous and new values, including additions, removals and matching PDF author fields that update together. **Back to editing** keeps the draft open.
 
 ## Crop a PDF page in the development build
 
@@ -138,23 +150,15 @@ Tap **Extract**, choose the physical page if a spread is open, and choose **Sele
 
 <img src="../docs/screenshots/android-region.png" width="370" alt="Android crop dialog with a rectangle around a diagram, editable percentage bounds, and image and text actions">
 
-The **Copy** button beside a Find result copies the exact match, its EPUB paragraph or its PDF lines, including a source reference when enabled.
-
-In Find, **Saved → Save current search** keeps the query, filters and section range for this book. Select a saved query to rerun it. Each entry has a **Remove** action.
-
-In **Book details → Edit metadata**, **Review changes** shows previous and new values, including additions, removals and matching PDF author fields that update together. **Back to editing** keeps the draft open.
-
-## Offline OCR in the development build
-
-To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.
-
-The separate device benchmark kit includes a clipboard recipient. Copy a PDF region as an image, launch the recipient with the command below, then tap **Paste RustReader image**. It displays the decoded PNG and its pixel dimensions so you can check the crop on a tablet.
+The separate device benchmark kit includes a clipboard recipient. Launch the recipient after copying a crop or quotation. **Paste RustReader image** shows the PNG and its dimensions. **Paste book passage** displays the text exactly as the other app received it, including any source reference.
 
 ```sh
 adb shell am start -n org.rustreader.benchmark/org.rustreader.app.PasteImage
 ```
 
 In the PDF crop preview, drag to draw a new rectangle, move its center handle or resize from any edge or corner. With a hardware keyboard, Tab to the preview and press Enter. Arrow keys move the crop by one percentage point and Shift+arrows resize it. The four percentage fields remain available for exact bounds.
+
+## Offline OCR in the development build
 
 Open **Extract content → Recognize scanned pages**, choose the physical page range and select English, German or both. The current page is selected initially. **Keep reading** lets recognition continue while the book is open. Find highlights the recognized words, and saved pages remain searchable after a process restart for the same file revision. Closing the document cancels the job. The app copies the chosen language model to private storage on first use. For a page with a selectable header and a scanned body, turn on **Use OCR on pages with embedded text**. Find, selection and text export use the recognized words on that page. Switch back from **Extract → Use embedded text for this page**. Both text sources stay available when you reopen the same PDF.
 

@@ -405,7 +405,7 @@ final class PdfTools implements Closeable {
                       : "Use recognized text for this page";
             items[items.length - 3] = "Recognize scanned pages…";
             items[items.length - 2] = "Select rectangular region…";
-            items[items.length - 1] = "Select or export pages…";
+            items[items.length - 1] = export.rangeAction(true);
             post(
                 token,
                 () ->

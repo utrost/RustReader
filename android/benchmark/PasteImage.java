@@ -11,7 +11,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** Device-kit clipboard recipient for checking a copied PDF region across app boundaries. */
+/** Device-kit clipboard recipient for checking quotations and PDF crops across apps. */
 public final class PasteImage extends Activity {
   @Override
   public void onCreate(Bundle state) {
@@ -30,12 +30,25 @@ public final class PasteImage extends Activity {
     Button paste = new Button(this);
     paste.setText("Paste RustReader image");
     layout.addView(paste);
+    Button pasteText = new Button(this);
+    pasteText.setText("Paste book passage");
+    layout.addView(pasteText);
     TextView size = new TextView(this);
-    layout.addView(size);
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(size);
+    layout.addView(scroll);
     ImageView preview = new ImageView(this);
     preview.setAdjustViewBounds(true);
     layout.addView(preview);
     setContentView(layout);
+    pasteText.setOnClickListener(
+        v -> {
+          preview.setImageDrawable(null);
+          ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+          CharSequence text =
+              clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+          size.setText(text == null ? "Copy a book passage first." : text);
+        });
     paste.setOnClickListener(
         v -> {
           try {

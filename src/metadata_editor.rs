@@ -472,7 +472,13 @@ impl Editor {
                 });
                 let mut occupied = false;
                 if let Ok(name) = &suggested {
-                    ui.strong("Suggested filename");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("Suggested filename");
+                        if ui.small_button("Copy filename").clicked() {
+                            ui.ctx().copy_text(name.clone());
+                            self.message = "Filename copied".into();
+                        }
+                    });
                     ui.label(name);
                     occupied = DestinationCheck::show(
                         &mut self.destination,

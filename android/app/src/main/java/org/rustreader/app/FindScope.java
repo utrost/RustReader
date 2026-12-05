@@ -117,6 +117,7 @@ final class FindScope {
                       apply.update(caseBox.isChecked(), wordBox.isChecked(), scope);
                     }));
     dialog.show();
+    ReadingWindow.fitDialog(activity, dialog);
   }
 
   private static RadioButton choice(RadioGroup group, String label) {

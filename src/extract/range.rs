@@ -125,16 +125,21 @@ impl Picker {
                         passage.skipped.join(", ")
                     ));
                 }
-                if crate::page_actions::copy_selection(
+                let copy_selection = crate::page_actions::copy_selection(
                     ui,
                     &passage.text,
                     &mut self.focus,
                     &mut self.selection,
-                ) {
-                    if let Some(quote) = passage.text.get(self.selection.clone()) {
-                        let source = with_source
-                            .then(|| passage.reference(self.selection.clone()))
-                            .flatten();
+                );
+                let copy_range = ui.button("Copy entire range").clicked();
+                if copy_selection || copy_range {
+                    let range = if copy_range {
+                        0..passage.text.len()
+                    } else {
+                        self.selection.clone()
+                    };
+                    if let Some(quote) = passage.text.get(range.clone()) {
+                        let source = with_source.then(|| passage.reference(range)).flatten();
                         ctx.copy_text(match source {
                             Some(s) => format!("{quote}\n\n— {s}"),
                             None => quote.to_string(),
