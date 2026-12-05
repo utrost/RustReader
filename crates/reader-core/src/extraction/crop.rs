@@ -24,11 +24,11 @@ pub fn raster_size([w, h]: Point, edge: u16) -> crate::Result<[i32; 2]> {
     if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. || edge == 0 {
         return Err("Invalid PDF page dimensions".into());
     }
-    let scale = f32::from(edge) / w.max(h);
-    Ok([
-        (w * scale).round().max(1.) as i32,
-        (h * scale).round().max(1.) as i32,
-    ])
+    let longest = f64::from(w.max(h));
+    Ok([w, h].map(|side| {
+        let pixels = f64::from(side) / longest * f64::from(edge);
+        pixels.round().max(1.) as i32
+    }))
 }
 
 /// Include every source pixel touched by the crop, including fractional edge pixels.
@@ -104,6 +104,18 @@ mod tests {
         );
     }
     #[test]
+    fn raster_dimensions_follow_aspect_ratio_at_any_page_scale() {
+        for scale in [1.0e-36, 1., 1.0e30] {
+            assert_eq!(
+                raster_size([scale, 2. * scale], 4096).unwrap(),
+                [2048, 4096]
+            );
+            assert_eq!(raster_size([2. * scale, scale], 1024).unwrap(), [1024, 512]);
+        }
+        assert_eq!(raster_size([0.1, 2000.], 2048).unwrap(), [1, 2048]);
+        assert!(raster_size([f32::NAN, 1.], 2048).is_err());
+    }
+    #[test]
     fn drags_use_the_nearest_handle_and_preserve_dimensions_at_boundaries() {
         let b = [0.1, 0.2, 0.6, 0.8];
         let r = [0.025, 0.050];
@@ -116,7 +128,7 @@ mod tests {
         let top = [0.352, 0.218];
         assert_eq!(hit(b, top, r), Some([0, -1]));
         near(
-            adjust(b, top, [0.2, 0.318], hit(b, top, r)),
+            adjust(b, top, [0.2, top[1] + 0.1], hit(b, top, r)),
             [0.1, 0.3, 0.6, 0.8],
         );
         near(

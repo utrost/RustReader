@@ -98,9 +98,9 @@ final class PdfRegion {
             return;
           }
           int edge = edges[resolution[0]];
-          float scale = edge / Math.max(points[0], points[1]);
-          int w = Math.max(1, Math.round(points[0] * scale)),
-              h = Math.max(1, Math.round(points[1] * scale));
+          double longest = Math.max(points[0], points[1]);
+          int w = (int) Math.max(1, Math.round(points[0] / longest * edge)),
+              h = (int) Math.max(1, Math.round(points[1] / longest * edge));
           int width = (int) Math.ceil(b[2] * w) - (int) Math.floor(b[0] * w);
           int height = (int) Math.ceil(b[3] * h) - (int) Math.floor(b[1] * h);
           output.setText(width + " × " + height + " px");
