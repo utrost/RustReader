@@ -8,12 +8,15 @@ import android.widget.Toast;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.function.Consumer;
 
 // Hold the export outside the Activity bundle while the system file picker is open.
 final class FileExport {
   static final int REQUEST = 42;
   private final Activity activity;
   private File pending;
+  private Uri editedSource;
+  private Consumer<Boolean> completion;
   private boolean preparing;
   private RangeProgress rangeProgress;
   private static final java.util.concurrent.Executor RANGE_WORKER =
@@ -34,12 +37,18 @@ final class FileExport {
     if (name != null
         && name.equals(new File(name).getName())
         && (name.startsWith("notes-") && name.endsWith(".md")
-            || name.startsWith("extract-") && name.endsWith(".tmp")))
+            || name.startsWith("extract-") && name.endsWith(".tmp"))) {
       pending = new File(activity.getCacheDir(), name);
+      String protectedUri = state.getString("editedSource");
+      if (protectedUri != null) editedSource = Uri.parse(protectedUri);
+    }
   }
 
   void save(Bundle state) {
-    if (pending != null) state.putString("notesExport", pending.getName());
+    if (pending != null) {
+      state.putString("notesExport", pending.getName());
+      if (editedSource != null) state.putString("editedSource", editedSource.toString());
+    }
   }
 
   void start(String filename, String markdown) {
@@ -214,6 +223,30 @@ final class FileExport {
     extract(worker, basename, source, null);
   }
 
+  void editedCopy(
+      java.util.concurrent.Executor worker,
+      String basename,
+      Uri original,
+      Source source,
+      Consumer<Boolean> done) {
+    if (preparing || pending != null || rangeProgress != null) {
+      Toast.makeText(activity, "Another export is in progress.", Toast.LENGTH_SHORT).show();
+      done.accept(false);
+      return;
+    }
+    editedSource = original;
+    completion = done;
+    extract(worker, basename, source);
+  }
+
+  private void complete(boolean saved) {
+    preparing = false;
+    editedSource = null;
+    Consumer<Boolean> notify = completion;
+    completion = null;
+    if (notify != null && !activity.isDestroyed() && !activity.isFinishing()) notify.accept(saved);
+  }
+
   private void extract(
       java.util.concurrent.Executor worker,
       String basename,
@@ -239,22 +272,24 @@ final class FileExport {
                       || activity.isDestroyed()
                       || activity.isFinishing()) {
                     ready.delete();
+                    complete(false);
                     return;
                   }
                   pending = ready;
                   try {
                     choose(basename + "." + ext, mime == null ? "application/octet-stream" : mime);
-                  } catch (android.content.ActivityNotFoundException e) {
+                  } catch (android.content.ActivityNotFoundException | SecurityException e) {
                     ready.delete();
                     pending = null;
+                    complete(false);
                     Toast.makeText(activity, "No file picker available", Toast.LENGTH_LONG).show();
                   }
                 });
-          } catch (IOException e) {
+          } catch (IOException | SecurityException e) {
             if (file != null) file.delete();
             activity.runOnUiThread(
                 () -> {
-                  preparing = false;
+                  complete(false);
                   if ((progress == null || finishRange(progress)) && !activity.isDestroyed())
                     Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
                 });
@@ -262,20 +297,24 @@ final class FileExport {
         });
   }
 
-  void finish(Uri destination, Uri source) {
+  void finish(Uri destination, Uri openBook) {
+    Uri source = editedSource == null ? openBook : editedSource;
     File file = pending;
     pending = null;
     if (file == null) return;
     if (source != null && source.equals(destination)) {
       file.delete();
+      complete(false);
       Toast.makeText(activity, "Choose a different file from the open book", Toast.LENGTH_LONG)
           .show();
       return;
     }
     if (destination == null) {
       file.delete();
+      complete(false);
       return;
     }
+    preparing = true;
     new Thread(
             () -> {
               try {
@@ -287,14 +326,15 @@ final class FileExport {
                   if (out == null) throw new IOException("Destination is unavailable");
                   Files.copy(file.toPath(), out);
                 }
+                activity.runOnUiThread(() -> complete(true));
               } catch (IOException | SecurityException e) {
                 activity.runOnUiThread(
-                    () ->
-                        Toast.makeText(
-                                activity,
-                                "Could not save file: " + e.getMessage(),
-                                Toast.LENGTH_LONG)
-                            .show());
+                    () -> {
+                      complete(false);
+                      Toast.makeText(
+                              activity, "Could not save file: " + e.getMessage(), Toast.LENGTH_LONG)
+                          .show();
+                    });
               } finally {
                 file.delete();
               }

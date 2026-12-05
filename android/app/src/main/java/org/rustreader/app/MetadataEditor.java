@@ -112,10 +112,24 @@ final class MetadataEditor {
     Button rename = new Button(activity);
     rename.setText("Rename open file");
     if (canRename) form.addView(rename);
+    LinearLayout panel = new LinearLayout(activity);
+    panel.setOrientation(LinearLayout.VERTICAL);
+    panel.addView(scroll);
+    LinearLayout progress = new LinearLayout(activity);
+    progress.setPadding(pad, pad, pad, pad);
+    progress.setGravity(android.view.Gravity.CENTER_VERTICAL);
+    progress.addView(new ProgressBar(activity), pad * 2, pad * 2);
+    TextView saving = new TextView(activity);
+    saving.setPadding(pad, 0, 0, 0);
+    saving.setText("Saving edited copy…");
+    saving.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    progress.addView(saving);
+    panel.addView(progress);
+    progress.setVisibility(View.GONE);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Edit metadata")
-            .setView(scroll)
+            .setView(panel)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save edited copy…", null)
             .create();
@@ -250,16 +264,35 @@ final class MetadataEditor {
                 String changed = credits.metadata(inputs);
                 try {
                   String name = Native.metadataFilename(pdf, old, changed, order[0]);
-                  dialog.dismiss();
-                  export.extract(
+                  scroll.setVisibility(View.GONE);
+                  progress.setVisibility(View.VISIBLE);
+                  dialog.setCancelable(false);
+                  save.setEnabled(false);
+                  Button cancel = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+                  cancel.setEnabled(false);
+                  export.editedCopy(
                       worker,
                       name.substring(0, name.lastIndexOf('.')),
+                      source,
                       file -> {
                         try (ParcelFileDescriptor fd =
                             DocumentAccess.open(activity, source, false)) {
                           Native.saveEditedBook(
                               fd.getFd(), pdf, old, changed, file.getAbsolutePath());
                           return pdf ? "pdf" : "epub";
+                        }
+                      },
+                      saved -> {
+                        if (saved) {
+                          dialog.dismiss();
+                          Toast.makeText(activity, "Saved edited copy", Toast.LENGTH_SHORT).show();
+                        } else {
+                          progress.setVisibility(View.GONE);
+                          scroll.setVisibility(View.VISIBLE);
+                          cancel.setEnabled(true);
+                          dialog.setCancelable(true);
+                          dialog.setCanceledOnTouchOutside(true);
+                          update.run();
                         }
                       });
                 } catch (IOException e) {
