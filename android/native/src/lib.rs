@@ -3,7 +3,7 @@ mod search;
 use jni::sys::jbyteArray;
 use jni::{
     objects::{JClass, JIntArray},
-    sys::{jint, jintArray, jlong, jstring},
+    sys::{jboolean, jint, jintArray, jlong, jstring},
     JNIEnv,
 };
 use reader_core::{comic::Comic, Epub};
@@ -329,6 +329,23 @@ impl PdfBook {
     }
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_needsOcr(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    language: jni::objects::JString,
+) -> jboolean {
+    let result = (|| {
+        let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
+        let book = pdf_book(id)?;
+        let page = index as usize;
+        Ok((book.doc.search_text(page)?.trim().is_empty()
+            && book.ocr.get(page).is_none_or(|p| p.language != lang)) as jboolean)
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_storeOcr(
     mut env: JNIEnv,
     _: JClass,
@@ -406,6 +423,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
     _: JClass,
     id: jlong,
     page: jint,
+    end: jint,
     filename: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
@@ -413,7 +431,18 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
         let doc = pdf(id)?;
         let page = usize::try_from(page).map_err(|e| e.to_string())?;
         let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
-        let location = reader_core::citation::pdf_location(page, &label, doc.contents());
+        let last = usize::try_from(end).map_err(|e| e.to_string())?;
+        let last_label = if page != last {
+            doc.page_info(last)?.label
+        } else {
+            String::new()
+        };
+        let location = reader_core::citation::pdf_span(
+            page,
+            &label,
+            (page != last).then_some((last, last_label.as_str())),
+            doc.contents(),
+        );
         let book = reader_core::citation::bibliography(doc.details(), &filename, true);
         env.new_string(format!("{book} · {location}"))
             .map(|s| s.into_raw())
@@ -636,14 +665,29 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSelect(
     index: jint,
     x: f32,
     y: f32,
+    last: jint,
     end_x: f32,
     end_y: f32,
 ) -> jstring {
-    let result = pdf(id)
-        .and_then(|book| book.select(index as usize, [x, y], [end_x, end_y]))
+    let result = pdf_book(id)
+        .and_then(|book| {
+            book.doc.select_spread(
+                (index as usize, [x, y]),
+                (last as usize, [end_x, end_y]),
+                &book.ocr,
+            )
+        })
         .and_then(|selection| {
             let value = selection
-                .map(|s| serde_json::json!([s.text, s.boxes]))
+                .map(|s| {
+                    let mut quote = s.first.text;
+                    let next = s.second.map(|part| {
+                        quote.push('\n');
+                        quote.push_str(&part.text);
+                        part.boxes
+                    });
+                    serde_json::json!([s.first_page, quote, s.first.boxes, next])
+                })
                 .unwrap_or(serde_json::Value::Null);
             env.new_string(value.to_string())
                 .map(|v| v.into_raw())

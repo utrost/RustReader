@@ -1,11 +1,11 @@
 //! File-backed PDF text, rendering and navigation for the desktop and Android readers.
+pub mod editing;
 mod extraction;
 mod input;
 mod metadata;
-mod record;
-pub mod editing;
 mod navigation;
 mod outline;
+mod record;
 mod search;
 pub use navigation::{Destination, PageInfo};
 use pdfium_render::prelude::*;
@@ -63,6 +63,12 @@ pub struct Raster {
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
+}
+
+pub struct SpreadSelection {
+    pub first_page: usize,
+    pub first: Selection,
+    pub second: Option<Selection>,
 }
 
 impl Document {
@@ -247,10 +253,62 @@ impl Document {
 
     /// The endpoints are relative to the rendered page, including its intrinsic rotation.
     pub fn select(&self, index: usize, from: [f32; 2], to: [f32; 2]) -> Result<Option<Selection>> {
+        self.select_part(index, Some(from), Some(to), None)
+    }
+
+    /// The physical document order determines the quote even for a backwards drag or RTL layout.
+    pub fn select_spread(
+        &self,
+        start: (usize, [f32; 2]),
+        end: (usize, [f32; 2]),
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<Option<SpreadSelection>> {
+        let ((first, from), (last, to)) = if start.0 <= end.0 {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if last - first > 1 {
+            return Err("Selection must begin and end on the same spread.".into());
+        }
+        let one_page = first == last;
+        let Some(leading) =
+            self.select_part(first, Some(from), one_page.then_some(to), Some(ocr))?
+        else {
+            return Ok(None);
+        };
+        let trailing = if one_page {
+            None
+        } else {
+            let Some(part) = self.select_part(last, None, Some(to), Some(ocr))? else {
+                return Ok(None);
+            };
+            Some(part)
+        };
+        Ok(Some(SpreadSelection {
+            first_page: first,
+            first: leading,
+            second: trailing,
+        }))
+    }
+
+    fn select_part(
+        &self,
+        index: usize,
+        from: Option<[f32; 2]>,
+        to: Option<[f32; 2]>,
+        ocr: Option<&reader_core::ocr::Pages>,
+    ) -> Result<Option<Selection>> {
         let page = self.page(index)?;
         let text = page.text().map_err(|e| e.to_string())?;
         if text.is_empty() {
-            return Ok(None);
+            let recognized = ocr.and_then(|pages| pages.get(index));
+            return Ok(recognized.and_then(|p| {
+                p.selected_words(from, to).map(|(text, boxes)| Selection {
+                    text: text.to_owned(),
+                    boxes,
+                })
+            }));
         }
         let chars = text.chars();
         let (config, width, height) = Self::coordinates(&page);
@@ -270,7 +328,15 @@ impl Document {
                 .get_char_near_point(x, tolerance, y, tolerance)
                 .map(|c| c.index()))
         };
-        let (Some(a), Some(b)) = (hit(from)?, hit(to)?) else {
+        let a = match from {
+            Some(p) => hit(p)?,
+            None => Some(0),
+        };
+        let b = match to {
+            Some(p) => hit(p)?,
+            None => chars.len().checked_sub(1),
+        };
+        let (Some(a), Some(b)) = (a, b) else {
             return Ok(None);
         };
         let (start, end) = (a.min(b), a.max(b));

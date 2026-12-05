@@ -8,6 +8,8 @@ final class SpreadView extends View {
   private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
   private final RectF rect = new RectF(), box = new RectF();
   private final Paint marker = new Paint();
+  private final Paint selectionOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
+  private final RectF selectionPage = new RectF();
   private final Paint annotation = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final android.util.SparseArray<java.util.List<float[]>> highlights =
       new android.util.SparseArray<>();
@@ -16,7 +18,7 @@ final class SpreadView extends View {
   private boolean regionMode;
   private float[] selectionStart;
   private float dragX, dragY, downX, downY;
-  private float[] boxes = {};
+  private float[] boxes = {}, facingBoxes = {};
   private int first, markedPage = -1;
   private boolean reveal;
   private final Paint unavailable = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -41,7 +43,7 @@ final class SpreadView extends View {
 
     void pageTap(int page, float[] point, Runnable miss);
 
-    void selectText(int page, float[] from, float[] to);
+    void selectText(int page, float[] from, int last, float[] to);
 
     void selectRegion(int page, float[] bounds);
 
@@ -59,6 +61,9 @@ final class SpreadView extends View {
     unavailable.setTextSize(15 * getResources().getDisplayMetrics().scaledDensity);
     unavailable.setTextAlign(Paint.Align.CENTER);
     marker.setColor(0x70ffc11f);
+    selectionOutline.setStyle(Paint.Style.STROKE);
+    selectionOutline.setStrokeWidth(2 * getResources().getDisplayMetrics().density);
+    selectionOutline.setColor(0xff174f72);
     annotation.setColor(0x66aed13b);
     setBackgroundColor(0xffdeded8);
     pinch =
@@ -218,17 +223,21 @@ final class SpreadView extends View {
   void highlights(java.util.List<Bookmarks.Entry> entries) {
     highlights.clear();
     for (Bookmarks.Entry entry : entries) {
-      org.json.JSONArray bounds = entry.place.optJSONArray(1);
-      if (bounds == null) continue;
       int page = entry.place.optInt(0);
-      java.util.List<float[]> values = highlights.get(page);
-      if (values == null) {
-        values = new java.util.ArrayList<>();
-        highlights.put(page, values);
-      }
-      values.add(rectangles(bounds));
+      addHighlight(page, entry.place.optJSONArray(1));
+      addHighlight(page + 1, entry.place.optJSONArray(2));
     }
     invalidate();
+  }
+
+  private void addHighlight(int page, org.json.JSONArray bounds) {
+    if (bounds == null) return;
+    java.util.List<float[]> values = highlights.get(page);
+    if (values == null) {
+      values = new java.util.ArrayList<>();
+      highlights.put(page, values);
+    }
+    values.add(rectangles(bounds));
   }
 
   static float[] rectangles(org.json.JSONArray bounds) {
@@ -251,6 +260,10 @@ final class SpreadView extends View {
     invalidate();
   }
 
+  boolean isSelecting() {
+    return selecting;
+  }
+
   void drawRegion() {
     selectText(true);
     regionMode = true;
@@ -261,13 +274,13 @@ final class SpreadView extends View {
     for (int slot = 0; slot < pages.length; slot++) {
       int i = indexAt(slot);
       float w = pages[i].width * scale, h = pages[i].height * scale;
-      if ((index < 0 || first + i == index)
-          && x >= l
-          && x <= l + w
-          && y >= top()
-          && y <= top() + h) {
+      boolean inside = x >= l && x <= l + w && y >= top() && y <= top() + h;
+      if (w > 0 && h > 0 && (index == first + i || (index < 0 && inside))) {
         selectedPage = first + i;
-        return new float[] {(x - l) / w, (y - top()) / h};
+        selectionPage.set(l, top(), l + w, top() + h);
+        return new float[] {
+          Math.max(0, Math.min(1, (x - l) / w)), Math.max(0, Math.min(1, (y - top()) / h))
+        };
       }
       l += w;
     }
@@ -287,12 +300,19 @@ final class SpreadView extends View {
         invalidate();
         break;
       case MotionEvent.ACTION_UP:
-        float[] end = point(selectedPage, e.getX(), e.getY());
+        int startPage = selectedPage;
+        float[] end = point(regionMode ? startPage : -1, e.getX(), e.getY());
         if (selectionStart != null && end != null) {
           if (regionMode) {
-            float[] bounds = { Math.min(end[0],selectionStart[0]), Math.min(end[1],selectionStart[1]), Math.max(end[0],selectionStart[0]), Math.max(end[1],selectionStart[1]) };
-            if(bounds[0]<bounds[2] && bounds[1]<bounds[3]) listener.selectRegion(selectedPage,bounds);
-          } else listener.selectText(selectedPage, selectionStart, end);
+            float[] bounds = {
+              Math.min(end[0], selectionStart[0]),
+              Math.min(end[1], selectionStart[1]),
+              Math.max(end[0], selectionStart[0]),
+              Math.max(end[1], selectionStart[1])
+            };
+            if (bounds[0] < bounds[2] && bounds[1] < bounds[3])
+              listener.selectRegion(selectedPage, bounds);
+          } else listener.selectText(startPage, selectionStart, selectedPage, end);
         }
         selectText(false);
         break;
@@ -324,6 +344,7 @@ final class SpreadView extends View {
   void clearMatch() {
     markedPage = -1;
     boxes = new float[0];
+    facingBoxes = new float[0];
     reveal = false;
     invalidate();
   }
@@ -331,9 +352,18 @@ final class SpreadView extends View {
   void highlight(int target, float[] rectangles) {
     markedPage = target;
     boxes = rectangles;
+    facingBoxes = new float[0];
     reveal = boxes.length >= 4;
     revealMatch();
     listener.moved();
+    invalidate();
+  }
+
+  void showSelection(int page, org.json.JSONArray bounds, org.json.JSONArray facing) {
+    markedPage = page;
+    boxes = rectangles(bounds);
+    facingBoxes = facing == null ? new float[0] : rectangles(facing);
+    reveal = false;
     invalidate();
   }
 
@@ -471,17 +501,29 @@ final class SpreadView extends View {
             canvas.drawRect(box, annotation);
           }
         }
-      if (index == markedPage) {
-        for (int i = 0; i + 3 < boxes.length; i += 4) {
-          setBox(i, left, top, rect.width(), rect.height());
+      float[] selected = index == markedPage ? boxes : facingBoxes;
+      if (index == markedPage || index == markedPage + 1) {
+        for (int i = 0; i + 3 < selected.length; i += 4) {
+          box.set(
+              left + selected[i] * rect.width(), top + selected[i + 1] * rect.height(),
+              left + selected[i + 2] * rect.width(), top + selected[i + 3] * rect.height());
           canvas.drawRect(box, marker);
         }
       }
       left = right;
     }
     if (selecting && selectionStart != null) {
-      if (regionMode) canvas.drawRect(Math.min(downX,dragX),Math.min(downY,dragY),Math.max(downX,dragX),Math.max(downY,dragY),marker);
-      else canvas.drawLine(downX, downY, dragX, dragY, marker);
+      if (regionMode) {
+        box.set(
+            Math.min(downX, dragX),
+            Math.min(downY, dragY),
+            Math.max(downX, dragX),
+            Math.max(downY, dragY));
+        if (box.intersect(selectionPage)) {
+          canvas.drawRect(box, marker);
+          canvas.drawRect(box, selectionOutline);
+        }
+      } else canvas.drawLine(downX, downY, dragX, dragY, selectionOutline);
     }
   }
 

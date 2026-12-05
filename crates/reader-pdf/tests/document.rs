@@ -52,6 +52,22 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     let image = pdf.render(0, 400).unwrap();
     assert_eq!((image.width, image.height), (300, 400));
     assert!(image.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+    let edge = |page, term| {
+        let [l, t, r, b] = pdf.match_bounds(page, term, 0).unwrap()[0];
+        [(l + r) * 0.5, (t + b) * 0.5]
+    };
+    let a = (0, edge(0, "night"));
+    let b = (1, edge(1, "Nordlicht"));
+    for (from, to) in [(a, b), (b, a)] {
+        let selected = pdf
+            .select_spread(from, to, &Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.first_page, 0);
+        assert!(selected.first.text.contains("sky"));
+        assert!(!selected.first.boxes.is_empty());
+        assert!(!selected.second.unwrap().boxes.is_empty());
+    }
     let rotated = pdf.render(2, 600).unwrap();
     let first = pdf.match_bounds(2, "comet", 0).unwrap();
     let second = pdf.match_bounds(2, "comet", 1).unwrap();

@@ -139,9 +139,9 @@ impl FixedPages {
     fn select(
         &mut self,
         engine: crate::book::Engine,
-        page: usize,
-        from: [f32; 2],
-        to: [f32; 2],
+        from: (usize, [f32; 2]),
+        to: (usize, [f32; 2]),
+        ocr: crate::search::OcrPages,
         ctx: &Context,
     ) {
         self.annotate_selection = None;
@@ -150,11 +150,18 @@ impl FixedPages {
             engine
                 .lock()
                 .map_err(|e| e.to_string())
-                .and_then(|doc| doc.select(page, from, to))
+                .and_then(|doc| doc.select_spread(from, to, &ocr))
                 .map(|selection| {
                     selection.map(|s| {
-                        let mut mark = Bookmark::quotation(Place::Page(page), s.text);
-                        mark.boxes = s.boxes;
+                        let mut quote = s.first.text;
+                        let facing = s.second.map(|part| {
+                            quote.push('\n');
+                            quote.push_str(&part.text);
+                            part.boxes
+                        });
+                        let mut mark = Bookmark::quotation(Place::Page(s.first_page), quote);
+                        mark.boxes = s.first.boxes;
+                        mark.facing_boxes = facing;
                         mark
                     })
                 })
@@ -281,6 +288,7 @@ impl FixedPages {
         pos: &mut Position,
         restore: &mut bool,
         marks: &Bookmarks,
+        ocr: &crate::search::OcrPages,
     ) -> Result<bool> {
         let visible = crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover);
         let ctx = ui.ctx();
@@ -288,7 +296,7 @@ impl FixedPages {
             self.selecting = None;
             self.selected = result?;
             if self.selected.is_none() {
-                return Err("No embedded text at those points. Start and end on a word.".into());
+                return Err("Start and end on a word. For scanned pages, use Recognize scanned pages first.".into());
             }
             self.select_text = false;
         }
@@ -391,6 +399,7 @@ impl FixedPages {
             *restore = false;
         }
         let mut selection = None;
+        let mut page_rects = Vec::with_capacity(2);
         let area = scroll.show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -405,6 +414,7 @@ impl FixedPages {
                     let i = visible.start + logical;
                     let size = sizes[logical];
                     let page = self.cache[&i].show(ui, size * scale, i + 1);
+                    page_rects.push((i, page));
                     if self.focus_page == Some(i) {
                         ui.scroll_to_rect(
                             egui::Rect::from_min_size(
@@ -431,25 +441,21 @@ impl FixedPages {
                         }
                     }
                     for entry in &marks.entries {
-                        if entry.bookmark.place == Place::Page(i) {
-                            for &b in &entry.bookmark.boxes {
-                                ui.painter().rect_filled(
-                                    screen_rect(b),
-                                    1.,
-                                    egui::Color32::from_rgba_unmultiplied(174, 209, 59, 90),
-                                );
-                            }
+                        for &bounds in entry.bookmark.page_boxes(i) {
+                            ui.painter().rect_filled(
+                                screen_rect(bounds),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(174, 209, 59, 80),
+                            );
                         }
                     }
                     if let Some(mark) = &self.selected {
-                        if mark.place == Place::Page(i) {
-                            for &b in &mark.boxes {
-                                ui.painter().rect_filled(
-                                    screen_rect(b),
-                                    1.,
-                                    egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
-                                );
-                            }
+                        for &bounds in mark.page_boxes(i) {
+                            ui.painter().rect_filled(
+                                screen_rect(bounds),
+                                1.,
+                                egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
+                            );
                         }
                     }
                     if self.select_text || self.draw_region {
@@ -511,7 +517,7 @@ impl FixedPages {
                                             self.draw_region = false;
                                         }
                                     } else {
-                                        selection = Some((i, normalized(from), normalized(to)));
+                                        selection = Some(((i, normalized(from)), to));
                                     }
                                     self.drag = None;
                                 }
@@ -538,9 +544,19 @@ impl FixedPages {
                 }
             });
         });
-        if let (Some((page, from, to)), Document::Pdf(pdf)) = (selection, doc) {
-            if let Some(engine) = &pdf.engine {
-                self.select(engine.clone(), page, from, to, ui.ctx());
+        if let (Some((from, end)), Document::Pdf(pdf)) = (selection, doc) {
+            if let Some((page, rect)) = page_rects.into_iter().find(|(_, rect)| rect.contains(end))
+            {
+                if let Some(engine) = &pdf.engine {
+                    let relative = (end - rect.min) / rect.size();
+                    self.select(
+                        engine.clone(),
+                        from,
+                        (page, [relative.x, relative.y]),
+                        ocr.clone(),
+                        ui.ctx(),
+                    );
+                }
             }
         }
         let offset = [area.state.offset.x, area.state.offset.y];

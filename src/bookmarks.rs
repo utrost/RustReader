@@ -28,6 +28,8 @@ pub struct Bookmark {
     pub reference: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing_boxes: Option<Vec<[f32; 4]>>,
 }
 
 impl Bookmark {
@@ -39,6 +41,7 @@ impl Bookmark {
             note: String::new(),
             reference: String::new(),
             boxes: Vec::new(),
+            facing_boxes: None,
         }
     }
 
@@ -54,6 +57,26 @@ impl Bookmark {
         Self {
             quote,
             ..Self::new(label, place)
+        }
+    }
+
+    pub fn page_boxes(&self, page: usize) -> &[[f32; 4]] {
+        let Place::Page(first) = self.place else {
+            return &[];
+        };
+        if page == first {
+            &self.boxes
+        } else if first.checked_add(1) == Some(page) {
+            self.facing_boxes.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        }
+    }
+
+    pub fn facing_page(&self) -> Option<usize> {
+        match self.place {
+            Place::Page(first) if self.facing_boxes.is_some() => first.checked_add(1),
+            _ => None,
         }
     }
 

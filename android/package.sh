@@ -14,6 +14,7 @@ jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$sdk" --output "$work/dex" "$work/classes.jar" "$work/ocr.jar"
 mkdir -p "$work/assets/notices"
 cp notices/*.txt ../packaging/notices/*.txt "$work/assets/notices/"
+cp -R ../packaging/notices/libjpeg-turbo "$work/assets/notices/"
 cp -R app/build/native-libs/. "$work/lib/"
 for pair in 'android-arm64 arm64-v8a' 'android-x64 x86_64'; do
     read -r target abi <<< "$pair"

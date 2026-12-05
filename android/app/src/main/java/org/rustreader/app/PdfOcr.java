@@ -143,7 +143,7 @@ final class PdfOcr {
                 if (progress != null && progress.isShowing())
                   progress.setMessage("Page " + current + " of " + last);
               });
-          if (first != last && !Native.pdfText(id, page).trim().isEmpty()) {
+          if (first != last && !Native.needsOcr(id, page, language)) {
             skipped++;
             continue;
           }

@@ -160,7 +160,7 @@ public final class FixedActivity extends Activity
                         view.selectText(true);
                         Toast.makeText(
                                 this,
-                                "Drag from the first to the last word on one page",
+                                "Drag from the first to the last word on the spread",
                                 Toast.LENGTH_LONG)
                             .show();
                         break;
@@ -442,13 +442,20 @@ public final class FixedActivity extends Activity
 
   @Override
   public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+    if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_ESCAPE
+        && view != null
+        && view.isSelecting()) {
+      if (event.getAction() == android.view.KeyEvent.ACTION_UP) view.selectText(false);
+      return true;
+    }
     if (window != null && window.key(event, document != null)) return true;
     return super.dispatchKeyEvent(event);
   }
 
   @Override
   public void onBackPressed() {
-    if (window != null && window.hidden()) window.toggle();
+    if (view != null && view.isSelecting()) view.selectText(false);
+    else if (window != null && window.hidden()) window.toggle();
     else if (!history.isEmpty()) back();
     else super.onBackPressed();
   }
@@ -573,8 +580,8 @@ public final class FixedActivity extends Activity
   }
 
   @Override
-  public void selectText(int page, float[] from, float[] to) {
-    if (tools != null) tools.select(page, from, to);
+  public void selectText(int page, float[] from, int last, float[] to) {
+    if (tools != null) tools.select(page, from, last, to);
   }
 
   private void drawRegion() {
@@ -587,19 +594,21 @@ public final class FixedActivity extends Activity
     if (tools != null) tools.region(page, bounds, document.name, export, this::drawRegion);
   }
 
-  void offerSelection(int page, String quote, org.json.JSONArray bounds) {
+  void offerSelection(
+      int page, String quote, org.json.JSONArray bounds, org.json.JSONArray facing) {
     if (page < position.start() || page >= position.end()) return;
-    view.highlight(page, SpreadView.rectangles(bounds));
+    view.showSelection(page, bounds, facing);
     new AlertDialog.Builder(this)
         .setTitle("Selected PDF text")
         .setMessage(quote)
         .setPositiveButton(
-            "Copy", (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds))
+            "Copy", (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing))
         .setNegativeButton(
             "Highlight",
-            (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds))
+            (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing))
         .setNeutralButton(
-            "Add note", (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds))
+            "Add note",
+            (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing))
         .setOnDismissListener(d -> view.clearMatch())
         .show();
   }
@@ -694,13 +703,25 @@ public final class FixedActivity extends Activity
 
   void applySelection(
       int page, PageActions.Action action, String quote, org.json.JSONArray bounds) {
+    applySelection(page, action, quote, bounds, null);
+  }
+
+  private void applySelection(
+      int page,
+      PageActions.Action action,
+      String quote,
+      org.json.JSONArray bounds,
+      org.json.JSONArray facing) {
     if (action == PageActions.Action.COPY) {
       java.util.function.Consumer<String> clipboard = window.copyPassage(quote);
-      if (window.copyWithSource()) tools.copySource(page, document.name, clipboard);
+      if (window.copyWithSource())
+        tools.copySource(page, facing == null ? page : page + 1, document.name, clipboard);
       else clipboard.accept(null);
     } else
       marks.selection(
-          new org.json.JSONArray().put(page).put(bounds), quote, action == PageActions.Action.NOTE);
+          new org.json.JSONArray().put(page).put(bounds).put(facing),
+          quote,
+          action == PageActions.Action.NOTE);
   }
 
   private void jump() {

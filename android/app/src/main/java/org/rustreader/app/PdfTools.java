@@ -294,31 +294,33 @@ final class PdfTools implements Closeable {
     navigation++;
   }
 
-  void select(int page, float[] from, float[] to) {
+  void select(int page, float[] from, int last, float[] to) {
     int token = ++generation;
     int visit = navigation;
     worker.execute(
         () -> {
           try {
-            String result = Native.pdfSelect(document(), page, from[0], from[1], to[0], to[1]);
+            String result =
+                Native.pdfSelect(document(), page, from[0], from[1], last, to[0], to[1]);
             if ("null".equals(result)) {
               post(
                   token,
                   () ->
                       android.widget.Toast.makeText(
                               activity,
-                              "Start and end on words in the PDF text layer",
+                              "Start and end on a word. Recognize scanned pages first.",
                               android.widget.Toast.LENGTH_LONG)
                           .show());
               return;
             }
             JSONArray selected = new JSONArray(result);
-            String quote = selected.getString(0);
-            JSONArray bounds = selected.getJSONArray(1);
+            int first = selected.getInt(0);
+            String quote = selected.getString(1);
+            JSONArray bounds = selected.getJSONArray(2), facing = selected.optJSONArray(3);
             post(
                 token,
                 () -> {
-                  if (visit == navigation) activity.offerSelection(page, quote, bounds);
+                  if (visit == navigation) activity.offerSelection(first, quote, bounds, facing);
                 });
           } catch (Exception e) {
             post(token, () -> message(e));
@@ -463,12 +465,12 @@ final class PdfTools implements Closeable {
         });
   }
 
-  void copySource(int page, String filename, java.util.function.Consumer<String> copy) {
+  void copySource(int page, int last, String filename, java.util.function.Consumer<String> copy) {
     int token = generation;
     worker.execute(
         () -> {
           try {
-            String source = Native.pdfSource(document(), page, filename);
+            String source = Native.pdfSource(document(), page, last, filename);
             activity.runOnUiThread(() -> copy.accept(source));
           } catch (IOException e) {
             post(token, () -> message(e));

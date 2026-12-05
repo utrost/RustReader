@@ -247,6 +247,9 @@ impl Panel {
 
     pub fn annotate(&mut self, r: &mut Reader, mut mark: Bookmark, note: bool) -> bool {
         mark.reference = r.reference(&mark.place);
+        if let Some(last) = mark.facing_page() {
+            mark.reference.push_str(&format!(" – Page {}", last + 1));
+        }
         if note {
             self.edit(mark, true);
             return true;

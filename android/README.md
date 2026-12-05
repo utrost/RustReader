@@ -6,7 +6,7 @@ Install the signed APK from [GitHub Releases](https://github.com/utrost/RustRead
 
 Tap **Find** in an EPUB or PDF. Type a word or phrase and press Search on the keyboard. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
 
-A plain phrase can cross line breaks and find words split by a line-end hyphen. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. A scanned PDF needs a text layer.
+A plain phrase can cross line breaks and find words split by a line-end hyphen. For an advanced query, check **Regular expression** in the Find dialog. For example, `Kapitel\s+\d+` finds a chapter heading and number across whitespace. The search uses the text of one PDF page or EPUB chapter at a time. In a development build, use **Extract content → Recognize scanned pages** to make image-only pages searchable offline.
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.
 
@@ -14,7 +14,7 @@ Use **More → Bookmarks** to add, name, revisit or remove a place. In a spread 
 
 In an EPUB, **Aa** controls type size, font, line spacing, margins and appearance. Changes apply to the open book. **Set as device defaults** applies these choices to books that inherit them. **Use device defaults** clears the current book’s overrides. For a PDF or comic use **More → Reading options → Appearance**. High contrast is the starting appearance on devices identifying themselves as BOOX or Onyx.
 
-Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag from the first to the last word on a page with embedded text. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
+Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag between two words on a page. Development builds also accept a drag across both pages of a spread, in either direction, on embedded or previously recognized text. A saved highlight reappears on both pages. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
 
 Enable **More → Reading options → Copy with source reference** to append the available title, authors, ISBN and location when copying selected EPUB or PDF text. The preference is off by default and applies across books. EPUB references use publisher page numbers when supplied and otherwise include the chapter and paragraph. PDF references use the selected page’s printed label or file page and the nearest preceding outline heading.
 

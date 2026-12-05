@@ -107,6 +107,30 @@ impl Page {
             .map(|w| w.bounds)
             .collect()
     }
+    /// Select words in reading order. An omitted endpoint extends to the page edge.
+    pub fn selected_words(
+        &self,
+        from: Option<[f32; 2]>,
+        to: Option<[f32; 2]>,
+    ) -> Option<(&str, Vec<[f32; 4]>)> {
+        let hit = |[x, y]: [f32; 2]| {
+            self.words.iter().position(|w| {
+                let [l, t, r, b] = w.bounds;
+                x >= l && x <= r && y >= t && y <= b
+            })
+        };
+        let a = match from {
+            Some(point) => hit(point)?,
+            None => 0,
+        };
+        let b = match to {
+            Some(point) => hit(point)?,
+            None => self.words.len().checked_sub(1)?,
+        };
+        let words = self.words.get(a.min(b)..=a.max(b))?;
+        let text = self.text.get(words.first()?.start..words.last()?.end)?;
+        Some((text, words.iter().map(|w| w.bounds).collect()))
+    }
     pub fn region(&self, [l, t, r, b]: [f32; 4]) -> String {
         let mut text = String::new();
         let mut end = 0;

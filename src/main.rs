@@ -460,7 +460,14 @@ impl Reader {
     fn copy_passage(&mut self, ctx: &egui::Context, mark: &Bookmark, with_source: bool) {
         if let (Document::Pdf(pdf), Place::Page(page)) = (&mut self.doc, &mark.place) {
             let label = self.fixed.navigation.info(*page).map(|p| p.label.as_str());
-            pdf.copy_passage(ctx, *page, label, &mark.quote, with_source);
+            pdf.copy_passage(
+                ctx,
+                *page,
+                mark.facing_page(),
+                label,
+                &mark.quote,
+                with_source,
+            );
             return;
         }
         if with_source {
@@ -1279,7 +1286,7 @@ impl eframe::App for App {
             r.fixed.draw_region = true;
         }
         if let (Document::Pdf(pdf), Some((page, text))) = (&mut r.doc, r.extract.copied.take()) {
-            pdf.copy_passage(ctx, page, None, &text, self.options.copy_with_source);
+            pdf.copy_passage(ctx, page, None, None, &text, self.options.copy_with_source);
         }
         if let Err(e) = r.marks.poll(ctx) {
             r.warning = format!("Could not read bookmarks: {e}");
@@ -2180,10 +2187,15 @@ impl eframe::App for App {
                 }
                 return;
             }
-            match r
-                .fixed
-                .show(ui, &r.doc, &r.path, &mut r.pos, &mut r.restore, &r.marks)
-            {
+            match r.fixed.show(
+                ui,
+                &r.doc,
+                &r.path,
+                &mut r.pos,
+                &mut r.restore,
+                &r.marks,
+                &r.extract.ocr_pages,
+            ) {
                 Ok(true) => r.changed(),
                 Ok(false) => (),
                 Err(error) => r.warning = error,

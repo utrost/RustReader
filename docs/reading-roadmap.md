@@ -30,6 +30,8 @@ To repeat with a local book, set `RUSTREADER_SEARCH_BOOK` and `RUSTREADER_SEARCH
 cargo test --release --bin rustreader reopened_search_timings -- --ignored --nocapture
 ```
 
+On Linux and the Android 15 tablet emulator, a backward drag from the right PDF page to the left copied the passage in reading order with one source reference covering both pages. The saved highlight reopened on pages 2–3 in a new reader process. A separate Android system-picker test renamed an EPUB, renewed the file grant and reopened the same bookmark from the launcher.
+
 ## Highest priorities
 
 1. **Find a passage quickly in the open EPUB or PDF.** Version 0.3.0 searches from the current chapter or page, wraps once, and lets the reader open a match while the search continues. It keeps a bounded in-memory text cache for repeat searches. Plain phrases now cross line breaks and match discretionary word breaks. Optional regular expressions run against the original section text, and selecting a PDF result highlights its matched glyph range.

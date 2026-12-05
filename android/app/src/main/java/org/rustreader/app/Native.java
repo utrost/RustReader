@@ -10,7 +10,7 @@ final class Native {
   static native long openPdf(int fd, String library, String identity, String cache)
       throws IOException;
 
-  static native String pdfSource(long book, int page, String filename) throws IOException;
+  static native String pdfSource(long book, int page, int end, String filename) throws IOException;
 
   static native String epubSource(
       long book, int chapter, int start, int end, int readerPage, int paragraph, String filename)
@@ -31,6 +31,8 @@ final class Native {
   static native String pdfText(long book, int page) throws IOException;
 
   static native int[] imageSizes(long book, int page) throws IOException;
+
+  static native boolean needsOcr(long book, int page, String language) throws IOException;
 
   static native String storeOcr(long book, int page, String layout, String language)
       throws IOException;
@@ -55,7 +57,8 @@ final class Native {
 
   static native String pdfLink(long book, int page, float x, float y) throws IOException;
 
-  static native String pdfSelect(long book, int page, float x, float y, float endX, float endY)
+  static native String pdfSelect(
+      long book, int page, float x, float y, int endPage, float endX, float endY)
       throws IOException;
 
   static native void checkSearch(String term, boolean regex) throws IOException;
