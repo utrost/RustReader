@@ -1,8 +1,8 @@
 # Reading experience after 0.2.0
 
-## Development after 0.3.0
+## RustReader 0.4.0
 
-| Issue | Desktop and Android development builds | Verification still due |
+| Issue | Desktop and Android features | Verification still due |
 | --- | --- | --- |
 | [#18 · Repeat searches](https://github.com/utrost/RustReader/issues/18) | Find caches the text of searched EPUB chapters and PDF pages for the current file revision. Search the whole book, one section or an inclusive page or chapter range. F3 wraps within the selected range. Save recurring queries with their filters and scope per book. Copy the original matched text, its EPUB paragraph or its PDF lines directly from a result. Android uses the open descriptor and a local provider identity. Stream-only provider copies use session caching. | Timings on physical Android hardware and other desktop systems. |
 | [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | Draw on the reading page, drag crop handles, or enter four percentage bounds for either side of a spread. The center handle moves the crop. A focused preview supports arrow-key movement and Shift+arrow resizing. Copy a PNG image, save it, or copy text with the optional source reference. The preview gives exact output dimensions and remembers image detail up to a 4,096-pixel page edge. Recognized words are available on scanned pages. | BOOX and tablet touch checks. |
@@ -22,7 +22,7 @@ On Linux and the Android 15 emulator, cancelling a 480-chapter EPUB export kept 
 
 Android 12 emulator checks reopened saved Find queries for an EPUB and PDF, including their case filter and scope. A separate app pasted the exact match, an EPUB paragraph and the matching PDF lines, with source references both on and off. The rotated chart crop pasted at the predicted 2,159 × 1,804 pixels. Offline recognition found a German scanned paragraph underneath a selectable header and restored the chosen text layer after reopening. A system-picker check saved edited EPUB and PDF copies and independently read back their languages and subjects. At 150% system text in an 820 × 430 dp landscape window, the range picker accepted numeric keyboard input, rejected reversed bounds and copied pages 44 and 46 with a single citation and a separate missing-text notice for page 45. The bilingual OCR controls remained reachable. In the same landscape configuration, Find accepted a phrase through the software keyboard and supported an immediate second query after clearing. The metadata editor also retained a typed title through review and back. A separate export check hid preparation progress, turned the page, then reopened progress through Extract and cancelled the job. The cancelled export left no new temporary output.
 
-The development build passed 83 Rust workspace tests, five PDFium integration tests, four additional extraction and OCR checks, and one acceptance test covering the four supplied editions. Linux and the Android 12 emulator each saved an author-only edit to an untitled PDF. Independent PDF tools read back the author and compared the page text with the original.
+The 0.4.0 feature branch passed 83 Rust workspace tests, five PDFium integration tests, four additional extraction and OCR checks, and one acceptance test covering the four supplied editions. Linux and the Android 12 emulator each saved an author-only edit to an untitled PDF. Independent PDF tools read back the author and compared the page text with the original.
 
 For a short local crop benchmark, run the packaged PDFium timing example with `--crop`. It measures rasterization and PNG encoding separately at all three image sizes.
 
@@ -50,7 +50,7 @@ A paired check using the same English term (`language`) and two editions returne
 | Linux x64 | EPUB | 359 | 8.9 ms | 1.77 ms | 52 ms | 10 ms |
 | Android 15 emulator | EPUB | 359 | 15 ms | 4.8 ms | 1,435 ms | 134 ms |
 
-The emulator's first full PDF scan exceeded two seconds. Its first matching page was available in 60 ms. The same short paired check can run on BOOX and tablet hardware with the development benchmark kit.
+The emulator's first full PDF scan exceeded two seconds. Its first matching page was available in 60 ms. The same short paired check can run on BOOX and tablet hardware with the 0.4.0 benchmark kit.
 
 PDFium now reuses recently read 64 KiB blocks across absolute seeks, bounded to 512 KiB per reader handle. On the same 389-page PDF, a Linux trace of the paired search counted 2,719 positional file reads before and 39 after. A separate before/after pair on the already-running Android 15 emulator found the same 517 passages. The first match went from 17.3 to 14.3 ms, the full empty-cache search from 1,084 to 839 ms, and the reopened search from 39.9 to 32.0 ms. These are individual runs with a warm OS file cache. The freshly started emulator timings above illustrate the variation.
 
@@ -69,7 +69,7 @@ For EPUBs, **Extend selection** and **Finish selection** pick the endpoints dire
 ## Highest priorities
 
 1. **Find a passage quickly in the open EPUB or PDF.** Version 0.3.0 searches from the current chapter or page, wraps once, and lets the reader open a match while the search continues. It keeps a bounded in-memory text cache for repeat searches. Plain phrases now cross line breaks and match discretionary word breaks. Optional regular expressions run against the original section text, and selecting a PDF result highlights its matched glyph range.
-2. **Take useful content out of the book.** Copy a selected passage with an optional source reference, or save chapter text, page text, original EPUB illustrations and embedded PDF images. A PDF page can also be saved as PNG for charts and scans. The development branch adds region selection and range export.
+2. **Take useful content out of the book.** Copy a selected passage with an optional source reference, or save chapter text, page text, original EPUB illustrations and embedded PDF images. A PDF page can also be saved as PNG for charts and scans. Version 0.4.0 adds region selection and range export.
 
 These priorities concern the open file. Books open directly from their folders, with local reading positions and preferences.
 
@@ -82,7 +82,7 @@ These priorities concern the open file. Books open directly from their folders, 
 | 3. Work with a passage | Support text selection by mouse or touch, followed by Copy, Highlight and Add note. Start with EPUB. Add PDFs with an embedded text layer once selection follows page coordinates through zoom and rotation. Provide a per-book notes list and Markdown export with title, author and location. | Highlight a German sentence, change type size, and jump back to the same words from its note. Export the quotation and location. Scanned pages and comics can use page bookmarks with a note. |
 | 4. Navigate illustrated books and comics | Add an on-demand thumbnail strip for PDFs and comics. Allow single pages in portrait and spreads in landscape as a per-book choice. Add right-to-left comic order and let readers change which pages pair when a scan includes an extra cover. | Find a diagram visually on the 11-inch tablet, rotate it and keep the same page. Open a manga spread, turn forward in reading order, and reopen with the same pairing. Generate thumbnails around the visible part of the strip. |
 
-## Development build
+## Earlier desktop and Android features
 
 | Milestone | Implemented on desktop and Android |
 | --- | --- |
@@ -91,11 +91,11 @@ These priorities concern the open file. Books open directly from their folders, 
 | Work with a passage | EPUB mouse and touch selection, embedded PDF text selection, copy, persistent highlights and notes. Page notes work on comics and scanned PDFs. Markdown export includes the available author metadata. Selections span lines within one displayed page. |
 | Illustrated books and comics | On-demand page thumbnails, automatic landscape spreads, adjustable first-page pairing and right-to-left comic navigation. The source page number stays stable across these layout changes. |
 
-The [desktop guide](../README.md#development-preview) and [Android guide](../android/README.md#reading-tools-in-the-development-build) describe the controls. Source changes are local to the development build until the next release.
+The [desktop guide](../README.md#new-in-040) and [Android guide](../android/README.md#reading-tools-in-040) describe the controls.
 
 ## Nonfiction navigation and book progress
 
-| Feature | Development build |
+| Feature | Desktop and Android |
 | --- | --- |
 | Internal PDF references and printed page numbers | Click or tap a linked footnote or contents entry, including a reference on the same page. Go to a printed label or an explicit file page. Back restores the source page, zoom and pan. |
 | Book-wide EPUB progress | The footer combines chapter navigation with a layout-independent estimate. The reader weights spine entries by the uncompressed size of their chapter files and treats standalone illustrations as single reading stops. It reads sizes in the background without laying out the rest of the book. |

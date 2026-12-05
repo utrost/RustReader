@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustreader.app" android:versionCode="300" android:versionName="0.3.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustreader.app" android:versionCode="400" android:versionName="0.4.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:icon="@drawable/rustreader" android:label="RustReader" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <provider android:name=".ClipboardImage" android:authorities="org.rustreader.app.clipboard" android:exported="false" android:grantUriPermissions="true"/>

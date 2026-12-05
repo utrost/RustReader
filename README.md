@@ -6,11 +6,11 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-The desktop and Android development builds add repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. A 389-page PDF returned 517 matches in 839 ms on an already-running Android 15 emulator, with the first match available in 14 ms. Reopening reduced the full search to 32 ms. The roadmap includes the cold scans and measurement details. [Development roadmap](docs/reading-roadmap.md#development-after-030)
+Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. A 389-page PDF returned 517 matches in 839 ms on an already-running Android 15 emulator, with the first match available in 14 ms. Reopening reduced the full search to 32 ms. On a freshly booted emulator, the same search took 4.14 s, with the first match available in 60 ms. These are individual runs. [Search measurements](docs/reading-roadmap.md#local-search-timings)
 
 ## Install
 
-Download the package for your system from [GitHub Releases](https://github.com/utrost/RustReader/releases). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [the 0.4.0 release](https://github.com/utrost/RustReader/releases/tag/v0.4.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 | Show pages 20–21 as a spread | — | 231 / 432 | 160 / 398 |
 | Reopen the saved passage or spread | 242 / 542 | 464 / 1,322 | 374 / 679 |
 
-**Search.** A complete common-word EPUB search averaged **52 ms** (117 ms maximum). In the packaged Linux PDF reader, four of the five books contained the search word. Their first selectable result appeared in **104 ms** on average (148 ms maximum). All results appeared in **787 ms** on average (2,063 ms maximum). These measurements predate the development build’s regex search.
+**Search.** A complete common-word EPUB search averaged **52 ms** (117 ms maximum). In the packaged Linux PDF reader, four of the five books contained the search word. Their first selectable result appeared in **104 ms** on average (148 ms maximum). All results appeared in **787 ms** on average (2,063 ms maximum). These baseline measurements used plain-text queries.
 
 **Android.** On an Android 12 x86-64 emulator, opening from a file provider after force-stopping the reader took **1,357 / 1,778 ms** for EPUB, **1,633 / 2,535 ms** for PDF and **1,661 / 2,310 ms** for CBZ (mean / maximum). Physical BOOX and tablet timings are still pending. The full report includes running-process measurements and slower cases such as complex PDF spreads and first seeks into solid RAR comics. [0.2.0 benchmark report](docs/performance-0.2.0.md)
 
@@ -41,7 +41,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.3.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.4.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 
@@ -50,17 +50,17 @@ The desktop app also accepts a dropped file or a path on the command line.
 | | EPUB | PDF | CBZ and CBR |
 | --- | --- | --- | --- |
 | Navigation | Paged text, adjustable type size, hierarchical contents, footnotes and return links | Page number, embedded bookmarks, fit width, fit page and zoom | Page number, natural filename order, fit width, fit page and zoom |
-| Search | Search chapter text and jump to a passage | Search embedded text and highlight the selected match | Metadata filter |
+| Search | Search chapter text and jump to a passage | Search embedded or locally recognized text and highlight the selected match | Metadata filter |
 | Book details | Contributors, identifiers, languages, subjects, descriptions, refinements and custom fields | Document information, custom properties and XMP fields | Embedded ComicInfo.xml fields |
 | Resume | Chapter, text offset or illustration and type size | Page, spread, zoom, fit and scroll | Page, spread, zoom, fit and scroll |
 
-On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and Ctrl+F focuses Find. Use Command on a Mac. Enter runs the search, F3 and Shift+F3 visit the next and previous occurrence, and Escape closes the panel. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. Scanned PDFs require an existing text layer for text search.
+On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and Ctrl+F focuses Find. Use Command on a Mac. Enter runs the search, F3 and Shift+F3 visit the next and previous occurrence, and Escape closes the panel. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. For a scanned PDF, use **Recognize scanned pages** to make its text searchable. Android includes English and German language models. Desktop uses a local Tesseract installation.
 
 Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file. If a scan is damaged, its printed page number and the readable facing page remain visible.
 
 EPUB pagination measures the available space. Changing type size or window size keeps your text location visible. The reader supports headings, bold, italics, internal links, and raster and SVG illustrations. Illustrations appear inline, and the light theme can show publisher colors. Fixed-layout EPUB, DRM and complex table layouts are outside this release. Comics support JPEG, PNG, WebP, GIF (first frame) and BMP.
 
-## Development preview
+## New in 0.4.0
 
 **Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. **Clear** empties the query, keeps the filters and returns keyboard focus for the next search. On desktop, the result preview follows the exact occurrence selected with F3. Android labels the last visited result when you reopen Find. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
@@ -78,13 +78,13 @@ The crop preview shows the exact output dimensions and remembers the chosen deta
 
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 
-**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. Switch the filename preview between author-first, title-first and title-only formats. **Include ISBN when available** appends the checked edition ISBN in brackets. **Copy filename** puts the proposed name and extension on the clipboard for use in your file manager. An untitled scan can receive an author, ISBN or other metadata and be saved as an edited copy. On desktop, **Save edited copy → Save here** writes a new file beside the book. You can edit the proposed name or choose another location. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
+**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. Switch the filename preview between author-first, title-first and title-only formats. **Include ISBN when available** appends the checked edition ISBN in brackets. **Copy filename** puts the proposed name and extension on the clipboard for use in your file manager. An untitled scan can receive an author, ISBN or other metadata and be saved as an edited copy. On desktop, **Save edited copy → Save here** writes a new file beside the book. You can edit the proposed name or choose another location. The editor verifies the saved fields by reopening the output. [Feature verification](docs/reading-roadmap.md#rustreader-040)
 
 ![Reviewing an EPUB author and publication date side by side before saving, with the original passage still open](docs/screenshots/development-metadata.png)
 
-## Reading tools in 0.3.0
+## Reading tools
 
-Version 0.3.0 includes the following reading tools. The screenshots show the Linux reader and the Android app on a tablet emulator.
+The screenshots show the Linux reader and the Android app on a tablet emulator.
 
 ### Read with a keyboard
 
@@ -106,7 +106,7 @@ On desktop, tab to a scroll area and use arrows or Page Up / Page Down to browse
 
 - **Find nearby first.** Press Ctrl+F (Command+F on Mac), enter a word or phrase and press Enter. EPUB and bundled-engine PDF searches start with the open chapter or page, continue to the end and wrap to the beginning. Open a result as it appears, or use F3 and Shift+F3. Repeat searches reuse text held in memory while this book is open.
 - **Search across lines.** A space in a plain query matches whitespace, including a real line break. Searching for `winter garden` finds “winter” at the end of one line and “garden” on the next. Searching for `Sommerzeit` also finds `Sommer-` followed by `zeit` on the next line. EPUB screen wrapping has no effect on search.
-- **Search with a pattern.** In **Find**, enable **Regular expression**. For example, `Kapitel\s+\d+` finds “Kapitel” and a number even on separate lines. Searches are case-insensitive by default. Select **Match case** or **Whole words** in Find (under **Options** on Android). Use `(?-i:ABC)` for exact case within a pattern, `(?m)^` for line starts and `(?s)` to let a dot span lines. Both platforms use Rust regex syntax. Lookaround and backreferences are unsupported. Results require a nonempty match within one EPUB chapter or one PDF page. On the development branch, Find also searches pages you have recognized with OCR.
+- **Search with a pattern.** In **Find**, enable **Regular expression**. For example, `Kapitel\s+\d+` finds “Kapitel” and a number even on separate lines. Searches are case-insensitive by default. Select **Match case** or **Whole words** in Find (under **Options** on Android). Use `(?-i:ABC)` for exact case within a pattern, `(?m)^` for line starts and `(?s)` to let a dot span lines. Both platforms use Rust regex syntax. Lookaround and backreferences are unsupported. Results require a nonempty match within one EPUB chapter or one PDF page. Find also searches pages you have recognized with OCR.
 
 ### Copy passages and extract images
 
@@ -142,7 +142,7 @@ With **Copy with source reference** enabled, the selection above pastes as follo
 
 The roadmap lists the next features and the devices used to verify each change. [Reading experience roadmap](docs/reading-roadmap.md)
 
-## Export book metadata in 0.3.0
+## Export book metadata
 
 Open **Book details → Save metadata JSON** on desktop or Android to export the current EPUB or PDF. The report includes the filename, byte size and SHA-256. Extraction runs on demand. On desktop you can also export one JSON record per line for several files.
 
@@ -162,7 +162,7 @@ The four-book acceptance check uses the original copies identified by SHA-256 an
 
 ## Local reading state
 
-Desktop position records are small JSON files keyed by canonical file path. Each book’s bookmarks, highlights and notes live alongside its position in a separate directory. Device reading defaults live in `appearance.json` in the parent directory. The desktop copy preference is stored alongside it in `options.json`. Android keeps per-book marks and device-wide reading options in private app storage. In 0.3.0, moving or renaming a book gives it a new record. The development build retains the record when you rename through **Book details → Edit metadata**. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
+Desktop position records are small JSON files keyed by canonical file path. Each book’s bookmarks, highlights and notes live alongside its position in a separate directory. Device reading defaults live in `appearance.json` in the parent directory. The desktop copy preference is stored alongside it in `options.json`. Android keeps per-book marks and device-wide reading options in private app storage. Moving or renaming a book outside RustReader can give it a new record. To retain its position and annotations, rename through **Book details → Edit metadata**. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
 
 | Platform | Position directory |
 | --- | --- |
