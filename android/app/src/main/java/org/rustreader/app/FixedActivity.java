@@ -362,7 +362,7 @@ public final class FixedActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
-    items.put("Open from Nextcloud…", cloud::settings);
+    items.put("Open from Nextcloud…", cloud::browse);
     if (document != null) {
       items.put("Book details", this::details);
       if (tools != null) {

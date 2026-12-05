@@ -36,6 +36,8 @@ The Windows package links the Visual C++ runtime statically. Windows ships an un
 
 ## Benchmarks
 
+**0.6.0 PDF checks.** Reopening twelve expensive spreads in a fresh process averaged **375 ms on Linux** (760 ms maximum) and **777 ms on the Android 12 emulator** (960 ms maximum). On first visits, two emulator jumps exceeded two seconds, with a 4.47 s maximum. Complete metadata extraction across 506 PDFs averaged **1.11 ms** with a **17.48 ms** maximum. [Test conditions and distributions](docs/performance-0.6.0.md)
+
 In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on Linux. A PDF averaged **410 ms**, and reopening its saved spread averaged **464 ms**. Each cell below shows **mean / maximum in milliseconds** across five large books per format and three trials per book. Each open and reopen started a new reader process on Ubuntu 24.04 with a Core i5-9500, software graphics and OS file caches enabled.
 
 | Linux reader operation | EPUB (265–503 MiB) | PDF (182–580 MiB) | CBZ (270–747 MiB) |

@@ -81,7 +81,23 @@ final class CloudBrowser {
     return edit;
   }
 
-  void settings() {
+  void browse() {
+    if (!prefs.contains("secret") || !prefs.contains("tree")) {
+      settings();
+      return;
+    }
+    address = prefs.getString("address", "");
+    user = prefs.getString("user", "");
+    try {
+      password = credential(null);
+      parents.clear();
+      list("");
+    } catch (Exception failure) {
+      settings();
+    }
+  }
+
+  private void settings() {
     LinearLayout form = new LinearLayout(activity);
     form.setOrientation(LinearLayout.VERTICAL);
     int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
@@ -136,16 +152,20 @@ final class CloudBrowser {
                         if (remember.isChecked())
                           settings.putString("secret", credential(password));
                         else settings.remove("secret");
-                        settings.apply();
+
                         dialog.dismiss();
                         parents.clear();
-                        list("");
+                        list("", settings);
                       } catch (Exception e) {
                         error(e);
                       }
                     }));
     dialog.show();
     folderButton = folder;
+    dialog.setOnDismissListener(
+        d -> {
+          if (folderButton == folder) folderButton = null;
+        });
   }
 
   private Button folderButton;
@@ -174,6 +194,7 @@ final class CloudBrowser {
         .setTitle("Nextcloud")
         .setMessage(e.getMessage() == null ? e.toString() : e.getMessage())
         .setPositiveButton("Close", null)
+        .setNeutralButton("Connection settings", (d, w) -> settings())
         .show();
   }
 
@@ -197,13 +218,18 @@ final class CloudBrowser {
   }
 
   private void list(String href) {
+    list(href, null);
+  }
+
+  private void list(String href, SharedPreferences.Editor connectedSettings) {
+    final String server = address, login = user, secret = password;
     int token = ++generation;
     ProgressDialog wait = progress("Reading folder…");
     new Thread(
             () -> {
               try {
                 JSONObject listing =
-                    new JSONObject(Native.cloudFolder(address, user, password, href));
+                    new JSONObject(Native.cloudFolder(server, login, secret, href));
                 JSONArray entries = listing.getJSONArray("entries");
                 String path = listing.getString("folder");
                 String[] names = new String[entries.length()];
@@ -215,6 +241,7 @@ final class CloudBrowser {
                     () -> {
                       if (!active(token)) return;
                       wait.dismiss();
+                      if (connectedSettings != null) connectedSettings.apply();
                       int i = parents.indexOf(path);
                       if (i < 0) parents.add(path);
                       else while (parents.size() > i + 1) parents.remove(parents.size() - 1);
@@ -229,7 +256,9 @@ final class CloudBrowser {
                                     if (entry.optBoolean("folder")) list(entry.optString("href"));
                                     else download(entry);
                                   })
-                              .setNegativeButton("Close", null);
+                              .setNegativeButton("Close", (d, w) -> close())
+                              .setPositiveButton("Connection settings", (d, w) -> settings());
+                      menu.setOnCancelListener(d -> close());
                       if (names.length == 0) menu.setMessage("No folders or supported books here.");
                       if (parents.size() > 1)
                         menu.setNeutralButton(
@@ -253,6 +282,7 @@ final class CloudBrowser {
   private void download(JSONObject entry) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
+    final String server = address, login = user, secret = password;
     final Uri tree = Uri.parse(prefs.getString("tree", ""));
     final String key = "copy/" + tree + "/" + user + "/" + entry.optString("href");
     new Thread(
@@ -277,9 +307,9 @@ final class CloudBrowser {
                   long[] last = {0};
                   String hash =
                       Native.cloudDownload(
-                          address,
-                          user,
-                          password,
+                          server,
+                          login,
+                          secret,
                           entry.toString(),
                           tmp.getAbsolutePath(),
                           bytes -> {

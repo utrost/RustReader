@@ -183,3 +183,27 @@ mod tests {
         assert_eq!(lookup(f, "tree").unwrap(), "a woody plant");
     }
 }
+
+#[test]
+fn lookup_reads_an_offset_from_a_compressed_stardict() {
+    use std::io::Write;
+    let mut file = tempfile::tempfile().unwrap();
+    let mut zip = zip::ZipWriter::new(&mut file);
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("words/de.ifo", options).unwrap();
+    zip.write_all(b"StarDict's dict ifo file\nversion=2.4.2\nsametypesequence=m\n")
+        .unwrap();
+    zip.start_file("words/de.idx", options).unwrap();
+    let definition = "Plural von Baum";
+    zip.write_all("Bäume\0".as_bytes()).unwrap();
+    zip.write_all(&4u32.to_be_bytes()).unwrap();
+    zip.write_all(&(definition.len() as u32).to_be_bytes())
+        .unwrap();
+    zip.start_file("words/de.dict.dz", options).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(&mut zip, Default::default());
+    gz.write_all(b"skip").unwrap();
+    gz.write_all(definition.as_bytes()).unwrap();
+    gz.finish().unwrap();
+    zip.finish().unwrap();
+    assert_eq!(lookup(file, "BÄUME!").unwrap(), definition);
+}

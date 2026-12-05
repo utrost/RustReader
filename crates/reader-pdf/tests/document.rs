@@ -359,3 +359,43 @@ fn search_offsets_highlight_the_chosen_pair_of_lines() {
         previous = boxes.last().unwrap()[1];
     }
 }
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn annotations_export_preserves_original_and_handles_rotated_pages() {
+    use reader_pdf::annotations::{self, Annotation};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lib = root.join("target/release").join(if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    });
+    let source = root.join("tests/fixtures/region-layout.pdf");
+    let before = std::fs::read(&source).unwrap();
+    let doc = Document::from_file(File::open(&source).unwrap(), &lib).unwrap();
+    let notes = (0..2)
+        .map(|page| {
+            let boxes = doc.match_bounds(page, "Chart caption", 0).unwrap();
+            assert!(!boxes.is_empty());
+            Annotation {
+                page,
+                boxes,
+                contents: format!("Figure on page {}", page + 1),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut output = tempfile::tempfile().unwrap();
+    annotations::write(File::open(&source).unwrap(), &lib, &notes, &mut output).unwrap();
+    let copy = Document::from_file(output, &lib).unwrap();
+    for page in 0..2 {
+        assert_eq!(doc.text(page).unwrap(), copy.text(page).unwrap());
+        assert_eq!(doc.page_size(page).unwrap(), copy.page_size(page).unwrap());
+        let old = doc.render(page, 600).unwrap();
+        let new = copy.render(page, 600).unwrap();
+        assert!(new.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]));
+        assert_ne!(old.rgba, new.rgba);
+    }
+    assert_eq!(before, std::fs::read(source).unwrap());
+}

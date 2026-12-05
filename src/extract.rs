@@ -409,9 +409,6 @@ impl Extract {
                 Ok(region::Event::Output(output)) => {
                     self.region = None;
                     match output {
-                        region::Output::Figure(..) => {
-                            unreachable!("handled inside the region editor")
-                        }
                         region::Output::File(file) => region_file = Some(Ok(file)),
                         region::Output::Image(image) => ctx.copy_image(image),
                         region::Output::Text(page, text) => self.copied = Some((page, text)),

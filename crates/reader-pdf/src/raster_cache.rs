@@ -74,3 +74,32 @@ impl RasterCache {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_raster_requires_the_same_revision_page_edge_and_intact_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        fs::write(&path, b"first").unwrap();
+        let revision = || RasterCache::new(&SearchCache::open(&path, dir.path()).unwrap());
+        let cache = revision();
+        let image = Raster {
+            width: 3,
+            height: 2,
+            rgba: vec![100; 24],
+        };
+        cache.store(2, 3, &image).unwrap();
+        assert_eq!(cache.load(2, 3).unwrap().rgba, image.rgba);
+        assert!(cache.load(2, 4).is_none());
+        assert!(cache.load(3, 3).is_none());
+        fs::write(path.clone(), b"replacement").unwrap();
+        assert!(revision().load(2, 3).is_none());
+        let (slot, _) = cache.entry(2, 3);
+        let mut bytes = fs::read(&slot).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(slot, bytes).unwrap();
+        assert!(cache.load(2, 3).is_none());
+    }
+}

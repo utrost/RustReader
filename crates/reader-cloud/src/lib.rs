@@ -216,10 +216,12 @@ impl Account {
             .headers()
             .get("Content-Length")
             .and_then(|h| h.to_str().ok())
-            .and_then(|s| s.parse().ok())
-            .or(entry.bytes);
+            .and_then(|s| s.parse().ok());
         let (size, digest) = transfer(&mut response.body_mut().as_reader(), out, progress)?;
-        if expected.is_some_and(|n| size != n) || size == 0 {
+        if expected.is_some_and(|n: u64| size != n)
+            || entry.bytes.is_some_and(|n| size != n)
+            || size == 0
+        {
             return Err("Incomplete download. Refresh the folder and retry.".into());
         }
         Ok(digest)

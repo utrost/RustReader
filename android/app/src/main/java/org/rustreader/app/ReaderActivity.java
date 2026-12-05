@@ -760,7 +760,7 @@ public final class ReaderActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
-    items.put("Open from Nextcloud…", cloud::settings);
+    items.put("Open from Nextcloud…", cloud::browse);
     if (book != 0 && !loading) {
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);

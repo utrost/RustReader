@@ -12,9 +12,12 @@ enum Action {
 
 pub(super) enum Output {
     Image(egui::ColorImage),
-    Figure(Vec<u8>, String, String),
     File(FileContent),
     Text(usize, String),
+}
+enum Prepared {
+    Output(Output),
+    Figure(Vec<u8>, String, String),
 }
 pub(super) struct Region {
     figure: Option<(Vec<u8>, String, String)>,
@@ -27,7 +30,7 @@ pub(super) struct Region {
     bounds: [f32; 4],
     preference_error: String,
     drag: Option<super::region_preview::Drag>,
-    job: Option<Receiver<Result<Output>>>,
+    job: Option<Receiver<Result<Prepared>>>,
 }
 pub(super) enum Event {
     Draw,
@@ -83,10 +86,10 @@ impl Region {
         if let Some(result) = self.job.as_ref().and_then(|r| r.try_recv().ok()) {
             self.job = None;
             match result? {
-                Output::Figure(png, caption, reference) => {
+                Prepared::Figure(png, caption, reference) => {
                     self.figure = Some((png, caption, reference))
                 }
-                other => return Ok(Event::Output(other)),
+                Prepared::Output(output) => return Ok(Event::Output(output)),
             }
         }
         if let Some((png, caption, reference)) = &mut self.figure {
@@ -224,7 +227,7 @@ impl Region {
                                         "The selected region contains no selectable text.".into()
                                     );
                                 }
-                                return Ok(Output::Text(page, text));
+                                return Ok(Prepared::Output(Output::Text(page, text)));
                             }
                             let raster = doc.region(page, bounds, resolution)?;
                             if matches!(action, Action::Figure) {
@@ -249,18 +252,20 @@ impl Region {
                                         doc.contents()
                                     )
                                 );
-                                return Ok(Output::Figure(raster.png()?, caption, source));
+                                return Ok(Prepared::Figure(raster.png()?, caption, source));
                             }
                             drop(doc);
                             if matches!(action, Action::SavePng) {
-                                return Ok(Output::File(FileContent {
+                                return Ok(Prepared::Output(Output::File(FileContent {
                                     name: format!("Page {} region.png", page + 1),
                                     bytes: raster.png()?,
-                                }));
+                                })));
                             }
-                            Ok(Output::Image(egui::ColorImage::from_rgba_unmultiplied(
-                                [raster.width, raster.height],
-                                &raster.rgba,
+                            Ok(Prepared::Output(Output::Image(
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [raster.width, raster.height],
+                                    &raster.rgba,
+                                ),
                             )))
                         }));
                     }

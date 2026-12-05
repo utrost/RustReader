@@ -635,6 +635,40 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_results_obey_scope_and_keep_the_original_text_layer() {
+        let pages = ["life cycle", "life cycle. life cycle. life", "cycle"];
+        let query = SearchQuery::new("life cycle", false).unwrap();
+        let scan = |range| {
+            let order = SearchOrder { current: 2, range };
+            let mut neighbors = Neighbors::default();
+            let mut hits = Vec::new();
+            for index in order.sections(pages.len()) {
+                hits.extend(neighbors.scan(
+                    Section {
+                        index,
+                        label: format!("Page {}", index + 1),
+                        text: pages[index].into(),
+                        ocr: index == 1,
+                    },
+                    &query,
+                    true,
+                ));
+            }
+            hits
+        };
+        let scoped = scan(1..2);
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].count, 2);
+        let full = scan(0..3);
+        assert_eq!(full.iter().map(|h| h.count).sum::<usize>(), 4);
+        let boundary = full.iter().find(|h| h.next_end.is_some()).unwrap();
+        assert_eq!(boundary.label, "Pages 2–3");
+        assert!(boundary.ocr);
+        assert_eq!(&pages[1][boundary.range.clone()], "life");
+        assert_eq!(&pages[2][..boundary.next_end.unwrap()], "cycle");
+    }
+
+    #[test]
     fn search_visits_the_open_section_first_and_wraps_once() {
         let order = |current, range: std::ops::Range<usize>, count| {
             SearchOrder { current, range }

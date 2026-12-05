@@ -34,6 +34,8 @@ struct Settings {
     address: String,
     user: String,
     destination: PathBuf,
+    #[serde(default)]
+    remember: bool,
 }
 #[derive(Deserialize, Serialize)]
 struct CopyRecord {
@@ -53,6 +55,20 @@ fn download(
     entry: &Entry,
     progress: &Progress,
 ) -> Result<PathBuf> {
+    download_to(&directory()?, settings, entry, progress, |file| {
+        account.download(entry, file, |n| {
+            progress.bytes.store(n, Ordering::Relaxed);
+            !progress.cancelled.load(Ordering::Relaxed)
+        })
+    })
+}
+fn download_to(
+    records: &Path,
+    settings: &Settings,
+    entry: &Entry,
+    progress: &Progress,
+    fetch: impl FnOnce(&mut NamedTempFile) -> Result<String>,
+) -> Result<PathBuf> {
     let dest = settings.destination.canonicalize().map_err(err)?;
     let key = format!(
         "{:x}",
@@ -63,7 +79,7 @@ fn download(
             dest.display()
         ))
     );
-    let record = directory()?.join(key);
+    let record = records.join(key);
     let active = || !progress.cancelled.load(Ordering::Relaxed);
     if let Some(copy) = fs::read(&record)
         .ok()
@@ -86,10 +102,7 @@ fn download(
         return Err("Download cancelled.".into());
     }
     let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
-    let digest = account.download(entry, &mut tmp, |n| {
-        progress.bytes.store(n, Ordering::Relaxed);
-        active()
-    })?;
+    let digest = fetch(&mut tmp)?;
     tmp.as_file().sync_all().map_err(err)?;
     let clean = entry
         .name
@@ -97,6 +110,11 @@ fn download(
     let (stem, ext) = clean.rsplit_once('.').ok_or("Missing file extension")?;
     let stem = stem.trim_matches([' ', '.']);
     let stem = if stem.is_empty() { "Book" } else { stem };
+    let stem = if reader_core::editing::reserved_filename(stem) {
+        format!("_{stem}")
+    } else {
+        stem.to_string()
+    };
     for suffix in 0..10000 {
         if !active() {
             return Err("Download cancelled.".into());
@@ -136,7 +154,6 @@ pub struct Browser {
     loaded: bool,
     settings: Settings,
     password: String,
-    remember: bool,
     folder: Option<Listing>,
     error: String,
     job: Option<mpsc::Receiver<Result<Update>>>,
@@ -162,6 +179,45 @@ impl Browser {
             ctx.request_repaint();
         });
     }
+    fn connect(&mut self, ctx: &egui::Context) {
+        let settings = self.settings.clone();
+
+        let password = std::mem::take(&mut self.password);
+        self.start(ctx, false, move |progress| {
+            let key = format!(
+                "{:x}",
+                Sha256::digest(format!("{}\0{}", settings.address.trim(), settings.user))
+            );
+            let secret = || keyring::Entry::new("RustReader Nextcloud", &key).map_err(err);
+            let password_was_saved = password.is_empty();
+            let pass = if password_was_saved {
+                secret()?
+                    .get_password()
+                    .map_err(|_| "Enter the Nextcloud app password.".to_string())?
+            } else {
+                password
+            };
+            let account = Arc::new(Account::new(&settings.address, &settings.user, &pass)?);
+            let root = account.root().to_owned();
+            let entries = account.list(&root)?;
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return Err("Connection cancelled.".into());
+            }
+            if settings.remember {
+                if !password_was_saved {
+                    secret()?.set_password(&pass).map_err(err)?;
+                }
+            } else if let Ok(entry) = secret() {
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(e) if password_was_saved => return Err(e.to_string()),
+                    Err(_) => {}
+                }
+            }
+            save(&directory()?.join("settings.json"), &settings)?;
+            Ok(Update::Folder((account, vec![root], entries)))
+        });
+    }
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
         if !self.open {
             return None;
@@ -173,6 +229,9 @@ impl Browser {
                 .and_then(|d| fs::read(d.join("settings.json")).ok())
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            if self.settings.remember && self.settings.destination.is_dir() {
+                self.connect(ctx);
+            }
         }
         if let Some(result) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(r) => Some(r),
@@ -262,7 +321,7 @@ impl Browser {
                 ui.label("App password (leave empty to use saved password)");
                 ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
                 ui.checkbox(
-                    &mut self.remember,
+                    &mut self.settings.remember,
                     "Save password in system credential store",
                 );
                 if ui.button("Choose download folder…").clicked() {
@@ -281,37 +340,7 @@ impl Browser {
                     )
                     .clicked()
                 {
-                    let settings = self.settings.clone();
-                    let remember = self.remember;
-                    let password = std::mem::take(&mut self.password);
-                    self.start(ctx, false, move |_| {
-                        let key = format!(
-                            "{:x}",
-                            Sha256::digest(format!(
-                                "{}\0{}",
-                                settings.address.trim(),
-                                settings.user
-                            ))
-                        );
-                        let secret =
-                            || keyring::Entry::new("RustReader Nextcloud", &key).map_err(err);
-                        let pass = if password.is_empty() {
-                            secret()?
-                                .get_password()
-                                .map_err(|_| "Enter the Nextcloud app password.".to_string())?
-                        } else {
-                            password
-                        };
-                        let account =
-                            Arc::new(Account::new(&settings.address, &settings.user, &pass)?);
-                        let root = account.root().to_owned();
-                        let entries = account.list(&root)?;
-                        if remember {
-                            secret()?.set_password(&pass).map_err(err)?;
-                        }
-                        save(&directory()?.join("settings.json"), &settings)?;
-                        Ok(Update::Folder((account, vec![root], entries)))
-                    });
+                    self.connect(ctx);
                 }
             }
             if !self.error.is_empty() {
@@ -332,5 +361,59 @@ impl Browser {
             self.open = false;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn keeps_edited_copies_and_reuses_only_verified_downloads() {
+        let records = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            destination: downloads.path().to_owned(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            href: "https://example.test/a/NUL.pdf".into(),
+            name: "NUL.pdf".into(),
+            folder: false,
+            etag: "1".into(),
+            bytes: Some(4),
+        };
+        let progress = Progress::default();
+        let fetch = |file: &mut NamedTempFile| {
+            file.write_all(b"book").unwrap();
+            Ok(format!("{:x}", Sha256::digest(b"book")))
+        };
+        let store =
+            |e: &Entry| download_to(records.path(), &settings, e, &progress, fetch).unwrap();
+        let first = store(&entry);
+        assert_eq!(first.file_name().unwrap(), "_NUL.pdf");
+        assert_eq!(
+            download_to(records.path(), &settings, &entry, &progress, |_| panic!(
+                "Unexpected GET"
+            ))
+            .unwrap(),
+            first
+        );
+        fs::write(&first, b"user edits").unwrap();
+        let second = store(&entry);
+        assert_ne!(first, second);
+        entry.href = "https://example.test/b/NUL.pdf".into();
+        assert_ne!(store(&entry), second);
+        entry.etag = "2".into();
+        assert!(
+            download_to(records.path(), &settings, &entry, &progress, |file| {
+                file.write_all(b"partial").unwrap();
+                Err("interrupted".into())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&first).unwrap(), b"user edits");
+        assert_eq!(fs::read(&second).unwrap(), b"book");
+        assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 3);
     }
 }

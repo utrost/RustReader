@@ -188,9 +188,9 @@ final class FixedDocument implements Closeable {
           if (pdf != null) {
             opened = pdf.openPage(p);
             size = new Size(opened.getWidth(), opened.getHeight());
-            // Only one Android PDF page can be open at a time. For a single
-            // page, retain the handle and render directly after measuring it.
-            if (result.length > 1) {
+            // The final measured handle can be rendered first, after the spread's
+            // scale is known. Reopening it would parse the same page content twice.
+            if (p != end - 1) {
               opened.close();
               opened = null;
             }
@@ -213,7 +213,8 @@ final class FixedDocument implements Closeable {
       if (fitPage) scale = Math.min(scale, height / tallest);
       scale *= zoom;
       long pixels = Math.min(8_000_000L, Runtime.getRuntime().maxMemory() / 20) / result.length;
-      for (int p = first; p < end; p++) {
+      for (int slot = 0; slot < result.length; slot++) {
+        int p = pdf == null ? first + slot : end - 1 - slot;
         Size size = dimensions.get(p);
         float pageScale = scale;
         if (continuous) {
@@ -241,10 +242,12 @@ final class FixedDocument implements Closeable {
           Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
           bitmap.eraseColor(Color.WHITE);
           opened.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-          opened.close();
-          opened = null;
           bitmap.prepareToDraw();
           page = new PageImage(bitmap, size.getWidth(), size.getHeight());
+        }
+        if (opened != null) {
+          opened.close();
+          opened = null;
         }
         visible.put(p, page);
         result[p - first] = page;
