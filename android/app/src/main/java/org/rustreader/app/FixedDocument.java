@@ -14,6 +14,7 @@ import org.json.*;
 final class FixedDocument implements Closeable {
   private PdfRenderer pdf;
   private String revision;
+  private final File cacheRoot;
   private ParcelFileDescriptor textDescriptor;
   private long comic;
 
@@ -21,8 +22,34 @@ final class FixedDocument implements Closeable {
   static final class PageImage {
     final Bitmap bitmap;
     final float width, height;
+    final float[] crop;
+
+    private PageImage(PageImage source, float[] crop) {
+      this.bitmap = source.bitmap;
+      this.crop = crop;
+      this.width = source.width * (crop[2] - crop[0]);
+      this.height = source.height * (crop[3] - crop[1]);
+    }
+
+    static PageImage[] cropped(PageImage[] original, float padding) {
+      PageImage[] result = original.clone();
+      for (int i = 0; i < result.length; i++) {
+        Bitmap src = original[i].bitmap;
+        if (src == null) continue;
+        float scale = Math.min(1f, 384f / Math.max(src.getWidth(), src.getHeight()));
+        int w = Math.max(1, Math.round(src.getWidth() * scale)),
+            h = Math.max(1, Math.round(src.getHeight() * scale));
+        Bitmap sample = Bitmap.createScaledBitmap(src, w, h, true);
+        int[] pixels = new int[w * h];
+        sample.getPixels(pixels, 0, w, 0, 0, w, h);
+        if (sample != src) sample.recycle();
+        result[i] = new PageImage(original[i], Native.contentBounds(w, h, pixels, padding));
+      }
+      return result;
+    }
 
     PageImage(Bitmap bitmap, float width, float height) {
+      this.crop = null;
       this.bitmap = bitmap;
       this.width = width;
       this.height = height;
@@ -38,6 +65,7 @@ final class FixedDocument implements Closeable {
   final String identity;
 
   FixedDocument(Context context, Uri uri) throws Exception {
+    cacheRoot = context.getCacheDir();
     name = DocumentAccess.name(context, uri);
     String kind = DocumentAccess.kind(context, uri, name);
     JSONArray metadata = new JSONArray();
@@ -90,9 +118,14 @@ final class FixedDocument implements Closeable {
       int first, int end, int width, int height, float zoom, boolean fitPage, boolean continuous)
       throws IOException {
     try {
-      if (pdf != null && !continuous) {
+      PdfRasterCache disk = null;
+      if (pdf != null && revision != null) {
+        int fitHeight = fitPage ? height : 0;
+        disk =
+            new PdfRasterCache(cacheRoot, revision, first, end, width, fitHeight, zoom, continuous);
         PageImage[] saved =
-            PdfResume.restore(revision, first, end, width, fitPage ? height : 0, zoom);
+            continuous ? null : PdfResume.restore(revision, first, end, width, fitHeight, zoom);
+        if (saved == null) saved = disk.load(end - first);
         if (saved != null) {
           visible.clear();
           for (int i = 0; i < saved.length; i++) {
@@ -103,9 +136,12 @@ final class FixedDocument implements Closeable {
           return saved;
         }
       }
+      long start = android.os.SystemClock.elapsedRealtime();
       PageImage[] images = renderPages(first, end, width, height, zoom, fitPage, continuous);
       if (pdf != null && !continuous)
         PdfResume.keep(revision, first, width, fitPage ? height : 0, zoom, images);
+      if (disk != null && android.os.SystemClock.elapsedRealtime() - start >= 300)
+        disk.store(images);
       return images;
     } catch (IOException | RuntimeException failure) {
       // Preserve printed page numbers and a readable facing page if a member
@@ -152,9 +188,9 @@ final class FixedDocument implements Closeable {
           if (pdf != null) {
             opened = pdf.openPage(p);
             size = new Size(opened.getWidth(), opened.getHeight());
-            // Only one Android PDF page can be open at a time. For a single
-            // page, retain the handle and render directly after measuring it.
-            if (result.length > 1) {
+            // The final measured handle can be rendered first, after the spread's
+            // scale is known. Reopening it would parse the same page content twice.
+            if (p != end - 1) {
               opened.close();
               opened = null;
             }
@@ -177,7 +213,8 @@ final class FixedDocument implements Closeable {
       if (fitPage) scale = Math.min(scale, height / tallest);
       scale *= zoom;
       long pixels = Math.min(8_000_000L, Runtime.getRuntime().maxMemory() / 20) / result.length;
-      for (int p = first; p < end; p++) {
+      for (int slot = 0; slot < result.length; slot++) {
+        int p = pdf == null ? first + slot : end - 1 - slot;
         Size size = dimensions.get(p);
         float pageScale = scale;
         if (continuous) {
@@ -205,10 +242,12 @@ final class FixedDocument implements Closeable {
           Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
           bitmap.eraseColor(Color.WHITE);
           opened.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-          opened.close();
-          opened = null;
           bitmap.prepareToDraw();
           page = new PageImage(bitmap, size.getWidth(), size.getHeight());
+        }
+        if (opened != null) {
+          opened.close();
+          opened = null;
         }
         visible.put(p, page);
         result[p - first] = page;

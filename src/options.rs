@@ -8,6 +8,8 @@ use std::path::PathBuf;
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Options {
+    pub dictionary_german: bool,
+    pub dictionaries: [Option<PathBuf>; 2],
     pub copy_with_source: bool,
     pub filename_order: FilenameOrder,
     pub filename_isbn: bool,
@@ -30,7 +32,7 @@ impl Options {
             .unwrap_or_default()
     }
 
-    fn update(&mut self, change: impl FnOnce(&mut Self)) -> io::Result<()> {
+    pub(crate) fn update(&mut self, change: impl FnOnce(&mut Self)) -> io::Result<()> {
         let path = Self::path()?;
         let _lock = crate::file_state::lock(&path)?;
         let mut saved = Self::load();

@@ -38,7 +38,7 @@ final class SpreadView extends View {
 
   private boolean directSelection;
   private ActionMode selectionActions;
-  private Runnable copySelection, highlightSelection, noteSelection, findSelection;
+  private Runnable copySelection, highlightSelection, noteSelection, findSelection, lookupSelection;
   private final Runnable hold =
       () -> {
         if (pinching || dragging || secondTap || !selectable || pages.length == 0) return;
@@ -78,6 +78,7 @@ final class SpreadView extends View {
     }
     if (index < 0 || index >= pages.length || line.length < 4) return null;
     bounds(index, pageRect);
+    fullBounds(index, pageRect);
     int i = end ? line.length - 4 : 0;
     float x = end ? line[i + 2] : line[i];
     return new float[] {
@@ -88,8 +89,10 @@ final class SpreadView extends View {
     };
   }
 
-  boolean offerDirect(Runnable copy, Runnable highlight, Runnable note, Runnable find) {
+  boolean offerDirect(
+      Runnable copy, Runnable highlight, Runnable note, Runnable find, Runnable lookup) {
     if (!directSelection) return false;
+    lookupSelection = lookup;
     copySelection = copy;
     highlightSelection = highlight;
     noteSelection = note;
@@ -103,7 +106,7 @@ final class SpreadView extends View {
         startActionMode(
             new ActionMode.Callback2() {
               public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                String[] names = {"Copy", "Highlight", "Add note", "Find in book"};
+                String[] names = {"Copy", "Highlight", "Add note", "Find in book", "Look up"};
                 for (int i = 0; i < names.length; i++)
                   menu.add(0, i, i, names[i]).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
                 return true;
@@ -114,6 +117,10 @@ final class SpreadView extends View {
               }
 
               public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                if (item.getItemId() == 4) {
+                  lookupSelection.run();
+                  return true;
+                }
                 Runnable action =
                     new Runnable[] {copySelection, highlightSelection, noteSelection, findSelection}
                         [item.getItemId()];
@@ -379,6 +386,14 @@ final class SpreadView extends View {
     result.set(l, t, l + w * factor, t + pageHeight(index) * factor);
   }
 
+  private void fullBounds(int index, RectF rect) {
+    float[] b = pages[index].crop;
+    if (b == null) return;
+    float w = rect.width() / (b[2] - b[0]), h = rect.height() / (b[3] - b[1]);
+    float l = rect.left - b[0] * w, t = rect.top - b[1] * h;
+    rect.set(l, t, l + w, t + h);
+  }
+
   void show(
       int start, FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
     show(start, images, level, x, y, fit, false, start);
@@ -471,12 +486,15 @@ final class SpreadView extends View {
     for (int slot = 0; slot < pages.length; slot++) {
       int i = indexAt(slot);
       bounds(i, pageRect);
+      boolean inside = pageRect.contains(x, y);
+      selectionPage.set(pageRect);
+      fullBounds(i, pageRect);
       float l = pageRect.left;
       float w = pageRect.width(), h = pageRect.height(), top = pageRect.top;
-      boolean inside = x >= l && x <= l + w && y >= top && y <= top + h;
+
       if (w > 0 && h > 0 && (index == first + i || (index < 0 && inside))) {
         selectedPage = first + i;
-        selectionPage.set(pageRect);
+
         return new float[] {
           Math.max(0, Math.min(1, (x - l) / w)), Math.max(0, Math.min(1, (y - top) / h))
         };
@@ -537,6 +555,7 @@ final class SpreadView extends View {
     int index = page - first;
     if (index < 0 || index >= pages.length) return;
     bounds(index, pageRect);
+    if (target != null) fullBounds(index, pageRect);
     scrollX += pageRect.left;
     if (continuous) scrollY += pageRect.top;
     if (target != null) {
@@ -555,10 +574,10 @@ final class SpreadView extends View {
     invalidate();
   }
 
-  void highlight(int target, float[] rectangles) {
+  void highlight(int target, float[] rectangles, float[] next) {
     markedPage = target;
     boxes = rectangles;
-    facingBoxes = new float[0];
+    facingBoxes = next == null ? new float[0] : next;
     reveal = boxes.length >= 4;
     revealMatch();
     listener.moved();
@@ -577,6 +596,7 @@ final class SpreadView extends View {
     int index = markedPage - first;
     if (!reveal || index < 0 || index >= pages.length) return;
     bounds(index, pageRect);
+    fullBounds(index, pageRect);
     setBox(0, pageRect.left, pageRect.top, pageRect.width(), pageRect.height());
     if (box.left < 0 || box.right > getWidth()) scrollX += box.centerX() - getWidth() / 2f;
     if (box.top < 0 || box.bottom > getHeight()) scrollY += box.centerY() - getHeight() / 2f;
@@ -691,6 +711,9 @@ final class SpreadView extends View {
       int index = first + logical;
       FixedDocument.PageImage image = pages[logical];
       bounds(logical, rect);
+      canvas.save();
+      canvas.clipRect(rect);
+      fullBounds(logical, rect);
       float left = rect.left, top = rect.top;
       float right = rect.right;
       if (image.bitmap == null) {
@@ -724,6 +747,7 @@ final class SpreadView extends View {
           canvas.drawRect(box, marker);
         }
       }
+      canvas.restore();
     }
     if (selectionActions != null) {
       for (int i = 0; i < 2; i++) {

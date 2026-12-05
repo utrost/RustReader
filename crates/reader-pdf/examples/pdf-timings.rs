@@ -58,7 +58,7 @@ fn measure_crop(document: &Document, page: usize) -> Result<(), String> {
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let usage =
-        "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--preview | --crop] [--all | PAGE ...]";
+        "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--metadata-only | --preview | --crop] [--all | PAGE ...]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let path = args.next().ok_or(usage)?;
     let start = Instant::now();
@@ -68,6 +68,20 @@ fn main() -> Result<(), String> {
         document.count,
         elapsed_ms(start)
     );
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--metadata-only").is_some() {
+        let start = Instant::now();
+        let indexed = document.metadata_reader().prepare();
+        let index_ms = elapsed_ms(start);
+        let fields = document.details();
+        println!("index_ok,index_ms,fields,total_ms");
+        println!(
+            "{indexed},{index_ms:.3},{},{:.3}",
+            fields.len(),
+            elapsed_ms(start)
+        );
+        return Ok(());
+    }
     let start = Instant::now();
     eprintln!(
         "{} metadata fields in {:.3} ms",
@@ -80,7 +94,6 @@ fn main() -> Result<(), String> {
         document.contents().len(),
         elapsed_ms(start)
     );
-    let mut args = args.peekable();
     let crop = args.next_if(|arg| arg == "--crop").is_some();
     let progressive = args.next_if(|arg| arg == "--preview").is_some();
     let arguments: Vec<_> = args.collect();

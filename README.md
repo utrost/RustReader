@@ -6,13 +6,15 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+**New in 0.6.0.** Find a phrase across two PDF pages or adjacent EPUB chapters. Fit a PDF or comic to its printed content, look up a selected word offline, copy a figure with a caption and citation, or export highlights and comments to a new PDF. **More → Open from Nextcloud** browses one remote folder at a time and opens a local copy in your chosen download folder.
+
 **New in 0.5.0.** Open **View → Continuous vertical** to scroll through a PDF or comic with one page below the next. Drag across PDF text on desktop or hold a word on Android to copy, highlight or add a note. **Navigate** groups contents, thumbnails and saved places. **More** contains book details, extraction and settings. The page counter opens page navigation.
 
 Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. A 389-page PDF returned 517 matches in 839 ms on an already-running Android 15 emulator, with the first match available in 14 ms. Reopening reduced the full search to 32 ms. On a freshly booted emulator, the same search took 4.14 s, with the first match available in 60 ms. These are individual runs. [Search measurements](docs/reading-roadmap.md#local-search-timings)
 
 ## Install
 
-Download the package for your system from [the 0.5.0 release](https://github.com/utrost/RustReader/releases/tag/v0.5.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [the 0.6.0 release](https://github.com/utrost/RustReader/releases/tag/v0.6.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -23,7 +25,18 @@ Download the package for your system from [the 0.5.0 release](https://github.com
 
 The Windows package links the Visual C++ runtime statically. Windows ships an unsigned executable. The Mac app is ad-hoc signed and unnotarized. The operating system may ask you to approve the first launch. Keep the executable, PDF library and notices together.
 
+## Reading and research
+
+- **Fit to content** is under **View** for PDFs and comics. Adjust margins when you need more space around a diagram or footnote. The choice is saved for each book.
+- **Find** can match a plain-text phrase across a page or chapter boundary. The result shows both locations. Opening it highlights the passage, and **Copy match** uses the source-reference preference. Regular expressions run within each page or chapter.
+- **Look up** opens from a selection. Choose an English and a German dictionary separately. Supported local files include StarDict ZIP archives and UTF-8 text with a headword, a tab, and its definition on each line. These files work offline.
+- **Copy figure with source** is in PDF region extraction. Select the image on its page, review the nearby caption, then edit the caption and copy. Rich-text clipboard destinations that accept embedded images can receive the image, caption and citation together. Plain-text destinations receive the caption and citation.
+- **Save annotated PDF copy** exports saved PDF highlights and notes from **Notes & highlights**. The copy can be opened in another PDF viewer. Your local reading notes and the original book remain available.
+- **Open from Nextcloud** uses your personal HTTPS WebDAV URL from Nextcloud's Files settings, your username and an app password. Choose a download folder on each device. RustReader lists the current folder and downloads the book you select. Reopening an unchanged download checks its contents before reuse. An edited local copy is preserved when a new one is downloaded. Saved passwords use the OS credential store. The downloaded book opens from your file manager offline.
+
 ## Benchmarks
+
+**0.6.0 PDF checks.** Reopening twelve expensive spreads in a fresh process averaged **375 ms on Linux** (760 ms maximum) and **777 ms on the Android 12 emulator** (960 ms maximum). On first visits, two emulator jumps exceeded two seconds, with a 4.47 s maximum. Complete metadata extraction across 506 PDFs averaged **1.11 ms** with a **17.48 ms** maximum. [Test conditions and distributions](docs/performance-0.6.0.md)
 
 In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on Linux. A PDF averaged **410 ms**, and reopening its saved spread averaged **464 ms**. Each cell below shows **mean / maximum in milliseconds** across five large books per format and three trials per book. Each open and reopen started a new reader process on Ubuntu 24.04 with a Core i5-9500, software graphics and OS file caches enabled.
 
@@ -43,7 +56,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.5.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.6.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 

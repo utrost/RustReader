@@ -1,5 +1,17 @@
 # Reading experience after 0.2.0
 
+## RustReader 0.6.0
+
+| Reading task | Available on desktop and Android |
+| --- | --- |
+| Read a tightly cropped page | View offers automatic content bounds, adjustable margins and full-page viewing for PDFs and comics. |
+| Find and quote a phrase | A plain-text query can span two consecutive PDF pages or EPUB chapters. The result identifies both sections. |
+| Use a figure or a note elsewhere | Copy a figure, caption and citation together. Export local PDF highlights and comments to an annotated copy. |
+| Read a bilingual book | Look up selected English and German words using an installed dictionary or local dictionary files. |
+| Open a remote book | Browse one Nextcloud folder at a time and download the selected book to a chosen device folder. Local copies retain their reading positions. |
+
+The [performance report](performance-0.6.0.md) covers the 506-PDF metadata comparison and the targeted spread timings. The [device checklist](android-device-check.md) covers the remaining BOOX and tablet checks.
+
 ## RustReader 0.5.0
 
 - [PDF selection](https://github.com/utrost/RustReader/issues/24) starts on the page with a mouse drag or a long press. Android offers selection handles and a contextual menu. A missed selection can start offline OCR.
@@ -108,7 +120,6 @@ The [desktop guide](../README.md#new-in-040) and [Android guide](../android/READ
 
 ## Backlog
 
-- **English and German word lookup.** Use an installed dictionary where available and open the definition without losing the passage.
 - **Accessibility and read-aloud.** Check keyboard and screen-reader access, then add offline EPUB narration with system voices and sentence-level resume.
 
 ## Earlier reading-tools verification

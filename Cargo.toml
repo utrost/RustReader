@@ -1,12 +1,14 @@
 [package]
 name = "rustreader"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 
 [dependencies]
 zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 reader-core = {path = "crates/reader-core"}
+reader-cloud = {path = "crates/reader-cloud"}
+keyring = {version = "3", features = ["apple-native","windows-native","sync-secret-service","crypto-rust","vendored"]}
 reader-pdf = {path = "crates/reader-pdf"}
 image = { version = "0.25", default-features = false, features = ["png","pnm","jpeg","webp","gif","bmp"] }
 directories = "6"
@@ -14,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+arboard = "3.7"
+base64 = "0.22"
 tinyfiledialogs = "3"
 turbojpeg = { version = "1.5", default-features = false, features = ["cmake"] }
 
@@ -29,8 +33,11 @@ eframe = { version = "=0.31.1", default-features = false, features = ["default_f
 # Enable Direct3D, including the system software adapter on remote desktops.
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+percent-encoding = "2"
+
 [workspace]
-members = ["crates/reader-core", "crates/reader-pdf"]
+members = ["crates/reader-core", "crates/reader-pdf", "crates/reader-cloud"]
 exclude = ["android/native", "vendor/otf-pdf-syntax"]
 resolver = "2"
 

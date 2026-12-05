@@ -4,6 +4,7 @@ use reader_pdf::Raster;
 use std::sync::mpsc::Receiver;
 
 enum Action {
+    Figure,
     CopyImage,
     SavePng,
     CopyText,
@@ -14,7 +15,12 @@ pub(super) enum Output {
     File(FileContent),
     Text(usize, String),
 }
+enum Prepared {
+    Output(Output),
+    Figure(Vec<u8>, String, String),
+}
 pub(super) struct Region {
+    figure: Option<(Vec<u8>, String, String)>,
     engine: Engine,
     ocr: reader_core::ocr::Pages,
     page: usize,
@@ -24,7 +30,7 @@ pub(super) struct Region {
     bounds: [f32; 4],
     preference_error: String,
     drag: Option<super::region_preview::Drag>,
-    job: Option<Receiver<Result<Output>>>,
+    job: Option<Receiver<Result<Prepared>>>,
 }
 pub(super) enum Event {
     Draw,
@@ -47,6 +53,7 @@ impl Region {
             Ok((doc.render(page, 768)?, doc.page_size(page)?))
         });
         Self {
+            figure: None,
             engine: engine.clone(),
             ocr,
             page,
@@ -64,6 +71,7 @@ impl Region {
         &mut self,
         ctx: &egui::Context,
         options: &mut crate::options::Options,
+        filename: &str,
     ) -> Result<Event> {
         if let Some(result) = self.preview.as_ref().and_then(|r| r.try_recv().ok()) {
             self.preview = None;
@@ -77,7 +85,59 @@ impl Region {
         }
         if let Some(result) = self.job.as_ref().and_then(|r| r.try_recv().ok()) {
             self.job = None;
-            return result.map(Event::Output);
+            match result? {
+                Prepared::Figure(png, caption, reference) => {
+                    self.figure = Some((png, caption, reference))
+                }
+                Prepared::Output(output) => return Ok(Event::Output(output)),
+            }
+        }
+        if let Some((png, caption, reference)) = &mut self.figure {
+            let modal = egui::Modal::new("figure with source".into()).show(ctx, |ui| {
+                ui.set_width(390.);
+                ui.heading("Copy figure with source");
+                if let Some(texture) = &self.texture {
+                    let [l, t, r, b] = self.bounds.map(|x| x / 100.);
+                    let uv = egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
+                    let size = texture.size_vec2() * uv.size();
+                    let k = (ui.available_width() / size.x)
+                        .min(ctx.screen_rect().height() * 0.32 / size.y);
+                    ui.add(egui::Image::new(texture).uv(uv).fit_to_exact_size(size * k));
+                }
+                ui.label("Caption");
+                ui.text_edit_multiline(caption);
+                ui.label(reference.as_str());
+                (
+                    ui.button("Copy figure, caption and source").clicked(),
+                    ui.button("Back").clicked(),
+                )
+            });
+            if modal.inner.0 {
+                use base64::Engine;
+                let image = base64::engine::general_purpose::STANDARD.encode(png);
+                let escape = |s: &str| {
+                    s.replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+                        .replace('\n', "<br>")
+                };
+                let html=format!("<figure><img alt='Figure' src='data:image/png;base64,{image}'><figcaption>{}<br>{}</figcaption></figure>",escape(caption),escape(reference));
+                let text = format!("{}\n{}", caption.trim(), reference);
+                thread_local! {static CLIP:std::cell::RefCell<Option<arboard::Clipboard>>=const{std::cell::RefCell::new(None)};}
+                CLIP.with(|cell| {
+                    let mut clip = cell.borrow_mut();
+                    if clip.is_none() {
+                        *clip = Some(arboard::Clipboard::new()?);
+                    }
+                    clip.as_mut().unwrap().set_html(html, Some(text))
+                })
+                .map_err(|e| e.to_string())?;
+                return Ok(Event::Close);
+            }
+            if modal.inner.1 || modal.should_close() {
+                self.figure = None;
+            }
+            return Ok(Event::Pending);
         }
         let mut resolution = options.crop_resolution();
         let mut close = false;
@@ -143,6 +203,9 @@ impl Region {
                     if ui.button("Copy image").clicked() {
                         action = Some(Action::CopyImage);
                     }
+                    if ui.button("Copy figure with source…").clicked() {
+                        action = Some(Action::Figure);
+                    }
                     if ui.button("Save PNG…").clicked() {
                         action = Some(Action::SavePng);
                     }
@@ -154,6 +217,7 @@ impl Region {
                         let (engine, page, resolution) =
                             (self.engine.clone(), self.page, resolution);
                         let bounds = self.bounds.map(|v| v / 100.);
+                        let filename = filename.to_owned();
                         self.job = Some(worker(ctx, move || {
                             let doc = engine.lock().map_err(|e| e.to_string())?;
                             if matches!(action, Action::CopyText) {
@@ -163,19 +227,45 @@ impl Region {
                                         "The selected region contains no selectable text.".into()
                                     );
                                 }
-                                return Ok(Output::Text(page, text));
+                                return Ok(Prepared::Output(Output::Text(page, text)));
                             }
                             let raster = doc.region(page, bounds, resolution)?;
+                            if matches!(action, Action::Figure) {
+                                let [l, _, r, b] = bounds;
+                                let caption = if b < 1. {
+                                    doc.region_passage(page, [l, b, r, (b + 0.12).min(1.)], &ocr)
+                                        .unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
+                                let label = doc.page_info(page)?.label;
+                                let source = format!(
+                                    "{} · {}",
+                                    reader_core::citation::bibliography(
+                                        doc.details(),
+                                        &filename,
+                                        true
+                                    ),
+                                    reader_core::citation::pdf_location(
+                                        page,
+                                        &label,
+                                        doc.contents()
+                                    )
+                                );
+                                return Ok(Prepared::Figure(raster.png()?, caption, source));
+                            }
                             drop(doc);
                             if matches!(action, Action::SavePng) {
-                                return Ok(Output::File(FileContent {
+                                return Ok(Prepared::Output(Output::File(FileContent {
                                     name: format!("Page {} region.png", page + 1),
                                     bytes: raster.png()?,
-                                }));
+                                })));
                             }
-                            Ok(Output::Image(egui::ColorImage::from_rgba_unmultiplied(
-                                [raster.width, raster.height],
-                                &raster.rgba,
+                            Ok(Prepared::Output(Output::Image(
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [raster.width, raster.height],
+                                    &raster.rgba,
+                                ),
                             )))
                         }));
                     }

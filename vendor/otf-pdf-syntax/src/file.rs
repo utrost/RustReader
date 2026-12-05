@@ -565,17 +565,27 @@ impl File {
     /// Runs `parse` over a window at `offset`, growing the window while the
     /// parse runs out of input before the end of the file.
     fn with_window<T>(&self, offset: u64, mut parse: impl FnMut(&[u8]) -> Result<T>) -> Result<T> {
-        let mut size = WINDOW;
+        let limit = self.len.saturating_sub(offset).min(self.limits.max_object_size);
+        let mut target = WINDOW.min(limit);
+        let mut buf = self.read(offset, target)?;
         loop {
-            let buf = self.read(offset, size)?;
             match parse(&buf) {
-                Err(Error::UnexpectedEof) if offset + size < self.len => {
-                    if size >= self.limits.max_object_size {
-                        return Err(Error::Limit(LimitKind::ObjectSize));
+                Err(Error::UnexpectedEof) if buf.len() as u64 == target && target < limit => {
+                    let previous = buf.len();
+                    target = target.saturating_mul(4).min(limit);
+                    buf.resize(usize::try_from(target).map_err(|_| Error::Limit(LimitKind::ObjectSize))?, 0);
+                    let mut filled = previous;
+                    while filled < buf.len() {
+                        let n = self.source.read_at(offset + filled as u64, &mut buf[filled..])?;
+                        if n == 0 { break; }
+                        filled += n;
                     }
-                    size = (size * 4).min(self.limits.max_object_size);
+                    buf.truncate(filled);
                 }
-                other => return other,
+                Err(Error::UnexpectedEof) if target == self.limits.max_object_size && offset + target < self.len => {
+                    return Err(Error::Limit(LimitKind::ObjectSize));
+                }
+                result => return result,
             }
         }
     }

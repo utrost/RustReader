@@ -2,6 +2,12 @@
 
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
+## Android 0.6.0
+
+Install the signed APK and open a book from Files. Choose **RustReader → Always** for EPUB and PDF separately. For testing on a BOOX Go 10.3 or an 11-inch tablet, follow the [device check](../docs/android-device-check.md).
+
+**View → Fit to content** trims the margins of PDFs and comics. **More → Open from Nextcloud** lets you choose a device folder and browse a personal WebDAV account. **Look up** is available on selected words. In PDF region extraction, **Copy figure with source** lets you edit the caption. **Navigate → Notes & highlights → Export** can write a new PDF with standard annotations.
+
 ## Reading tools in 0.5.0
 
 Open **View** in a PDF or comic to choose **Single page**, **Facing pages**, or **Continuous vertical**. The check mark shows the active choice. In continuous view, swipe up or down and stop anywhere between two pages. RustReader remembers the page and your offset when you reopen the file. Tap the page counter to jump. **Navigate** contains thumbnails and saved places. **More → Open book** opens a different file.
@@ -67,7 +73,7 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.5.0/RustReader-0.5.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.5.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.6.0/RustReader-0.6.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.6.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
 
 ```sh
 adb install -r /path/to/RustReader-android.apk

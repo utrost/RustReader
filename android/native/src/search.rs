@@ -68,6 +68,30 @@ fn snippet_row(
     (start, end, snippet, left, right)
 }
 
+fn boundary_row(
+    id: jlong,
+    pdf: bool,
+    section: usize,
+    text: &str,
+    query: &SearchQuery,
+    following: bool,
+) -> Option<(usize, serde_json::Value)> {
+    if !following || !query.may_cross(text) {
+        return None;
+    }
+    let next = section_text(id, pdf, section + 1).ok()?;
+    let (a, b) = query.across(text, &next)?;
+    let start = text[..a.start].encode_utf16().count();
+    let end = text.encode_utf16().count();
+    let next_end = next[b.clone()].encode_utf16().count();
+    let quote = format!("{} {}", text[a.clone()].trim_end(), next[b].trim_start());
+    let row = snippet_row(&quote, 0..quote.len(), start, end);
+    Some((
+        a.start,
+        serde_json::json!([row.0, row.1, row.2, row.3, row.4, next_end]),
+    ))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_selectedPhrase(
     mut env: JNIEnv,
@@ -109,6 +133,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
     from: jint,
     units: jint,
     limit: jint,
+    following: jboolean,
 ) -> jstring {
     let result = (|| {
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
@@ -125,13 +150,25 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
             let start = utf16;
             utf16 += text[r.clone()].encode_utf16().count();
             byte = r.end;
-            rows.push(snippet_row(&text, r, start, utf16));
+            rows.push(serde_json::json!(snippet_row(&text, r, start, utf16)));
         }
         let resume = if rows.len() == limit as usize && byte < text.len() {
             byte as i64
         } else {
             -1
         };
+        if resume < 0 {
+            if let Some((_, row)) = boundary_row(
+                id,
+                is_pdf != 0,
+                section as usize,
+                &text,
+                &query,
+                following != 0,
+            ) {
+                rows.push(row);
+            }
+        }
         let lacks_text = is_pdf != 0 && from == 0 && text.trim().is_empty();
         let json = serde_json::json!([resume, utf16, rows, lacks_text]).to_string();
         env.new_string(json)
@@ -152,6 +189,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_neighborMatch(
     flags: jint,
     cursor: jint,
     forward: jboolean,
+    following: jboolean,
 ) -> jstring {
     let result = (|| {
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
@@ -179,11 +217,23 @@ pub extern "system" fn Java_org_rustreader_app_Native_neighborMatch(
         } else {
             query.ranges(&text, 0).take_while(|r| r.end <= byte).last()
         };
-        let row = found.map(|r| {
+        let mut row = found.map(|r| {
             let start = text[..r.start].encode_utf16().count();
             let end = start + text[r.clone()].encode_utf16().count();
-            snippet_row(&text, r, start, end)
+            serde_json::json!(snippet_row(&text, r, start, end))
         });
+        if let Some((start, boundary)) = boundary_row(
+            id,
+            is_pdf != 0,
+            section as usize,
+            &text,
+            &query,
+            following != 0,
+        ) {
+            if (forward != 0 && row.is_none() && start >= byte) || (forward == 0 && cursor < 0) {
+                row = Some(boundary);
+            }
+        }
         let json = serde_json::to_string(&row).map_err(|e| e.to_string())?;
         env.new_string(json)
             .map(|s| s.into_raw())
@@ -235,6 +285,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_copySearchResult(
     section: jint,
     start: jint,
     end: jint,
+    next_end: jint,
     input: JString,
     flags: jint,
     surrounding: jboolean,
@@ -248,6 +299,38 @@ pub extern "system" fn Java_org_rustreader_app_Native_copySearchResult(
         let name: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
         let section = usize::try_from(section).map_err(|e| e.to_string())?;
         let text = section_text(id, pdf != 0, section)?;
+        if next_end > 0 {
+            let next = section_text(id, pdf != 0, section + 1)?;
+            let units = Offsets::Utf16;
+            let first = units.byte(&text, start as usize)?..units.byte(&text, end as usize)?;
+            let last = units.byte(&next, next_end as usize)?;
+            let mut quote = search_result::across(
+                &text,
+                &next,
+                first,
+                last,
+                &query,
+                surrounding != 0,
+                pdf != 0,
+            )?;
+            if cite != 0 {
+                if pdf != 0 {
+                    let doc = super::pdf(id)?;
+                    quote = format!(
+                        "{quote}\n\n— {}",
+                        super::pdf_citation(&doc, section, section + 1, &name)?
+                    );
+                } else {
+                    quote = super::with_book(id, |book| {
+                        Ok(search_result::cite_chapters(book, section, &name, &quote))
+                    })?;
+                }
+            }
+            return env
+                .new_string(quote)
+                .map(|s| s.into_raw())
+                .map_err(|e| e.to_string());
+        }
         let bytes = search_result::range(
             &text,
             start as usize..end as usize,

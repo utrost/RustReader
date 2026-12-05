@@ -1,4 +1,5 @@
 pub mod crop;
+pub mod margins;
 pub mod quote;
 pub mod search_result;
 use crate::{Epub, Result};

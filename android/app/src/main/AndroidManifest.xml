@@ -1,5 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustreader.app" android:versionCode="500" android:versionName="0.5.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.rustreader.app" android:versionCode="600" android:versionName="0.6.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <queries><intent><action android:name="android.intent.action.PROCESS_TEXT"/><data android:mimeType="text/plain"/></intent></queries>
     <application android:icon="@drawable/rustreader" android:label="RustReader" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <provider android:name=".ClipboardImage" android:authorities="org.rustreader.app.clipboard" android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".FixedActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">

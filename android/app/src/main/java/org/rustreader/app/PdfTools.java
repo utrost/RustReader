@@ -203,17 +203,21 @@ final class PdfTools implements Closeable {
         () -> token == generation && openedAt == navigation,
         true,
         this::document,
-        (page, start, end) -> {
+        (page, start, end, nextEnd) -> {
           activity.goToPage(page + 1);
           int visit = navigation;
           worker.execute(
               () -> {
                 try {
                   float[] bounds = Native.pdfMatch(document(), page, start, end);
+                  float[] next =
+                      nextEnd > 0
+                          ? Native.pdfMatch(document(), page + 1, 0, nextEnd)
+                          : new float[0];
                   post(
                       token,
                       () -> {
-                        if (visit == navigation) activity.highlight(page, bounds);
+                        if (visit == navigation) activity.highlight(page, bounds, next);
                       });
                 } catch (IOException ignored) {
                   // Extracted text may have no corresponding visible glyphs.
@@ -530,6 +534,27 @@ final class PdfTools implements Closeable {
                         } catch (IOException e) {
                           png.delete();
                           throw e;
+                        }
+                        if (action == PdfRegion.Action.FIGURE) {
+                          String below = "";
+                          if (area[3] < 1)
+                            try {
+                              below =
+                                  Native.pdfRegion(
+                                      document(),
+                                      page,
+                                      area[0],
+                                      area[3],
+                                      area[2],
+                                      Math.min(1, area[3] + .12f),
+                                      edge,
+                                      "");
+                            } catch (IOException ignored) {
+                            }
+                          String caption = below;
+                          String source = Native.pdfSource(document(), page, page, name);
+                          post(token, () -> ClipboardImage.figure(activity, png, caption, source));
+                          return;
                         }
                         post(
                             token,

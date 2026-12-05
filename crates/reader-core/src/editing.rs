@@ -276,8 +276,19 @@ pub fn filename_with_isbn(
     if stem.is_empty() {
         return Err("The metadata produces an empty filename.".into());
     }
+    let reserved = reserved_filename(stem);
+    if !["epub", "pdf"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+        return Err("Unsupported filename extension.".into());
+    }
+    Ok(format!(
+        "{}{stem}{suffix}.{ext}",
+        if reserved { "_" } else { "" }
+    ))
+}
+
+pub fn reserved_filename(stem: &str) -> bool {
     let first = stem.split('.').next().unwrap().trim_end().to_uppercase();
-    let reserved = matches!(
+    matches!(
         first.as_str(),
         "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
     ) || ["COM", "LPT"].iter().any(|p| {
@@ -287,14 +298,7 @@ pub fn filename_with_isbn(
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
             )
         })
-    });
-    if !["epub", "pdf"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-        return Err("Unsupported filename extension.".into());
-    }
-    Ok(format!(
-        "{}{stem}{suffix}.{ext}",
-        if reserved { "_" } else { "" }
-    ))
+    })
 }
 
 pub fn escape(s: &str) -> String {

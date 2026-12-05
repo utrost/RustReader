@@ -52,6 +52,7 @@ impl View {
 }
 
 struct Page {
+    content: [f32; 4],
     size: Vec2,
     edge: usize,
     texture: Result<TextureHandle>,
@@ -71,9 +72,19 @@ impl Page {
             .map_or(0, |texture| texture.size().iter().product())
     }
 
-    fn show(&self, ui: &mut egui::Ui, size: Vec2, number: usize) -> egui::Rect {
+    fn show(&self, ui: &mut egui::Ui, size: Vec2, number: usize, crop: [f32; 4]) -> egui::Rect {
         match &self.texture {
-            Ok(texture) => ui.image((texture.id(), size)).rect,
+            Ok(texture) => {
+                ui.add(
+                    egui::Image::new(texture)
+                        .uv(egui::Rect::from_min_max(
+                            egui::pos2(crop[0], crop[1]),
+                            egui::pos2(crop[2], crop[3]),
+                        ))
+                        .fit_to_exact_size(size),
+                )
+                .rect
+            }
             Err(error) => {
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
                 ui.painter().rect_filled(rect, 0., egui::Color32::WHITE);
@@ -92,7 +103,7 @@ impl Page {
 }
 
 enum RenderUpdate {
-    Page(Raster),
+    Page(Raster, [f32; 4]),
     Finished(Range<usize>, Result<()>),
 }
 
@@ -101,6 +112,7 @@ fn native_image(raster: reader_pdf::Raster) -> ColorImage {
 }
 
 struct Match {
+    next: Vec<[f32; 4]>,
     page: usize,
     boxes: Vec<[f32; 4]>,
     reveal: bool,
@@ -208,6 +220,7 @@ impl FixedPages {
             self.focus_page = Some(page);
         } else {
             self.found = Some(Match {
+                next: Vec::new(),
                 page,
                 boxes,
                 reveal: true,
@@ -253,8 +266,49 @@ impl FixedPages {
                 })
                 .unwrap_or_default();
             let _ = tx.send(Match {
+                next: Vec::new(),
                 page,
                 boxes,
+                reveal: true,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn find_span(
+        &mut self,
+        engine: crate::book::Engine,
+        page: usize,
+        left: Range<usize>,
+        next_end: usize,
+        ocr: crate::search::OcrPages,
+        ctx: &Context,
+    ) {
+        self.clear_match();
+        let (tx, rx) = mpsc::channel();
+        self.finding = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let bounds = |page, range: Range<usize>| -> Option<Vec<[f32; 4]>> {
+                let doc = engine.lock().ok()?;
+                if let Some(active) = doc.active_ocr(page, &ocr).ok()? {
+                    return Some(active.bounds(range));
+                }
+                let text = doc.search_text(page).ok()?;
+                let selected = text.get(range.clone())?;
+                let start = range.start + selected.len() - selected.trim_start().len();
+                let end = range.start + selected.trim_end().len();
+                if start >= end {
+                    return Some(vec![]);
+                }
+                let a = text[..start].encode_utf16().count();
+                doc.text_range_bounds(page, a..a + text[start..end].encode_utf16().count())
+                    .ok()
+            };
+            let _ = tx.send(Match {
+                page,
+                boxes: bounds(page, left).unwrap_or_default(),
+                next: bounds(page + 1, 0..next_end).unwrap_or_default(),
                 reveal: true,
             });
             ctx.request_repaint();
@@ -321,7 +375,7 @@ impl FixedPages {
         };
         while let Some(job) = &self.job {
             match job.try_recv() {
-                Ok(RenderUpdate::Page(raster)) => {
+                Ok(RenderUpdate::Page(raster, content)) => {
                     if raster.image.is_err()
                         && self
                             .cache
@@ -335,6 +389,7 @@ impl FixedPages {
                     self.cache.insert(
                         raster.page,
                         Page {
+                            content,
                             size: raster.size,
                             edge: raster.edge,
                             texture: raster.image.map(|image| {
@@ -366,9 +421,24 @@ impl FixedPages {
             .cache
             .get(&pos.page)
             .map_or(egui::vec2(612., 792.), |p| p.size);
-        let sizes: Vec<_> = visible
+        let originals: Vec<_> = visible
             .clone()
             .map(|i| self.cache.get(&i).map_or(placeholder, |p| p.size))
+            .collect();
+        let crops: Vec<_> = visible
+            .clone()
+            .map(|i| {
+                self.cache
+                    .get(&i)
+                    .filter(|_| pos.crop_margins)
+                    .map(|p| reader_core::extraction::margins::adjust(p.content, pos.crop_padding))
+                    .unwrap_or(reader_core::extraction::margins::FULL)
+            })
+            .collect();
+        let sizes: Vec<_> = originals
+            .iter()
+            .zip(&crops)
+            .map(|(s, [l, t, r, b])| *s * egui::vec2(r - l, b - t))
             .collect();
         let pdf = matches!(doc, Document::Pdf(_));
         let direct = matches!(doc, Document::Pdf(p) if p.engine.is_some());
@@ -410,7 +480,31 @@ impl FixedPages {
                 page.edge >= view.raster_edge(page.size, scales[i - visible.start])
             });
         if !sharp && self.job.is_none() && self.failed.as_ref() != Some(&visible) {
-            self.start(ctx, doc, path, visible.clone(), view);
+            let boost = if view.fit {
+                scales
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        k / if pos.continuous {
+                            view.scale(&originals[i..=i], pdf)
+                        } else {
+                            view.scale(&originals, pdf)
+                        }
+                    })
+                    .fold(1., f32::max)
+            } else {
+                1.
+            };
+            self.start(
+                ctx,
+                doc,
+                path,
+                visible.clone(),
+                View {
+                    size: view.size * boost,
+                    ..view
+                },
+            );
         }
         if let Document::Pdf(pdf) = doc {
             if let Some(engine) = &pdf.engine {
@@ -475,8 +569,15 @@ impl FixedPages {
                         );
                         continue;
                     };
-                    let page = cached.show(ui, extent, i + 1);
-                    page_rects.push((i, page));
+                    let crop = crops[logical];
+                    let sheet = cached.show(ui, extent, i + 1, crop);
+                    let full = originals[logical] * scales[logical];
+                    let page = egui::Rect::from_min_size(
+                        sheet.min - full * egui::vec2(crop[0], crop[1]),
+                        full,
+                    );
+                    page_rects.push((i, sheet, page));
+                    let paint = ui.painter().with_clip_rect(sheet.intersect(ui.clip_rect()));
                     if self.focus_page == Some(i) {
                         ui.scroll_to_rect(
                             egui::Rect::from_min_size(
@@ -497,7 +598,7 @@ impl FixedPages {
                     };
                     for entry in &marks.entries {
                         for &bounds in entry.bookmark.page_boxes(i) {
-                            ui.painter().rect_filled(
+                            paint.rect_filled(
                                 screen_rect(bounds),
                                 1.,
                                 egui::Color32::from_rgba_unmultiplied(174, 209, 59, 80),
@@ -506,7 +607,7 @@ impl FixedPages {
                     }
                     if let Some(mark) = &self.selected {
                         for &bounds in mark.page_boxes(i) {
-                            ui.painter().rect_filled(
+                            paint.rect_filled(
                                 screen_rect(bounds),
                                 1.,
                                 egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
@@ -516,7 +617,7 @@ impl FixedPages {
                     if direct || self.draw_region {
                         let input = ui
                             .interact(
-                                page,
+                                sheet,
                                 ui.id().with(("select pdf text", i)),
                                 egui::Sense::click_and_drag(),
                             )
@@ -544,9 +645,11 @@ impl FixedPages {
                                 let stroke =
                                     egui::Stroke::new(1.5_f32, ui.visuals().selection.stroke.color);
                                 if self.draw_region {
-                                    let rect =
-                                        egui::Rect::from_two_pos(page.clamp(from), page.clamp(to));
-                                    ui.painter().rect_filled(
+                                    let rect = egui::Rect::from_two_pos(
+                                        sheet.clamp(from),
+                                        sheet.clamp(to),
+                                    );
+                                    paint.rect_filled(
                                         rect,
                                         0.,
                                         ui.visuals().selection.bg_fill.linear_multiply(0.25),
@@ -566,8 +669,8 @@ impl FixedPages {
                                         [n.x, n.y]
                                     };
                                     if self.draw_region {
-                                        let a = normalized(page.clamp(from));
-                                        let b = normalized(page.clamp(to));
+                                        let a = normalized(sheet.clamp(from));
+                                        let b = normalized(sheet.clamp(to));
                                         let bounds = [
                                             a[0].min(b[0]),
                                             a[1].min(b[1]),
@@ -586,18 +689,24 @@ impl FixedPages {
                             }
                         }
                     }
-                    if let Some(hit) = self.found.as_mut().filter(|hit| hit.page == i) {
-                        for &[left, top, right, bottom] in &hit.boxes {
+                    if let Some(hit) = self
+                        .found
+                        .as_mut()
+                        .filter(|hit| hit.page == i || (hit.page + 1 == i && !hit.next.is_empty()))
+                    {
+                        for &[left, top, right, bottom] in
+                            if i == hit.page { &hit.boxes } else { &hit.next }
+                        {
                             let rect = egui::Rect::from_min_max(
                                 page.min + page.size() * egui::vec2(left, top),
                                 page.min + page.size() * egui::vec2(right, bottom),
                             );
-                            ui.painter().rect_filled(
+                            paint.rect_filled(
                                 rect.expand(1.),
                                 1.,
                                 egui::Color32::from_rgba_unmultiplied(255, 193, 31, 100),
                             );
-                            if hit.reveal {
+                            if hit.reveal && hit.page == i {
                                 ui.scroll_to_rect(rect.expand(16.), None);
                                 hit.reveal = false;
                             }
@@ -611,7 +720,9 @@ impl FixedPages {
             });
         });
         if let (Some((from, end)), Document::Pdf(pdf)) = (selection, doc) {
-            if let Some((page, rect)) = page_rects.into_iter().find(|(_, rect)| rect.contains(end))
+            if let Some((page, _, rect)) = page_rects
+                .into_iter()
+                .find(|(_, sheet, _)| sheet.contains(end))
             {
                 if let Some(engine) = &pdf.engine {
                     let relative = (end - rect.min) / rect.size();
@@ -658,6 +769,10 @@ impl FixedPages {
             .clone()
             .filter_map(|i| self.cache.get(&i).map(|p| (i, (p.size, p.edge))))
             .collect();
+        let disk = match doc {
+            Document::Pdf(p) => p.rasters.clone(),
+            _ => None,
+        };
         let engine = match doc {
             Document::Pdf(p) => p.engine.clone(),
             _ => None,
@@ -671,8 +786,21 @@ impl FixedPages {
         let ctx = ctx.clone();
         let path = path.to_owned();
         std::thread::spawn(move || {
-            let emit = |page| {
-                let _ = tx.send(RenderUpdate::Page(page));
+            let emit = |raster: Raster| {
+                let content = raster
+                    .image
+                    .as_ref()
+                    .map(|img| {
+                        let [w, h] = img.size;
+                        let nx = w.min(384);
+                        let ny = h.min(384);
+                        reader_core::extraction::margins::detect(nx, ny, |x, y| {
+                            let color = img.pixels[(y * h / ny) * w + (x * w / nx)];
+                            [color.r(), color.g(), color.b()]
+                        })
+                    })
+                    .unwrap_or(reader_core::extraction::margins::FULL);
+                let _ = tx.send(RenderUpdate::Page(raster, content));
                 ctx.request_repaint();
             };
             let result = (|| {
@@ -694,6 +822,10 @@ impl FixedPages {
                         view,
                         true,
                         |page, edge, size| {
+                            if let Some(image) = disk.as_ref().and_then(|d| d.load(page, edge)) {
+                                return Ok(native_image(image));
+                            }
+                            let started = std::time::Instant::now();
                             let image = if cache.contains_key(&page) {
                                 doc.render(page, edge as u16)
                             } else {
@@ -706,6 +838,11 @@ impl FixedPages {
                                     });
                                 })
                             };
+                            if started.elapsed() >= std::time::Duration::from_millis(300) {
+                                if let (Ok(raster), Some(disk)) = (&image, &disk) {
+                                    let _ = disk.store(page, edge, raster);
+                                }
+                            }
                             image.map(native_image)
                         },
                         emit,

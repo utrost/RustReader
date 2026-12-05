@@ -39,6 +39,59 @@ public final class ClipboardImage extends ContentProvider {
           .show();
   }
 
+  static void figure(android.app.Activity activity, File png, String caption, String source) {
+    android.widget.LinearLayout form = new android.widget.LinearLayout(activity);
+    form.setOrientation(android.widget.LinearLayout.VERTICAL);
+    android.widget.ImageView image = new android.widget.ImageView(activity);
+    android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    android.graphics.BitmapFactory.decodeFile(png.getPath(), options);
+    options.inSampleSize =
+        Math.max(1, Integer.highestOneBit(Math.max(options.outHeight, options.outWidth) / 512));
+    options.inJustDecodeBounds = false;
+    image.setImageBitmap(android.graphics.BitmapFactory.decodeFile(png.getPath(), options));
+    form.addView(
+        image,
+        new android.widget.LinearLayout.LayoutParams(
+            -1, activity.getResources().getDisplayMetrics().heightPixels / 4));
+    android.widget.EditText edit = new android.widget.EditText(activity);
+    edit.setHint("Caption");
+    edit.setText(caption);
+    edit.setMaxLines(5);
+    form.addView(edit);
+    android.widget.TextView ref = new android.widget.TextView(activity);
+    ref.setText(source);
+    form.addView(ref);
+    new android.app.AlertDialog.Builder(activity)
+        .setTitle("Copy figure with source")
+        .setView(form)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(
+            "Copy",
+            (d, w) -> {
+              Uri uri =
+                  new Uri.Builder()
+                      .scheme("content")
+                      .authority(AUTHORITY)
+                      .appendPath(png.getName())
+                      .build();
+              String text = edit.getText().toString().trim() + "\n" + source;
+              String html =
+                  "<figure><img src='"
+                      + uri
+                      + "'><figcaption>"
+                      + android.text.TextUtils.htmlEncode(text).replace("\n", "<br>")
+                      + "</figcaption></figure>";
+              ClipData clip =
+                  new ClipData(
+                      "Figure with source",
+                      new String[] {"text/html", "text/plain", "image/png"},
+                      new ClipData.Item(text, html, null, uri));
+              activity.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            })
+        .show();
+  }
+
   private File image(Uri uri) {
     String name = uri.getLastPathSegment();
     if (!AUTHORITY.equals(uri.getAuthority())

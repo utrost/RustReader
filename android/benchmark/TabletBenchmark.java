@@ -78,6 +78,79 @@ public final class TabletBenchmark extends Instrumentation {
     File file = new File(dir, name);
     if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
     uri = Uri.fromFile(file);
+    if ("pdf-profile".equals(args.getString("mode"))) {
+      int end = Integer.parseInt(args.getString("last", "0"));
+      if (end < 2) throw new IllegalArgumentException("Supply the last physical page of a spread");
+      long start = System.nanoTime();
+      try (ParcelFileDescriptor input =
+              ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+          android.graphics.pdf.PdfRenderer renderer = new android.graphics.pdf.PdfRenderer(input)) {
+        record(1, "open_document", start);
+        for (int p = end - 2; p < end; p++) {
+          start = System.nanoTime();
+          try (android.graphics.pdf.PdfRenderer.Page page = renderer.openPage(p)) {
+            int pageWidth = page.getWidth(), pageHeight = page.getHeight();
+            record(p + 1, "parse", start);
+            start = System.nanoTime();
+            android.graphics.Bitmap image =
+                android.graphics.Bitmap.createBitmap(
+                    600,
+                    Math.max(1, Math.round(600f * pageHeight / pageWidth)),
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            image.eraseColor(android.graphics.Color.WHITE);
+            page.render(
+                image, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            record(p + 1, "raster", start);
+            image.recycle();
+          }
+        }
+      }
+      result.putString("timings", rows.toString());
+      return;
+    }
+    if ("pdf-spread".equals(args.getString("mode"))) {
+      int end = Integer.parseInt(args.getString("last", "0"));
+      if (end < 3)
+        throw new IllegalArgumentException("Supply the printed spread's last physical page");
+      String spread = end % 2 == 0 ? Integer.toString(end) : (end - 1) + "–" + end;
+      boolean reopen = "resume".equals(args.getString("phase"));
+      if (!reopen) reset();
+      long start = System.nanoTime();
+      launch();
+      if (!reopen) {
+        await("1");
+        record(1, "open", start);
+        runOnMainSync(() -> activity.setLayout(1));
+        start = System.nanoTime();
+        runOnMainSync(() -> activity.goToPage(end));
+      }
+      await(spread);
+      record(1, reopen ? "fresh_process_reopen" : "first_jump", start);
+      SpreadView displayed = surface();
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      for (int page = end % 2 == 0 ? end - 1 : end - 2; page < end; page++) {
+        final int index = page;
+        java.util.concurrent.atomic.AtomicReference<android.graphics.Bitmap> bitmap =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        runOnMainSync(() -> bitmap.set(displayed.visiblePage(index)));
+        android.graphics.Bitmap image = bitmap.get();
+        if (image == null) throw new AssertionError("Page missing from rendered spread");
+        digest.update(
+            java.nio.ByteBuffer.allocate(8)
+                .putInt(image.getWidth())
+                .putInt(image.getHeight())
+                .array());
+        java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocate(image.getByteCount());
+        image.copyPixelsToBuffer(pixels);
+        digest.update(pixels.array());
+      }
+      result.putString(
+          "pixels",
+          android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP));
+      result.putString("timings", rows.toString());
+      close();
+      return;
+    }
     if ("late".equals(args.getString("mode"))) {
       int last = Integer.parseInt(args.getString("last", "0"));
       if (last < 4) throw new IllegalArgumentException("Supply the document's page count");

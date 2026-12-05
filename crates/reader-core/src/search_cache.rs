@@ -107,6 +107,13 @@ impl SearchCache {
         })
     }
 
+    pub fn revision(&self) -> [u8; 32] {
+        self.revision
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub(crate) fn for_ocr(&self) -> Self {
         Self {
             directory: self.directory.with_file_name("ocr-pages-v1"),

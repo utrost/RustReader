@@ -395,7 +395,11 @@ impl Extract {
         }
         let mut region_file = None;
         if let Some(region) = &mut self.region {
-            match region.show(ctx, options) {
+            match region.show(
+                ctx,
+                options,
+                &book.file_name().unwrap_or_default().to_string_lossy(),
+            ) {
                 Ok(region::Event::Pending) => (),
                 Ok(region::Event::Draw) => {
                     self.region = None;

@@ -207,6 +207,10 @@ impl PageActions {
                             true
                         }
                         Action::Find => r.find_selection(quote),
+                        Action::Lookup => {
+                            r.dictionary.open(quote);
+                            false
+                        }
                         Action::Highlight | Action::Note => {
                             let note = action == Action::Note;
                             if let Some(ocr) = &content.ocr {
@@ -286,6 +290,7 @@ impl PageActions {
 enum Action {
     Copy,
     Find,
+    Lookup,
     Highlight,
     Note,
 }
@@ -378,6 +383,9 @@ fn select_text(
                     || find)
             {
                 action = Some(Action::Find);
+            }
+            if annotations && ui.button("Look up").clicked() {
+                action = Some(Action::Lookup);
             }
             if annotations && (ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight)
             {

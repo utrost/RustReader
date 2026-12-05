@@ -68,7 +68,13 @@ public final class PasteImage extends Activity {
               Bitmap bitmap = BitmapFactory.decodeStream(input);
               if (bitmap == null) throw new IOException("The clipboard image could not be decoded");
               preview.setImageBitmap(bitmap);
-              size.setText("PNG · " + bitmap.getWidth() + " × " + bitmap.getHeight());
+              CharSequence reference = clip.getItemAt(0).getText();
+              size.setText(
+                  "PNG · "
+                      + bitmap.getWidth()
+                      + " × "
+                      + bitmap.getHeight()
+                      + (reference == null ? "" : "\n" + reference));
             }
           } catch (IOException | SecurityException e) {
             size.setText(e.getMessage());

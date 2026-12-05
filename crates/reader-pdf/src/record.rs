@@ -77,7 +77,7 @@ fn pdf_shape(obj: &Object) -> Shape {
         ),
     }
 }
-pub(super) fn embedded(file: &File) -> Record {
+pub(super) fn embedded<'a>(file: &'a File, repair: impl FnOnce() -> Option<&'a File>) -> Record {
     let mut r = Record {
         pdf_version: file.header().map(|h| h.version.to_string()),
         ..Record::default()
@@ -93,13 +93,29 @@ pub(super) fn embedded(file: &File) -> Record {
         let source = Source::PdfInfo {
             object: location(info, "/Info"),
         };
-        match resolved(file, info) {
-            Ok(Object::Dict(dict)) => {
+        let dictionary = |reader: &'a File| reader.resolve_dict(info).map(|dict| (reader, dict));
+        let found = dictionary(file).or_else(|| {
+            let Object::Ref(expected) = info else { return None };
+            let recovered = repair()?;
+            // A rebuilt index must identify the same active Info object.
+            if std::ptr::eq(file, recovered)
+                || !matches!(recovered.trailer().get(b"Info"), Some(Object::Ref(id)) if id == expected)
+            {
+                return None;
+            }
+            dictionary(recovered)
+        });
+        match found {
+            Some((reader, dict)) => {
+                if !std::ptr::eq(reader, file) {
+                    r.diagnostics
+                        .push("Recovered malformed PDF Info dictionary".into());
+                }
                 for (k, v) in dict.iter() {
                     let key = name(k.as_bytes());
                     let mut o =
                         Occurrence::new(source.clone(), Name::new(None, &key), pdf_shape(v));
-                    match resolved(file, v) {
+                    match resolved(reader, v) {
                         Ok(v) => o.value = pdf_shape(&v),
                         Err(e) => o.error = Some(e),
                     }
@@ -280,7 +296,7 @@ mod tests {
 
     #[test]
     fn unreadable_sources_are_independent() {
-        let info = embedded(&document("<< /Empty () /Trapped null >>", "<broken"));
+        let info = embedded(&document("<< /Empty () /Trapped null >>", "<broken"), || None);
         assert_eq!(info.occurrences.len(), 2);
         assert!(matches!(info.occurrences[0].value,Shape::Text(ref s) if s.is_empty()));
         assert!(matches!(info.occurrences[1].value, Shape::Null));
@@ -289,7 +305,7 @@ mod tests {
         let xml = format!(
             r#"<r:RDF xmlns:r="{RDF}" xmlns:d="{DC}"><r:Description d:title="short"><d:subject><r:Bag><r:li xml:lang="de">A</r:li><r:li>A</r:li></r:Bag></d:subject><d:relation><r:Description d:title="nested"/></d:relation></r:Description></r:RDF>"#
         );
-        let xmp = embedded(&document("false", &xml));
+        let xmp = embedded(&document("false", &xml), || None);
         assert_eq!(xmp.diagnostics.len(), 1);
         assert_eq!(xmp.occurrences.len(), 3);
         assert!(matches!(xmp.occurrences[0].value,Shape::Text(ref s) if s=="short"));

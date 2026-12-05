@@ -108,6 +108,14 @@ final class PageActions {
       fields.addView(actions);
       if (extend != null)
         actionButton(actions, extend, () -> submit(dialog, field, text, action, Action.EXTEND));
+      actionButton(
+          actions,
+          "Look up",
+          () -> {
+            int a = field.getSelectionStart(), b = field.getSelectionEnd();
+            if (a >= 0 && b >= 0 && a != b)
+              Dictionary.show(activity, text.substring(Math.min(a, b), Math.max(a, b)));
+          });
       actionButton(actions, "Find in book", () -> submit(dialog, field, text, action, Action.FIND));
     }
     dialog.setView(scroll);
