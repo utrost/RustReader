@@ -175,7 +175,7 @@ impl Panel {
                 self.search_due = Some(std::time::Instant::now());
             }
         }
-        let input = ui.add(
+        let mut input = ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .margin(egui::Margin::symmetric(8, 6))
                 .desired_width(f32::INFINITY)
@@ -193,6 +193,15 @@ impl Panel {
                 let submit = ui
                     .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
                     .clicked();
+                if ui
+                    .add_enabled(!self.query.is_empty(), egui::Button::new("Clear"))
+                    .on_hover_text("Clear the query and keep the search options")
+                    .clicked()
+                {
+                    self.query.clear();
+                    input.mark_changed();
+                    input.request_focus();
+                }
                 (changed, submit)
             })
             .inner;

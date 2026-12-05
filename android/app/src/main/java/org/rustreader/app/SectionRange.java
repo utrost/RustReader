@@ -35,11 +35,7 @@ final class SectionRange extends LinearLayout {
     first = field(numbers, "From", from, sideBySide);
     last = field(numbers, "Through", through, sideBySide);
     first.setNextFocusForwardId(last.getId());
-    // Let landscape keyboards present a full numeric editor when little height is left.
-    int embedded =
-        getResources().getConfiguration().screenHeightDp < 400
-            ? 0
-            : EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
+    int embedded = ReadingWindow.inlineImeFlags(context);
     first.setImeOptions(embedded | EditorInfo.IME_ACTION_NEXT);
     last.setImeOptions(embedded | EditorInfo.IME_ACTION_DONE);
   }

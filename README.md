@@ -62,7 +62,7 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 ## Development preview
 
-**Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. On desktop, the result preview follows the exact occurrence selected with F3. Android labels the last visited result when you reopen Find. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
+**Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. **Clear** empties the query, keeps the filters and returns keyboard focus for the next search. On desktop, the result preview follows the exact occurrence selected with F3. Android labels the last visited result when you reopen Find. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
 Each result has a **Copy** menu. Copy the exact match, its EPUB paragraph or its PDF lines with your source-reference preference. Within Find, **Ctrl/Cmd+Shift+C** copies the current match. The reader stays on the current passage.
 

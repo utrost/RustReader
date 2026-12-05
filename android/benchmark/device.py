@@ -120,7 +120,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "books", type=local_book, nargs="+",
-        help="EPUB with 20 readable pages or fixed-layout book with 23+ pages",
+        help="EPUB or PDF of any length for --search, otherwise an EPUB with 20 readable pages or a fixed-layout book with 23+ pages",
     )
     parser.add_argument("--serial", help="adb device serial, required when more than one device is connected")
     parser.add_argument("--csv", type=Path, help="write observations to a new CSV file")

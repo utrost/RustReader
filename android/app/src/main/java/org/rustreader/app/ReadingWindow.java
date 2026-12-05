@@ -174,6 +174,14 @@ final class ReadingWindow {
         .setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
   }
 
+  static int inlineImeFlags(android.content.Context context) {
+    // When little height is left, the keyboard can use its own full text editor.
+    return context.getResources().getConfiguration().screenHeightDp < 400
+        ? 0
+        : android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN;
+  }
+
   static void fitInputDialog(Activity activity, AlertDialog dialog) {
     fitDialog(activity, dialog);
     if (shortDisplay(activity)) {

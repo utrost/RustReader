@@ -235,6 +235,7 @@ final class BookSearch {
     final Selection selection;
     final Handler handler = new Handler(Looper.getMainLooper());
     final EditText term;
+    final Button clear;
     final CheckBox advanced;
     final TextView status;
     final Button ocrButton;
@@ -275,15 +276,30 @@ final class BookSearch {
       term = new EditText(activity);
       term.setSingleLine(true);
       term.setHint("Search this book");
-      term.setImeOptions(
-          EditorInfo.IME_ACTION_SEARCH
-              | EditorInfo.IME_FLAG_NO_EXTRACT_UI
-              | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+      term.setImeOptions(EditorInfo.IME_ACTION_SEARCH | ReadingWindow.inlineImeFlags(activity));
       term.setText(draft);
       term.selectAll();
       LinearLayout queryLine = new LinearLayout(activity);
       queryLine.setGravity(android.view.Gravity.CENTER_VERTICAL);
       queryLine.addView(term, new LinearLayout.LayoutParams(0, -2, 1));
+      clear = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+      clear.setText("×");
+      clear.setTextSize(24);
+      clear.setPadding(0, 0, 0, 0);
+      clear.setContentDescription("Clear search");
+      clear.setEnabled(!draft.isEmpty());
+      int target = Math.round(48 * activity.getResources().getDisplayMetrics().density);
+      queryLine.addView(clear, new LinearLayout.LayoutParams(target, target));
+      clear.setOnClickListener(
+          v -> {
+            term.setText("");
+            term.requestFocus();
+            android.view.inputmethod.InputMethodManager keyboard =
+                activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+            if (keyboard != null)
+              keyboard.showSoftInput(
+                  term, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+          });
       Button saved = new Button(activity, null, android.R.attr.borderlessButtonStyle);
       saved.setAllCaps(false);
       saved.setText("Saved");
@@ -426,7 +442,7 @@ final class BookSearch {
             if (showing == this) showing = null;
           });
       dialog.show();
-      ReadingWindow.fitDialog(activity, dialog);
+      ReadingWindow.fitInputDialog(activity, dialog);
       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submitFromKeyboard());
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> more());
       list.setOnItemClickListener((parent, view, index, id) -> visit(index));
@@ -610,6 +626,7 @@ final class BookSearch {
       scanning = false;
       handler.removeCallbacks(delayed);
       draft = term.getText().toString();
+      clear.setEnabled(!draft.isEmpty());
       regex = advanced.isChecked();
       results = null;
       rows.notifyDataSetChanged();

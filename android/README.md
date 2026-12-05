@@ -127,9 +127,20 @@ adb shell am instrument -w -e mode pdf-resume org.rustreader.benchmark/org.rustr
 ```
 
 
+### Quick Find check on a connected device
+
+Install the development reader and its matching benchmark kit, then run either command from the repository root. Each performs one search with an empty text cache and one after reopening. The runner reports the number of matches, the time to the first match and the time to finish. You can substitute a local book and a word it contains.
+
+```sh
+python3 android/benchmark/device.py --search Garten tests/fixtures/illustrated.epub
+python3 android/benchmark/device.py --search "winter garden" tests/fixtures/search-lines.pdf
+```
+
 ### Using a hardware keyboard in the development build
 
 Press **F6** to switch between the page and the toolbar. Tab visits controls, Left and Right move between toolbar buttons, and Enter activates the focused control. On the page, Left and Right turn pages. Page Down always advances, including in right-to-left comics. **F9** toggles the controls.
+
+In Find, the **×** button clears the query and returns focus to the search field. Search options stay selected. On a short landscape screen the software keyboard can use its own editor. Use the keyboard’s Search action to return to the results.
 
 **Ctrl+Shift+E** opens the range picker for EPUB chapters or PDF pages. Enter the first and last section. Longer exports show the current section and offer **Cancel**. **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
 
