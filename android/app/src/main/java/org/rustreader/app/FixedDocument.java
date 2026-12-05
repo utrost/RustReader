@@ -83,8 +83,14 @@ final class FixedDocument implements Closeable {
 
   PageImage[] render(int first, int end, int width, int height, float zoom, boolean fitPage)
       throws IOException {
+    return render(first, end, width, height, zoom, fitPage, false);
+  }
+
+  PageImage[] render(
+      int first, int end, int width, int height, float zoom, boolean fitPage, boolean continuous)
+      throws IOException {
     try {
-      if (pdf != null) {
+      if (pdf != null && !continuous) {
         PageImage[] saved =
             PdfResume.restore(revision, first, end, width, fitPage ? height : 0, zoom);
         if (saved != null) {
@@ -97,8 +103,9 @@ final class FixedDocument implements Closeable {
           return saved;
         }
       }
-      PageImage[] images = renderPages(first, end, width, height, zoom, fitPage);
-      if (pdf != null) PdfResume.keep(revision, first, width, fitPage ? height : 0, zoom, images);
+      PageImage[] images = renderPages(first, end, width, height, zoom, fitPage, continuous);
+      if (pdf != null && !continuous)
+        PdfResume.keep(revision, first, width, fitPage ? height : 0, zoom, images);
       return images;
     } catch (IOException | RuntimeException failure) {
       // Preserve printed page numbers and a readable facing page if a member
@@ -108,8 +115,14 @@ final class FixedDocument implements Closeable {
       for (int page = first; page < end; page++) {
         try {
           pages[page - first] =
-              renderPages(page, page + 1, Math.max(1, width / pages.length), height, zoom, fitPage)[
-                  0];
+              renderPages(
+                  page,
+                  page + 1,
+                  continuous ? width : Math.max(1, width / pages.length),
+                  height,
+                  zoom,
+                  fitPage,
+                  continuous)[0];
         } catch (IOException | RuntimeException unreadable) {
           pages[page - first] = unavailable(page);
         }
@@ -125,7 +138,8 @@ final class FixedDocument implements Closeable {
   }
 
   private PageImage[] renderPages(
-      int first, int end, int width, int height, float zoom, boolean fitPage) throws IOException {
+      int first, int end, int width, int height, float zoom, boolean fitPage, boolean continuous)
+      throws IOException {
     visible.keySet().removeIf(p -> p < first || p >= end);
     PageImage[] result = new PageImage[end - first];
     byte[][] sources = new byte[result.length][];
@@ -165,7 +179,13 @@ final class FixedDocument implements Closeable {
       long pixels = Math.min(8_000_000L, Runtime.getRuntime().maxMemory() / 20) / result.length;
       for (int p = first; p < end; p++) {
         Size size = dimensions.get(p);
-        float sourceScale = scale * logicalHeight(size) / size.getHeight();
+        float pageScale = scale;
+        if (continuous) {
+          pageScale = width / logicalWidth(size);
+          if (fitPage) pageScale = Math.min(pageScale, height / logicalHeight(size));
+          pageScale *= zoom;
+        }
+        float sourceScale = pageScale * logicalHeight(size) / size.getHeight();
         sourceScale =
             Math.min(
                 sourceScale,

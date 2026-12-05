@@ -363,7 +363,24 @@ impl Document {
         let (Some(a), Some(b)) = (a, b) else {
             return Ok(None);
         };
-        let (start, end) = (a.min(b), a.max(b));
+        let (mut start, mut end) = (a.min(b), a.max(b));
+        if a == b && from.is_some() && from == to {
+            let word = |i| {
+                chars
+                    .get(i)
+                    .ok()
+                    .and_then(|c| c.unicode_char())
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-'))
+            };
+            if word(a) {
+                while start > 0 && word(start - 1) {
+                    start -= 1;
+                }
+                while end + 1 < chars.len() && word(end + 1) {
+                    end += 1;
+                }
+            }
+        }
         let quote: String = (start..=end)
             .filter_map(|i| chars.get(i).ok()?.unicode_char())
             .collect();

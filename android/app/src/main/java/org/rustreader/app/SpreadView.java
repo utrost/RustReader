@@ -13,7 +13,9 @@ final class SpreadView extends View {
   private final Paint annotation = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final android.util.SparseArray<java.util.List<float[]>> highlights =
       new android.util.SparseArray<>();
-  private boolean selecting, rtl;
+  private boolean selecting, rtl, continuous, selectable;
+  private static final float STRIP_WIDTH = 1000f;
+  private final RectF pageRect = new RectF();
   private int selectedPage = -1;
   private boolean regionMode;
   private float[] selectionStart;
@@ -33,6 +35,133 @@ final class SpreadView extends View {
   private boolean secondTap;
   private final int doubleTapSlop;
   private final Runnable confirmTap = this::confirmTap;
+
+  private boolean directSelection;
+  private ActionMode selectionActions;
+  private Runnable copySelection, highlightSelection, noteSelection, findSelection;
+  private final Runnable hold =
+      () -> {
+        if (pinching || dragging || secondTap || !selectable || pages.length == 0) return;
+        selectionStart = point(-1, downX, downY);
+        if (selectionStart == null) return;
+        pendingTapUp = -1;
+        removeCallbacks(confirmTap);
+        directSelection = selecting = true;
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        invalidate();
+      };
+
+  void enableTextSelection() {
+    selectable = true;
+  }
+
+  float pageFraction(int page) {
+    int index = page - first;
+    if (index < 0 || index >= pages.length) return 0;
+    return Math.max(0, Math.min(1, (scrollY / scale() - pageTop(index)) / pageHeight(index)));
+  }
+
+  void alignPage(int page, float fraction) {
+    int index = page - first;
+    if (index < 0 || index >= pages.length) return;
+    scrollY = (pageTop(index) + fraction * pageHeight(index)) * scale();
+    clamp();
+    invalidate();
+  }
+
+  private float[] endpoint(boolean end) {
+    int index = markedPage - first;
+    float[] line = boxes;
+    if (end && facingBoxes.length >= 4) {
+      index++;
+      line = facingBoxes;
+    }
+    if (index < 0 || index >= pages.length || line.length < 4) return null;
+    bounds(index, pageRect);
+    int i = end ? line.length - 4 : 0;
+    float x = end ? line[i + 2] : line[i];
+    return new float[] {
+      pageRect.left + x * pageRect.width(),
+      pageRect.top + line[i + 3] * pageRect.height(),
+      pageRect.top + (line[i + 1] + line[i + 3]) * .5f * pageRect.height(),
+      first + index
+    };
+  }
+
+  boolean offerDirect(Runnable copy, Runnable highlight, Runnable note, Runnable find) {
+    if (!directSelection) return false;
+    copySelection = copy;
+    highlightSelection = highlight;
+    noteSelection = note;
+    findSelection = find;
+    if (selectionActions != null) {
+      selectionActions.invalidateContentRect();
+      invalidate();
+      return true;
+    }
+    selectionActions =
+        startActionMode(
+            new ActionMode.Callback2() {
+              public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                String[] names = {"Copy", "Highlight", "Add note", "Find in book"};
+                for (int i = 0; i < names.length; i++)
+                  menu.add(0, i, i, names[i]).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+                return true;
+              }
+
+              public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                return false;
+              }
+
+              public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                Runnable action =
+                    new Runnable[] {copySelection, highlightSelection, noteSelection, findSelection}
+                        [item.getItemId()];
+                mode.finish();
+                action.run();
+                return true;
+              }
+
+              public void onGetContentRect(ActionMode mode, View v, Rect out) {
+                float[] a = endpoint(false), b = endpoint(true);
+                if (a == null || b == null) {
+                  super.onGetContentRect(mode, v, out);
+                  return;
+                }
+                out.set(
+                    (int) Math.min(a[0], b[0]),
+                    (int) Math.min(a[2], b[2]),
+                    (int) Math.max(a[0], b[0]) + 1,
+                    (int) Math.max(a[1], b[1]) + 1);
+              }
+
+              public void onDestroyActionMode(ActionMode mode) {
+                selectionActions = null;
+                directSelection = false;
+                clearMatch();
+              }
+            },
+            ActionMode.TYPE_FLOATING);
+    if (selectionActions == null) directSelection = false;
+    return directSelection;
+  }
+
+  private boolean grabHandle(float x, float y) {
+    if (selectionActions == null) return false;
+    float[] a = endpoint(false), b = endpoint(true);
+    if (a == null || b == null) return false;
+    float radius = 30 * getResources().getDisplayMetrics().density;
+    double da = Math.hypot(a[0] - x, a[1] - y), db = Math.hypot(b[0] - x, b[1] - y);
+    if (Math.min(da, db) > radius) return false;
+    float[] anchor = da < db ? b : a;
+    downX = anchor[0] + (da < db ? -1 : 1);
+    downY = anchor[2];
+    selectionStart = point((int) anchor[3], downX, downY);
+    selecting = selectionStart != null;
+    dragX = x;
+    dragY = y;
+    return selecting;
+  }
 
   interface Listener {
     void turn(boolean forward);
@@ -108,9 +237,11 @@ final class SpreadView extends View {
               public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
                 dragging = true;
                 if (!pinching) {
+                  int anchor = continuous ? anchorPage() : first;
                   scrollX += dx;
                   scrollY += dy;
                   clamp();
+                  if (continuous && anchor != anchorPage()) listener.moved();
                   invalidate();
                 }
                 return true;
@@ -118,7 +249,8 @@ final class SpreadView extends View {
 
               @Override
               public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
-                if (a == null || pinching || width * scale() > getWidth() + 1) return false;
+                if (continuous || a == null || pinching || width * scale() > getWidth() + 1)
+                  return false;
                 float dx = b.getX() - a.getX();
                 if (Math.abs(dx) < getWidth() * 0.12f
                     || Math.abs(dx) < 2 * Math.abs(b.getY() - a.getY())) return false;
@@ -140,7 +272,7 @@ final class SpreadView extends View {
                 return true;
               }
             });
-    // This surface has no long-press action. On a busy reader the framework
+    // The independent hold timer starts on delivery. The framework
     // can otherwise expire its long-press timer as soon as an old DOWN is
     // delivered, swallowing a real double tap before its queued UP arrives.
     gestures.setIsLongpressEnabled(false);
@@ -165,6 +297,8 @@ final class SpreadView extends View {
   protected void onDetachedFromWindow() {
     removeCallbacks(confirmTap);
     pendingTapUp = -1;
+    removeCallbacks(hold);
+    if (selectionActions != null) selectionActions.finish();
     super.onDetachedFromWindow();
   }
 
@@ -191,7 +325,9 @@ final class SpreadView extends View {
   }
 
   float y() {
-    return scrollY / Math.max(1, getWidth());
+    if (!continuous || pages.length == 0) return scrollY / Math.max(1, getWidth());
+    int index = anchorPage() - first;
+    return (scrollY / scale() - pageTop(index)) / Math.max(1f, slotHeight(index));
   }
 
   void direction(boolean rtl) {
@@ -199,7 +335,7 @@ final class SpreadView extends View {
   }
 
   private int indexAt(int slot) {
-    return rtl ? pages.length - 1 - slot : slot;
+    return rtl && !continuous ? pages.length - 1 - slot : slot;
   }
 
   Bitmap visiblePage(int page) {
@@ -207,19 +343,73 @@ final class SpreadView extends View {
     return index >= 0 && index < pages.length ? pages[index].bitmap : null;
   }
 
+  int anchorPage() {
+    int index = 0;
+    while (index + 1 < pages.length && pageTop(index + 1) * scale() <= scrollY + .01f) index++;
+    return first + index;
+  }
+
+  private float pageWidth(int i) {
+    if (!continuous) return pages[i].width;
+    if (!fitPage) return STRIP_WIDTH;
+    return Math.min(
+        STRIP_WIDTH,
+        STRIP_WIDTH * getHeight() / Math.max(1f, getWidth()) * pages[i].width / pages[i].height);
+  }
+
+  private float pageHeight(int i) {
+    return continuous ? pageWidth(i) * pages[i].height / pages[i].width : pages[i].height;
+  }
+
+  private float slotHeight(int i) {
+    return pageHeight(i) + 8f;
+  }
+
+  private float pageTop(int index) {
+    float offset = 0;
+    if (continuous) for (int i = 0; i < index; i++) offset += slotHeight(i);
+    return offset;
+  }
+
+  private void bounds(int index, RectF result) {
+    float x = 0, w = pageWidth(index), factor = scale();
+    if (continuous) x = (STRIP_WIDTH - w) / 2;
+    else for (int slot = 0; indexAt(slot) != index; slot++) x += pageWidth(indexAt(slot));
+    float l = left() + x * factor, t = top() + pageTop(index) * factor;
+    result.set(l, t, l + w * factor, t + pageHeight(index) * factor);
+  }
+
   void show(
       int start, FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
+    show(start, images, level, x, y, fit, false, start);
+  }
+
+  void show(
+      int start,
+      FixedDocument.PageImage[] images,
+      float level,
+      float x,
+      float y,
+      boolean fit,
+      boolean vertical,
+      int anchor) {
     first = start;
     pages = images;
+    continuous = vertical;
+    fitPage = fit;
     width = height = 0;
     for (FixedDocument.PageImage image : pages) {
       width += image.width;
       height = Math.max(height, image.height);
     }
-    fitPage = fit;
+    if (continuous) {
+      width = STRIP_WIDTH;
+      height = pageTop(pages.length);
+    }
     zoom = level;
     scrollX = x * getWidth();
-    scrollY = y * getWidth();
+    int index = Math.max(0, Math.min(pages.length - 1, anchor - first));
+    scrollY = continuous ? (pageTop(index) + y * slotHeight(index)) * scale() : y * getWidth();
     clamp();
     revealMatch();
     invalidate();
@@ -256,6 +446,9 @@ final class SpreadView extends View {
   }
 
   void selectText(boolean enable) {
+    removeCallbacks(hold);
+    if (selectionActions != null) selectionActions.finish();
+    directSelection = false;
     selecting = enable;
     regionMode = false;
     selectionStart = null;
@@ -275,19 +468,19 @@ final class SpreadView extends View {
   }
 
   private float[] point(int index, float x, float y) {
-    float l = left(), scale = scale();
     for (int slot = 0; slot < pages.length; slot++) {
       int i = indexAt(slot);
-      float w = pages[i].width * scale, h = pages[i].height * scale;
-      boolean inside = x >= l && x <= l + w && y >= top() && y <= top() + h;
+      bounds(i, pageRect);
+      float l = pageRect.left;
+      float w = pageRect.width(), h = pageRect.height(), top = pageRect.top;
+      boolean inside = x >= l && x <= l + w && y >= top && y <= top + h;
       if (w > 0 && h > 0 && (index == first + i || (index < 0 && inside))) {
         selectedPage = first + i;
-        selectionPage.set(l, top(), l + w, top() + h);
+        selectionPage.set(pageRect);
         return new float[] {
-          Math.max(0, Math.min(1, (x - l) / w)), Math.max(0, Math.min(1, (y - top()) / h))
+          Math.max(0, Math.min(1, (x - l) / w)), Math.max(0, Math.min(1, (y - top) / h))
         };
       }
-      l += w;
     }
     return null;
   }
@@ -306,7 +499,13 @@ final class SpreadView extends View {
         break;
       case MotionEvent.ACTION_UP:
         int startPage = selectedPage;
-        float[] end = point(regionMode ? startPage : -1, e.getX(), e.getY());
+        boolean heldWord =
+            directSelection
+                && selectionActions == null
+                && Math.hypot(e.getX() - downX, e.getY() - downY)
+                    <= ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        float[] end =
+            heldWord ? selectionStart : point(regionMode ? startPage : -1, e.getX(), e.getY());
         if (selectionStart != null && end != null) {
           if (regionMode) {
             float[] bounds = {
@@ -319,7 +518,9 @@ final class SpreadView extends View {
               listener.selectRegion(selectedPage, bounds);
           } else listener.selectText(startPage, selectionStart, selectedPage, end);
         }
-        selectText(false);
+        selecting = false;
+        selectionStart = null;
+        invalidate();
         break;
       case MotionEvent.ACTION_CANCEL:
         selectText(false);
@@ -335,12 +536,12 @@ final class SpreadView extends View {
   void focusPage(int page, float[] target) {
     int index = page - first;
     if (index < 0 || index >= pages.length) return;
-    float before = 0;
-    for (int slot = 0; indexAt(slot) != index; slot++) before += pages[indexAt(slot)].width;
-    scrollX = before * scale();
+    bounds(index, pageRect);
+    scrollX += pageRect.left;
+    if (continuous) scrollY += pageRect.top;
     if (target != null) {
-      scrollX += pages[index].width * scale() * target[0];
-      scrollY = pages[index].height * scale() * target[1];
+      scrollX += pageRect.width() * target[0];
+      scrollY = (continuous ? scrollY : 0) + pageRect.height() * target[1];
     }
     clamp();
     invalidate();
@@ -375,10 +576,8 @@ final class SpreadView extends View {
   private void revealMatch() {
     int index = markedPage - first;
     if (!reveal || index < 0 || index >= pages.length) return;
-    float factor = scale(), left = left(), top = top();
-    for (int slot = 0; indexAt(slot) != index; slot++) left += pages[indexAt(slot)].width * factor;
-    float width = pages[index].width * factor, height = pages[index].height * factor;
-    setBox(0, left, top, width, height);
+    bounds(index, pageRect);
+    setBox(0, pageRect.left, pageRect.top, pageRect.width(), pageRect.height());
     if (box.left < 0 || box.right > getWidth()) scrollX += box.centerX() - getWidth() / 2f;
     if (box.top < 0 || box.bottom > getHeight()) scrollY += box.centerY() - getHeight() / 2f;
     clamp();
@@ -428,9 +627,16 @@ final class SpreadView extends View {
   }
 
   void fit(boolean page) {
+    int index = pages.length == 0 ? 0 : anchorPage() - first;
+    float fraction = y();
     zoom = 1;
     fitPage = page;
-    scrollX = scrollY = 0;
+    if (continuous && pages.length > 0) {
+      height = pageTop(pages.length);
+      scrollX = 0;
+      scrollY = (pageTop(index) + fraction * slotHeight(index)) * scale();
+      clamp();
+    } else scrollX = scrollY = 0;
     invalidate();
     listener.moved();
     listener.viewportChanged();
@@ -438,7 +644,7 @@ final class SpreadView extends View {
 
   private float scale() {
     float factor = getWidth() / Math.max(1f, width);
-    if (fitPage) factor = Math.min(factor, getHeight() / Math.max(1f, height));
+    if (!continuous && fitPage) factor = Math.min(factor, getHeight() / Math.max(1f, height));
     return Math.max(.001f, factor * zoom);
   }
 
@@ -447,7 +653,7 @@ final class SpreadView extends View {
   }
 
   private float top() {
-    return centered(height * scale(), getHeight()) - scrollY;
+    return (continuous ? 0 : centered(height * scale(), getHeight())) - scrollY;
   }
 
   private float left() {
@@ -457,7 +663,10 @@ final class SpreadView extends View {
   private void clamp() {
     float factor = scale();
     scrollX = Math.max(0, Math.min(scrollX, width * factor - getWidth()));
-    scrollY = Math.max(0, Math.min(scrollY, height * factor - getHeight()));
+    float bottom = height * factor - getHeight();
+    if (continuous && pages.length > 0)
+      bottom = Math.max(bottom, pageTop(pages.length - 1) * factor);
+    scrollY = Math.max(0, Math.min(scrollY, bottom));
   }
 
   @Override
@@ -477,13 +686,13 @@ final class SpreadView extends View {
       reported = true;
       post(listener::reportFullyDrawn);
     }
-    float factor = scale(), left = left(), top = top();
     for (int slot = 0; slot < pages.length; slot++) {
       int logical = indexAt(slot);
       int index = first + logical;
       FixedDocument.PageImage image = pages[logical];
-      float right = left + image.width * factor;
-      rect.set(left, top, right, top + image.height * factor);
+      bounds(logical, rect);
+      float left = rect.left, top = rect.top;
+      float right = rect.right;
       if (image.bitmap == null) {
         unavailable.setColor(android.graphics.Color.WHITE);
         canvas.drawRect(rect, unavailable);
@@ -515,7 +724,17 @@ final class SpreadView extends View {
           canvas.drawRect(box, marker);
         }
       }
-      left = right;
+    }
+    if (selectionActions != null) {
+      for (int i = 0; i < 2; i++) {
+        float[] knob = endpoint(i == 1);
+        if (knob != null) {
+          annotation.setColor(0xff174f72);
+          canvas.drawCircle(
+              knob[0], knob[1] + 4, 6 * getResources().getDisplayMetrics().density, annotation);
+          annotation.setColor(0x66aed13b);
+        }
+      }
     }
     if (selecting && selectionStart != null) {
       if (regionMode) {
@@ -533,7 +752,34 @@ final class SpreadView extends View {
   }
 
   @Override
+  public boolean onGenericMotionEvent(MotionEvent event) {
+    if (continuous && event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+      scrollY -=
+          event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+              * ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor();
+      clamp();
+      invalidate();
+      listener.moved();
+      return true;
+    }
+    return super.onGenericMotionEvent(event);
+  }
+
+  @Override
   public boolean onTouchEvent(MotionEvent e) {
+    int action = e.getActionMasked();
+    if (action == MotionEvent.ACTION_DOWN && !selecting) {
+      if (grabHandle(e.getX(), e.getY())) return true;
+      if (selectionActions != null) selectionActions.finish();
+      directSelection = false;
+      downX = dragX = e.getX();
+      downY = dragY = e.getY();
+      if (selectable) postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+    } else if (action != MotionEvent.ACTION_MOVE
+        || Math.hypot(e.getX() - downX, e.getY() - downY)
+            > ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+      removeCallbacks(hold);
+    }
     if (selecting) return selectGesture(e);
     if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
       pinching = false;

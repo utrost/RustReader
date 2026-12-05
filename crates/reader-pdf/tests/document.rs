@@ -351,6 +351,10 @@ fn search_offsets_highlight_the_chosen_pair_of_lines() {
         let b = a + text[i..j].encode_utf16().count();
         let boxes = pdf.text_range_bounds(0, a..b).unwrap();
         assert!(boxes.len() >= 2, "{boxes:?}");
+        let word_boxes = pdf.text_range_bounds(0, a..a + 6).unwrap();
+        let [l, t, r, b] = word_boxes[0];
+        let point = [(l + r) * 0.5, (t + b) * 0.5];
+        assert_eq!(pdf.select(0, point, point).unwrap().unwrap().text, "Winter");
         assert!(boxes[0][1] > previous);
         previous = boxes.last().unwrap()[1];
     }

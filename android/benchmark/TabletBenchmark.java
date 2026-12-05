@@ -86,7 +86,7 @@ public final class TabletBenchmark extends Instrumentation {
       launch();
       await("1");
       record(1, "open", start);
-      click("Two pages");
+      runOnMainSync(() -> activity.setLayout(1));
       start = System.nanoTime();
       runOnMainSync(() -> activity.goToPage(last));
       String spread = last % 2 == 0 ? Integer.toString(last) : (last - 1) + "–" + last;
@@ -139,7 +139,7 @@ public final class TabletBenchmark extends Instrumentation {
     await("20");
     record(trial, "to20", start);
     start = System.nanoTime();
-    click("Two pages");
+    runOnMainSync(() -> activity.setLayout(1));
     await("20–21");
     record(trial, "spread", start);
     start = System.nanoTime();
@@ -290,7 +290,7 @@ public final class TabletBenchmark extends Instrumentation {
     await("1");
     colors(0, 0);
     verifyDelayedTaps();
-    click("Two pages");
+    runOnMainSync(() -> activity.setLayout(1));
     click("›");
     await("2–3");
     colors(1, 2);
@@ -327,7 +327,7 @@ public final class TabletBenchmark extends Instrumentation {
     float[] beforeJump = values(view);
     runOnMainSync(() -> activity.goToPage(1));
     await("1");
-    click("Fit width");
+    runOnMainSync(() -> attachedSurface().fit(false));
     click("Back");
     await("2–3");
     float[] afterBack = values(view);
@@ -367,7 +367,7 @@ public final class TabletBenchmark extends Instrumentation {
     await("2–3");
     if (Math.abs(values(surface())[0] - zoom) > .02f)
       throw new AssertionError("Rotation moved zoom");
-    click("Fit width");
+    runOnMainSync(() -> attachedSurface().fit(false));
     colors(1, 2);
     // Tap the right edge through the Android touch dispatcher.
     SpreadView rotatedView = surface();

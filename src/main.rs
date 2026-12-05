@@ -65,6 +65,8 @@ struct Position {
     fit: bool,
     fit_page: bool,
     spread: bool,
+    continuous: bool,
+    page_height: f32,
     auto_spread: bool,
     pair_cover: bool,
     rtl: bool,
@@ -86,6 +88,8 @@ impl Default for Position {
             fit: true,
             fit_page: false,
             spread: false,
+            continuous: false,
+            page_height: 0.,
             auto_spread: false,
             pair_cover: false,
             rtl: false,
@@ -131,6 +135,8 @@ struct ReturnPlace {
     fit: bool,
     fit_page: bool,
     spread: bool,
+    continuous: bool,
+    page_height: f32,
     auto_spread: bool,
     pair_cover: bool,
     rtl: bool,
@@ -371,6 +377,8 @@ impl Reader {
             fit: self.pos.fit,
             fit_page: self.pos.fit_page,
             spread: self.pos.spread,
+            continuous: self.pos.continuous,
+            page_height: self.pos.page_height,
             auto_spread: self.pos.auto_spread,
             pair_cover: self.pos.pair_cover,
             rtl: self.pos.rtl,
@@ -433,6 +441,8 @@ impl Reader {
             self.pos.fit = last.fit;
             self.pos.fit_page = last.fit_page;
             self.pos.spread = last.spread;
+            self.pos.continuous = last.continuous;
+            self.pos.page_height = last.page_height;
             self.pos.auto_spread = last.auto_spread;
             self.pos.pair_cover = last.pair_cover;
             self.pos.rtl = last.rtl;
@@ -567,6 +577,9 @@ impl Reader {
             && ui
                 .checkbox(&mut self.pos.rtl, "Right-to-left reading")
                 .changed();
+        if auto && self.pos.auto_spread {
+            self.pos.continuous = false;
+        }
         if auto || pairing || direction {
             self.pos.scroll = [0.; 2];
             self.restore = true;
@@ -688,6 +701,9 @@ impl Reader {
                     return;
                 }
                 self.pos.page = next;
+                if self.pos.continuous {
+                    self.pos.scroll[1] = 0.;
+                }
                 self.load(ctx)
             }
             Document::Epub(e) => {
@@ -1043,7 +1059,7 @@ impl eframe::App for App {
             } else if let Some(reader) = self
                 .reader
                 .as_mut()
-                .filter(|r| r.fixed.draw_region || r.fixed.select_text)
+                .filter(|r| r.fixed.draw_region || r.fixed.selected.is_some())
             {
                 reader.fixed.cancel_selection();
             } else if self.marks_panel.editing() {
@@ -1082,23 +1098,13 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                        let open_button = ui.button("Open…");
-                        if focus_toolbar {
-                            open_button.request_focus();
-                        }
-                        if open_button.clicked() || open_shortcut {
-                            open = tinyfiledialogs::open_file_dialog(
-                                "Open book",
-                                "",
-                                Some((
-                                    &[
-                                        "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR",
-                                        "*.cbz", "*.CBZ",
-                                    ],
-                                    "Books",
-                                )),
-                            )
-                            .map(PathBuf::from)
+                        let mut pick_book = open_shortcut;
+                        if self.reader.is_none() {
+                            let button = ui.button("Open book…");
+                            if focus_toolbar {
+                                button.request_focus();
+                            }
+                            pick_book |= button.clicked();
                         }
                         if let Some(r) = &mut self.reader {
                             if (ctx.screen_rect().width() > 730. || !r.back.is_empty())
@@ -1112,16 +1118,48 @@ impl eframe::App for App {
                             let epub = matches!(r.doc, Document::Epub(_));
                             let native_pdf =
                                 matches!(&r.doc,Document::Pdf(p) if p.engine.is_some());
-                            if epub || native_pdf {
-                                if ui.selectable_label(self.contents, "Contents").clicked() {
-                                    self.contents = !self.contents;
-                                    if self.contents {
-                                        self.find.open = false;
-                                        if r.previews.open {
-                                            r.previews.toggle();
+                            let navigation = ui.menu_button("Navigate", |ui| {
+                                if epub || native_pdf {
+                                    if ui.selectable_label(self.contents, "Contents").clicked() {
+                                        ui.close_menu();
+                                        self.contents = !self.contents;
+                                        if self.contents {
+                                            self.find.open = false;
+                                            if r.previews.open {
+                                                r.previews.toggle();
+                                            }
                                         }
                                     }
                                 }
+                                if ui
+                                    .selectable_label(
+                                        self.marks_panel.open,
+                                        "Bookmarks, notes & highlights",
+                                    )
+                                    .on_hover_text(
+                                        "Bookmarks, notes and highlights (Ctrl/Cmd+Shift+B)",
+                                    )
+                                    .clicked()
+                                {
+                                    ui.close_menu();
+                                    self.marks_panel.toggle(r, ctx);
+                                    if self.marks_panel.open {
+                                        self.details = false;
+                                    }
+                                }
+                                if !epub {
+                                    if ui.button("Page thumbnails").clicked() {
+                                        r.previews.toggle();
+                                        if r.previews.open {
+                                            self.find.open = false;
+                                            self.contents = false;
+                                        }
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            if focus_toolbar {
+                                navigation.response.request_focus();
                             }
                             if !matches!(r.doc, Document::Comic(_))
                                 && ui
@@ -1138,43 +1176,9 @@ impl eframe::App for App {
                                     focus_find = true;
                                 }
                             }
-                            if ui
-                                .selectable_label(self.marks_panel.open, "Bookmarks")
-                                .on_hover_text("Bookmarks, notes and highlights (Ctrl/Cmd+Shift+B)")
-                                .clicked()
-                            {
-                                self.marks_panel.toggle(r, ctx);
-                                if self.marks_panel.open {
-                                    self.details = false;
-                                }
-                            }
                             ui.separator();
-                            if epub || native_pdf {
-                                ui.menu_button("Extract", |ui| {
-                                    if native_pdf
-                                        && ui
-                                            .selectable_label(
-                                                r.fixed.select_text,
-                                                "Select text on page",
-                                            )
-                                            .clicked()
-                                    {
-                                        let enable = !r.fixed.select_text;
-                                        r.fixed.cancel_selection();
-                                        r.fixed.select_text = enable;
-                                        ui.close_menu();
-                                    }
-                                    r.extract.menu(ui, &r.doc, &r.chapter, &r.pos);
-                                });
-                            }
-                            if ui.selectable_label(self.details, "Book details").clicked() {
-                                self.details = !self.details;
-                                if self.details {
-                                    self.marks_panel.open = false;
-                                }
-                            }
                             if epub {
-                                ui.menu_button("Aa", |ui| r.appearance(ui));
+                                ui.menu_button("View", |ui| r.appearance(ui));
                             } else {
                                 ui.menu_button("View", |ui| {
                                     ui.horizontal(|ui| {
@@ -1213,25 +1217,48 @@ impl eframe::App for App {
                                         r.changed();
                                     }
                                     ui.separator();
-                                    if ui.checkbox(&mut r.pos.spread, "Two-page spread").changed() {
-                                        r.pos.auto_spread = false;
-                                        r.pos.scroll = [0.; 2];
-                                        r.load(ctx);
-                                        r.changed();
+                                    for (name, spread, continuous) in [
+                                        ("Single page", false, false),
+                                        ("Facing pages", true, false),
+                                        ("Continuous vertical", false, true),
+                                    ] {
+                                        if ui
+                                            .radio(
+                                                r.pos.spread == spread
+                                                    && r.pos.continuous == continuous,
+                                                name,
+                                            )
+                                            .clicked()
+                                        {
+                                            r.pos.spread = spread;
+                                            r.pos.continuous = continuous;
+                                            r.pos.auto_spread = false;
+                                            r.load(ctx);
+                                            r.changed();
+                                        }
                                     }
                                     r.layout_options(ui);
-                                    if ui.button("Page thumbnails").clicked() {
-                                        r.previews.toggle();
-                                        if r.previews.open {
-                                            self.find.open = false;
-                                            self.contents = false;
-                                        }
-                                        ui.close_menu();
-                                    }
                                     ui.collapsing("Appearance", |ui| r.appearance(ui));
                                 });
                             }
                             ui.menu_button("More", |ui| {
+                                if ui.button("Open book…").clicked() {
+                                    pick_book = true;
+                                    ui.close_menu();
+                                }
+                                if ui.selectable_label(self.details, "Book details").clicked() {
+                                    ui.close_menu();
+                                    self.details = !self.details;
+                                    if self.details {
+                                        self.marks_panel.open = false;
+                                    }
+                                }
+                                if epub || native_pdf {
+                                    ui.menu_button("Extract content", |ui| {
+                                        r.extract.menu(ui, &r.doc, &r.chapter, &r.pos)
+                                    });
+                                }
+
                                 if !matches!(r.doc, Document::Comic(_))
                                     && ui.button("Page actions").on_hover_text("F7").clicked()
                                 {
@@ -1273,6 +1300,20 @@ impl eframe::App for App {
                             }
                         } else if ui.button("Reading options").clicked() {
                             self.options_open = true;
+                        }
+                        if pick_book {
+                            open = tinyfiledialogs::open_file_dialog(
+                                "Open book",
+                                "",
+                                Some((
+                                    &[
+                                        "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR",
+                                        "*.cbz", "*.CBZ",
+                                    ],
+                                    "Books",
+                                )),
+                            )
+                            .map(PathBuf::from)
                         }
                     });
                     if let Some(opening) = &self.opening {
@@ -1724,32 +1765,47 @@ impl eframe::App for App {
                                     r.pos.spread,
                                     r.pos.pair_cover,
                                 );
-                                let mut n = r.pos.page + 1;
-                                ui.label("Page");
-                                let number = ui.add(
-                                    egui::DragValue::new(&mut n)
-                                        .range(1..=count)
-                                        .update_while_editing(false),
-                                );
-                                if go_to_shortcut && !printed_pages {
-                                    use egui::text::{CCursor, CCursorRange};
-                                    number.request_focus();
-                                    let mut state = egui::TextEdit::load_state(ctx, number.id)
-                                        .unwrap_or_default();
-                                    state.cursor.set_char_range(Some(CCursorRange::two(
-                                        CCursor::new(0),
-                                        CCursor::new(n.to_string().len()),
-                                    )));
-                                    state.store(ctx, number.id);
-                                }
-                                if number.changed() {
-                                    r.jump(&Place::Page(n - 1), Vec::new(), ctx);
-                                }
-                                ui.label(if pages.len() == 2 {
-                                    format!("({}–{} of {})", pages.start + 1, pages.end, count)
+                                if printed_pages {
+                                    let label = if pages.len() == 2 {
+                                        format!("{}–{} of {count}", pages.start + 1, pages.end)
+                                    } else {
+                                        format!("{} of {count}", r.pos.page + 1)
+                                    };
+                                    if ui
+                                        .button(label)
+                                        .on_hover_text("Go to page (Ctrl/Cmd+G)")
+                                        .clicked()
+                                    {
+                                        r.fixed.navigation.open_dialog(r.pos.page);
+                                    }
                                 } else {
-                                    format!("of {count}")
-                                });
+                                    let mut n = r.pos.page + 1;
+                                    ui.label("Page");
+                                    let number = ui.add(
+                                        egui::DragValue::new(&mut n)
+                                            .range(1..=count)
+                                            .update_while_editing(false),
+                                    );
+                                    if go_to_shortcut && !printed_pages {
+                                        use egui::text::{CCursor, CCursorRange};
+                                        number.request_focus();
+                                        let mut state = egui::TextEdit::load_state(ctx, number.id)
+                                            .unwrap_or_default();
+                                        state.cursor.set_char_range(Some(CCursorRange::two(
+                                            CCursor::new(0),
+                                            CCursor::new(n.to_string().len()),
+                                        )));
+                                        state.store(ctx, number.id);
+                                    }
+                                    if number.changed() {
+                                        r.jump(&Place::Page(n - 1), Vec::new(), ctx);
+                                    }
+                                    ui.label(if pages.len() == 2 {
+                                        format!("({}–{} of {})", pages.start + 1, pages.end, count)
+                                    } else {
+                                        format!("of {count}")
+                                    });
+                                }
                                 if let Document::Pdf(pdf) = &r.doc {
                                     if let Some(engine) = &pdf.engine {
                                         if let Some(info) = r.fixed.navigation.info(r.pos.page) {
@@ -1758,10 +1814,6 @@ impl eframe::App for App {
                                             {
                                                 ui.label(format!("Printed {}", info.label));
                                             }
-                                        }
-                                        if ui.button("Go to…").on_hover_text("Ctrl/Cmd+G").clicked()
-                                        {
-                                            r.fixed.navigation.open_dialog(r.pos.page);
                                         }
                                         r.fixed.navigation.show_dialog(ctx, engine);
                                     }
@@ -1804,6 +1856,9 @@ impl eframe::App for App {
                     if !r.warning.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.colored_label(ui.visuals().error_fg_color, &r.warning);
+                            if let Some(page) = r.fixed.missed_selection {
+                                r.extract.recognize_page_images(ui, &r.doc, page, page);
+                            }
                             if ui.small_button("Dismiss").clicked() {
                                 r.warning.clear();
                             }

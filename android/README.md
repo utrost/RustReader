@@ -2,9 +2,11 @@
 
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
-## Reading tools in 0.4.0
+## Reading tools in 0.5.0
 
-Tap **Find** in an EPUB or PDF. Choose **Find in book** on selected text to look for the phrase throughout the book. In the keyboard passage selector, **Ctrl+F** does the same. The toolbar keeps **More** visible when the window narrows or the system font grows. Open **More** for actions that no longer fit, including **Book details** and **Appearance**. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
+Open **View** in a PDF or comic to choose **Single page**, **Facing pages**, or **Continuous vertical**. The check mark shows the active choice. In continuous view, swipe up or down and stop anywhere between two pages. RustReader remembers the page and your offset when you reopen the file. Tap the page counter to jump. **Navigate** contains thumbnails and saved places. **More → Open book** opens a different file.
+
+Tap **Find** in an EPUB or PDF. Choose **Find in book** on selected text to look for the phrase throughout the book. In the keyboard passage selector, **Ctrl+F** does the same. The toolbar keeps **More** visible when the window narrows or the system font grows. Open **More** for actions that no longer fit, including **Navigate** or **View**. Results start with the current chapter or page and wrap through the book. Tap a result to read it and use **Back** to return.
 
 Two or more plain-text characters start a live search after a short pause. One-character and regular-expression queries start with **Search** or Enter. Matches appear beneath the query with the matching words in bold. **F3** and **Shift+F3** open the next or previous match from the reading page or the Find dialog. When you reopen Find, **Current match** identifies the last result you visited. Reopening Find in the same book restores your query and results. Choose **More results** when a common term fills the first 200 rows.
 
@@ -16,17 +18,17 @@ In Find, **Saved → Save current search** keeps the query, filters and section 
 
 Choose **More → Extract content** to save chapter or page text, an original EPUB illustration, an embedded PDF image at its source dimensions, or a full PDF page as PNG. In a spread, choose the page first. Android’s file picker lets you choose the destination. Use text selection and **Copy** for a short quotation.
 
-Use **More → Bookmarks** to add, name, revisit or remove a place. In a spread choose the page to mark. **Back** in the footer returns to the passage or viewport you left after a jump. Android’s Back control also works.
+Use **Navigate → Bookmarks** to add, name, revisit or remove a place. In a spread choose the page to mark. **Back** in the footer returns to the passage or viewport you left after a jump. Android’s Back control also works.
 
-In an EPUB, **Aa** controls type size, font, line spacing, margins and appearance. Changes apply to the open book. **Set as device defaults** applies these choices to books that inherit them. **Use device defaults** clears the current book’s overrides. For a PDF or comic use **More → Reading options → Appearance**. High contrast is the starting appearance on devices identifying themselves as BOOX or Onyx.
+In an EPUB, **View** controls type size, font, line spacing, margins and appearance. Changes apply to the open book. **Set as device defaults** applies these choices to books that inherit them. **Use device defaults** clears the current book’s overrides. For a PDF or comic use **More → Reading options → Appearance**. High contrast is the starting appearance on devices identifying themselves as BOOX or Onyx.
 
-Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. For a PDF choose **More → Select PDF text** and drag between two words on a page. You can also drag across both pages of a spread, in either direction, on embedded or previously recognized text. A saved highlight reappears on both pages. Open **More → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
+Hold a word in an EPUB, then drag either handle to adjust the selection. Choose **Copy**, **Highlight** or **Add note**. In a PDF, hold a word, then lift your finger for the selection handles and actions. Drag a handle to extend the passage. An image-only page offers **Recognize page**. You can also drag across both pages of a spread, in either direction, on embedded or previously recognized text. A saved highlight reappears on both pages. Open **Navigate → Notes & highlights** to revisit or edit a note. **Export** opens Android’s file picker to save Markdown. **Add here** also works on scanned pages and comics.
 
 To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.
 
 Enable **More → Reading options → Copy with source reference** to append the available title, authors, ISBN and location when copying selected EPUB or PDF text. The preference is off by default and applies across books. EPUB references use publisher page numbers when supplied and otherwise include the chapter and paragraph. PDF references use the selected page’s printed label or file page and the nearest preceding outline heading.
 
-For PDFs and comics, **More → Page thumbnails** opens a visual list at the current page. **More → Page layout** offers landscape-only spreads and pairing pages 1–2. Comics include right-to-left ordering for manga. Edge taps, swipes and directional keys follow that choice. Page Down and the next-page button still advance through the book.
+For PDFs and comics, **Navigate → Page thumbnails** opens a visual list at the current page. **View** offers landscape-only spreads and pairing pages 1–2. Comics include right-to-left ordering for manga. Edge taps, swipes and directional keys follow that choice. Page Down and the next-page button still advance through the book.
 
 Tap a linked PDF footnote or contents entry on the page. **Back** restores the previous page, zoom and pan. **Go to** accepts printed labels such as `xiv`, `1` or `A-1`. For an exact file page, enter `#12`. Repeated printed labels open their first occurrence.
 
@@ -34,11 +36,11 @@ The EPUB footer shows chapter progress and an estimated percentage of the whole 
 
 ## Read on an e-ink device
 
-Open an EPUB from a file manager or use **Open** for Android’s document picker. Tap the left or right edge, swipe, or use the arrow buttons to turn. Tap the middle to hide or restore the controls. **Aa** adjusts type size. **Contents** includes subsections when the book provides them. Follow a footnote and use **Back** to return to its reference.
+Open an EPUB from a file manager or use **Open** for Android’s document picker. Tap the left or right edge, swipe, or use the arrow buttons to turn. Tap the middle to hide or restore the controls. **View** adjusts type size. **Contents** includes subsections when the book provides them. Follow a footnote and use **Back** to return to its reference.
 
 Under **More → Reading options**, enable high contrast or assign the volume buttons to page turns. RustReader enables high contrast by default for devices reporting BOOX or Onyx as their brand. Page, arrow and optional volume keys work on both reading surfaces. The reader uses static page transitions. The physical screen’s refresh speed and ghosting depend on the BOOX device and its settings.
 
-**More** includes book details and text search. Filter a long list of fields, or select a search result to read its passage. For a common word, **More results** continues from the last match in batches of 200. EPUB text chapters show raster and SVG illustrations alongside the surrounding paragraphs. Tap a figure to enlarge it. Covers and image-only chapters use a separate reading area. Choose **Aa → Appearance → Light** to see publisher text and solid background colors. Sepia, Dark and High contrast use the reader palette. Text size or orientation changes retain the reading location. When an entire novel occupies one very long chapter, the footer shows chapter progress as a percentage. RustReader lays out the paragraphs around the passage as you read.
+**More** includes book details and extraction. Use **Find** for text search. Filter a long list of fields, or select a search result to read its passage. For a common word, **More results** continues from the last match in batches of 200. EPUB text chapters show raster and SVG illustrations alongside the surrounding paragraphs. Tap a figure to enlarge it. Covers and image-only chapters use a separate reading area. Choose **Aa → Appearance → Light** to see publisher text and solid background colors. Sepia, Dark and High contrast use the reader palette. Text size or orientation changes retain the reading location. When an entire novel occupies one very long chapter, the footer shows chapter progress as a percentage. RustReader lays out the paragraphs around the passage as you read.
 
 ## Read on a tablet
 
@@ -65,7 +67,7 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.4.0/RustReader-0.4.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.4.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.5.0/RustReader-0.5.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.5.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
 
 ```sh
 adb install -r /path/to/RustReader-android.apk
@@ -74,7 +76,7 @@ python3 device.py --csv tablet.csv /path/to/book.pdf /path/to/comic.cbz
 python3 device.py --csv boox.csv /path/to/novel.epub
 ```
 
-With the 0.4.0 reader and its matching benchmark kit, `--search` makes one empty-cache and one reopened-cache scan. It reports the time to the first result and the complete result set, and checks that every location agrees. Choose a term present in each book.
+With the 0.5.0 reader and its matching benchmark kit, `--search` makes one empty-cache and one reopened-cache scan. It reports the time to the first result and the complete result set, and checks that every location agrees. Choose a term present in each book.
 
 ```sh
 python3 device.py --search language /path/to/book.pdf /path/to/novel.epub

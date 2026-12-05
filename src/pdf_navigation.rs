@@ -57,7 +57,14 @@ impl Navigation {
         self.pages.get(page.checked_sub(self.first)?)
     }
 
-    pub fn link_area(&mut self, ui: &mut egui::Ui, engine: &Engine, page: usize, rect: egui::Rect) {
+    pub fn link_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        page: usize,
+        rect: egui::Rect,
+        hit: &egui::Response,
+    ) {
         let Some(mouse) = ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p)) else {
             return;
         };
@@ -72,7 +79,6 @@ impl Navigation {
         }) {
             return;
         }
-        let hit = ui.interact(rect, ui.id().with(("pdf link", page)), egui::Sense::click());
         if known.is_some() && hit.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

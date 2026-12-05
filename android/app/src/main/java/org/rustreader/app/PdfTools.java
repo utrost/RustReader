@@ -341,12 +341,21 @@ final class PdfTools implements Closeable {
             if ("null".equals(result)) {
               post(
                   token,
-                  () ->
-                      android.widget.Toast.makeText(
-                              activity,
-                              "Start and end on a word. Recognize scanned pages first.",
-                              android.widget.Toast.LENGTH_LONG)
-                          .show());
+                  () -> {
+                    if (visit != navigation) return;
+                    new android.app.AlertDialog.Builder(activity)
+                        .setTitle("No selectable text here")
+                        .setMessage("Try another word, or recognize text in this page image.")
+                        .setPositiveButton(
+                            "Recognize page",
+                            (d, w) ->
+                                withDocument(
+                                    id ->
+                                        ocr.show(
+                                            id, page, page, activity.pageCount(), false, true)))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                  });
               return;
             }
             JSONArray selected = new JSONArray(result);

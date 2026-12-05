@@ -101,9 +101,13 @@ final class ReaderToolbar extends LinearLayout {
       }
     }
     all.putAll(actions);
+    menu("More", all);
+  }
+
+  void menu(String title, LinkedHashMap<String, Runnable> all) {
     String[] labels = all.keySet().toArray(new String[0]);
     new AlertDialog.Builder(activity)
-        .setTitle("Reader actions")
+        .setTitle(title)
         .setItems(labels, (dialog, i) -> all.get(labels[i]).run())
         .setNegativeButton("Close", null)
         .show();

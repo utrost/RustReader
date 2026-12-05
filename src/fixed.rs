@@ -18,6 +18,7 @@ struct View {
     size: Vec2,
     density: f32,
     limit: usize,
+    continuous: bool,
     fit: bool,
     fit_page: bool,
     zoom: f32,
@@ -115,21 +116,21 @@ pub struct FixedPages {
     focus_page: Option<usize>,
     focus_point: Option<[f32; 2]>,
     finding: Option<mpsc::Receiver<Match>>,
-    pub select_text: bool,
     pub draw_region: bool,
     pub region: Option<(usize, [f32; 4])>,
     drag: Option<(usize, egui::Pos2)>,
     selecting: Option<mpsc::Receiver<Result<Option<Bookmark>>>>,
     pub selected: Option<Bookmark>,
     pub annotate_selection: Option<bool>,
+    pub missed_selection: Option<usize>,
     pub fitted_zoom: Option<f32>,
 }
 
 impl FixedPages {
     pub fn cancel_selection(&mut self) {
+        self.missed_selection = None;
         self.draw_region = false;
         self.region = None;
-        self.select_text = false;
         self.drag = None;
         self.selected = None;
         self.selecting = None;
@@ -144,6 +145,7 @@ impl FixedPages {
         ocr: crate::search::OcrPages,
         ctx: &Context,
     ) {
+        self.missed_selection = Some(from.0);
         self.annotate_selection = None;
         self.selected = None;
         self.selecting = Some(crate::pdf_navigation::task(ctx, move || {
@@ -290,7 +292,11 @@ impl FixedPages {
         marks: &Bookmarks,
         ocr: &crate::search::OcrPages,
     ) -> Result<bool> {
-        let visible = crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover);
+        let visible = if pos.continuous {
+            pos.page.saturating_sub(1)..(pos.page.saturating_add(4)).min(doc.page_count())
+        } else {
+            crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover)
+        };
         let ctx = ui.ctx();
         if let Some(result) = self.selecting.as_ref().and_then(|job| job.try_recv().ok()) {
             self.selecting = None;
@@ -298,7 +304,7 @@ impl FixedPages {
             if self.selected.is_none() {
                 return Err("Start and end on a word. For scanned pages, use Recognize scanned pages first.".into());
             }
-            self.select_text = false;
+            self.missed_selection = None;
         }
         if let Some(found) = self.finding.as_ref().and_then(|job| job.try_recv().ok()) {
             self.finding = None;
@@ -308,6 +314,7 @@ impl FixedPages {
             size: ui.available_size().max(Vec2::splat(1.)),
             density: ctx.pixels_per_point(),
             limit: ctx.input(|i| i.max_texture_side).clamp(1, MAX_EDGE),
+            continuous: pos.continuous,
             fit: pos.fit,
             fit_page: pos.fit_page,
             zoom: pos.zoom,
@@ -354,13 +361,38 @@ impl FixedPages {
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
+        let ready = visible.clone().all(|i| self.cache.contains_key(&i));
+        let placeholder = self
+            .cache
+            .get(&pos.page)
+            .map_or(egui::vec2(612., 792.), |p| p.size);
         let sizes: Vec<_> = visible
             .clone()
-            .filter_map(|i| self.cache.get(&i).map(|p| p.size))
+            .map(|i| self.cache.get(&i).map_or(placeholder, |p| p.size))
             .collect();
         let pdf = matches!(doc, Document::Pdf(_));
-        let scale = view.scale(&sizes, pdf);
-        let ready = sizes.len() == visible.len();
+        let direct = matches!(doc, Document::Pdf(p) if p.engine.is_some());
+        let target = pos.page - visible.start;
+        let scale = if pos.continuous {
+            view.scale(&sizes[target..=target], pdf)
+        } else {
+            view.scale(&sizes, pdf)
+        };
+        let scales: Vec<_> = sizes
+            .iter()
+            .map(|s| {
+                if pos.continuous {
+                    view.scale(std::slice::from_ref(s), pdf)
+                } else {
+                    scale
+                }
+            })
+            .collect();
+        let heights: Vec<_> = sizes
+            .iter()
+            .zip(&scales)
+            .map(|(s, k)| s.y * k + 6.)
+            .collect();
         if ready && pos.fit {
             self.fitted_zoom = Some(
                 scale
@@ -375,7 +407,7 @@ impl FixedPages {
         let sharp = ready
             && visible.clone().all(|i| {
                 let page = &self.cache[&i];
-                page.edge >= view.raster_edge(page.size, scale)
+                page.edge >= view.raster_edge(page.size, scales[i - visible.start])
             });
         if !sharp && self.job.is_none() && self.failed.as_ref() != Some(&visible) {
             self.start(ctx, doc, path, visible.clone(), view);
@@ -385,7 +417,7 @@ impl FixedPages {
                 self.navigation.visible(ctx, engine, visible.clone());
             }
         }
-        if !ready {
+        if !ready && !pos.continuous {
             if self.job.is_some() {
                 ui.spinner();
             }
@@ -393,27 +425,57 @@ impl FixedPages {
         }
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .drag_to_scroll(!self.select_text && !self.draw_region);
-        if *restore {
-            scroll = scroll.scroll_offset(pos.scroll.into());
+            .drag_to_scroll(!direct && !self.draw_region);
+        let ratio = if pos.page_height > 0. {
+            heights[target] / pos.page_height
+        } else {
+            1.
+        };
+        if pos.continuous {
+            let prefix: f32 = heights[..target].iter().sum();
+            scroll =
+                scroll.scroll_offset(egui::vec2(pos.scroll[0], prefix + pos.scroll[1] * ratio));
+            *restore = false;
+        } else if *restore {
+            scroll = scroll.scroll_offset(egui::vec2(pos.scroll[0], pos.scroll[1] * ratio));
             *restore = false;
         }
         let mut selection = None;
         let mut page_rects = Vec::with_capacity(2);
         let area = scroll.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
+            let layout = if pos.continuous {
+                egui::Layout::top_down(egui::Align::Center)
+            } else {
+                egui::Layout::left_to_right(egui::Align::Min)
+            };
+            ui.with_layout(layout, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
                 ui.spacing_mut().item_spacing.x = 0.;
                 let used: f32 = sizes.iter().map(|s| s.x * scale).sum();
-                ui.add_space(((view.size.x - used) / 2.).max(0.));
+                if !pos.continuous {
+                    ui.add_space(((view.size.x - used) / 2.).max(0.));
+                }
                 for slot in 0..visible.len() {
-                    let logical = if pos.rtl {
+                    let logical = if pos.rtl && !pos.continuous {
                         visible.len() - slot - 1
                     } else {
                         slot
                     };
                     let i = visible.start + logical;
                     let size = sizes[logical];
-                    let page = self.cache[&i].show(ui, size * scale, i + 1);
+                    let extent = size * scales[logical];
+                    let Some(cached) = self.cache.get(&i) else {
+                        let (rect, _) = ui.allocate_exact_size(extent, egui::Sense::hover());
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("Page {}", i + 1),
+                            egui::FontId::default(),
+                            ui.visuals().text_color(),
+                        );
+                        continue;
+                    };
+                    let page = cached.show(ui, extent, i + 1);
                     page_rects.push((i, page));
                     if self.focus_page == Some(i) {
                         ui.scroll_to_rect(
@@ -433,13 +495,6 @@ impl FixedPages {
                             page.min + page.size() * egui::vec2(right, bottom),
                         )
                     };
-                    if !self.select_text && !self.draw_region {
-                        if let Document::Pdf(pdf) = doc {
-                            if let Some(engine) = &pdf.engine {
-                                self.navigation.link_area(ui, engine, i, page);
-                            }
-                        }
-                    }
                     for entry in &marks.entries {
                         for &bounds in entry.bookmark.page_boxes(i) {
                             ui.painter().rect_filled(
@@ -458,7 +513,7 @@ impl FixedPages {
                             );
                         }
                     }
-                    if self.select_text || self.draw_region {
+                    if direct || self.draw_region {
                         let input = ui
                             .interact(
                                 page,
@@ -470,6 +525,13 @@ impl FixedPages {
                             } else {
                                 egui::CursorIcon::Text
                             });
+                        if !self.draw_region {
+                            if let Document::Pdf(pdf) = doc {
+                                if let Some(engine) = &pdf.engine {
+                                    self.navigation.link_area(ui, engine, i, page, &input);
+                                }
+                            }
+                        }
                         if input.drag_started() {
                             if let Some(start) = ui.input(|k| k.pointer.press_origin()) {
                                 self.drag = Some((i, start));
@@ -542,6 +604,10 @@ impl FixedPages {
                         }
                     }
                 }
+                if pos.continuous {
+                    // A jump can align the last page at the top even when it is shorter than the viewport.
+                    ui.add_space((view.size.y - heights.last().copied().unwrap_or(0.)).max(0.));
+                }
             });
         });
         if let (Some((from, end)), Document::Pdf(pdf)) = (selection, doc) {
@@ -559,8 +625,23 @@ impl FixedPages {
                 }
             }
         }
-        let offset = [area.state.offset.x, area.state.offset.y];
-        let changed = pos.scroll != offset;
+        let mut offset = [area.state.offset.x, area.state.offset.y];
+        let old_page = pos.page;
+        if pos.continuous {
+            let mut slot = 0;
+            while slot + 1 < heights.len() && offset[1] >= heights[slot] {
+                offset[1] -= heights[slot];
+                slot += 1;
+            }
+            pos.page = visible.start + slot;
+            pos.page_height = heights[slot];
+            if pos.page != old_page {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            pos.page_height = heights[target];
+        }
+        let changed = pos.scroll != offset || pos.page != old_page;
         pos.scroll = offset;
         Ok(changed)
     }
@@ -706,6 +787,11 @@ fn rasterize(
         .collect();
     let scale = view.scale(&sizes, pdf);
     for ((page, measurement), size) in visible.zip(measurements).zip(sizes) {
+        let scale = if view.continuous {
+            view.scale(std::slice::from_ref(&size), pdf)
+        } else {
+            scale
+        };
         let edge = view.raster_edge(size, scale);
         if cache.get(&page).is_some_and(|(_, prev)| *prev >= edge) {
             continue;
@@ -734,6 +820,7 @@ mod tests {
             size: egui::vec2(900., 400.),
             density: 1.,
             limit: 4096,
+            continuous: false,
             fit: true,
             fit_page: false,
             zoom: 1.,

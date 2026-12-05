@@ -1,5 +1,11 @@
 # Reading experience after 0.2.0
 
+## RustReader 0.5.0
+
+- [PDF selection](https://github.com/utrost/RustReader/issues/24) starts on the page with a mouse drag or a long press. Android offers selection handles and a contextual menu. A missed selection can start offline OCR.
+- [Reader navigation](https://github.com/utrost/RustReader/issues/25) groups commands under Navigate, Find, View and More. The PDF page counter opens the page picker.
+- [Continuous vertical reading](https://github.com/utrost/RustReader/issues/26) stacks PDF or comic pages in reading order. A bounded window of nearby pages follows the reader through the document. Each file remembers its layout.
+
 ## RustReader 0.4.0
 
 | Issue | Desktop and Android features | Verification still due |
@@ -91,7 +97,7 @@ These priorities concern the open file. Books open directly from their folders, 
 | Work with a passage | EPUB mouse and touch selection, embedded PDF text selection, copy, persistent highlights and notes. Page notes work on comics and scanned PDFs. Markdown export includes the available author metadata. Selections span lines within one displayed page. |
 | Illustrated books and comics | On-demand page thumbnails, automatic landscape spreads, adjustable first-page pairing and right-to-left comic navigation. The source page number stays stable across these layout changes. |
 
-The [desktop guide](../README.md#new-in-040) and [Android guide](../android/README.md#reading-tools-in-040) describe the controls.
+The [desktop guide](../README.md#new-in-040) and [Android guide](../android/README.md#reading-tools-in-050) describe the controls.
 
 ## Nonfiction navigation and book progress
 

@@ -6,13 +6,14 @@ final class FixedPosition {
   final int count;
   private final SharedPreferences store;
   int page;
-  boolean spread, fitPage, autoSpread, pairCover, rtl;
+  boolean continuous, spread, fitPage, autoSpread, pairCover, rtl;
   float zoom, x, y;
 
   FixedPosition(SharedPreferences store, int count) {
     this.store = store;
     this.count = count;
     page = Math.max(0, Math.min(count - 1, store.getInt("page", 0)));
+    continuous = store.getBoolean("continuous", false);
     spread = store.getBoolean("spread", false);
     autoSpread = store.getBoolean("autoSpread", false);
     pairCover = store.getBoolean("pairCover", false);
@@ -26,6 +27,7 @@ final class FixedPosition {
   android.os.Bundle snapshot() {
     android.os.Bundle place = new android.os.Bundle();
     place.putInt("page", page);
+    place.putBoolean("continuous", continuous);
     place.putBoolean("spread", spread);
     place.putBoolean("autoSpread", autoSpread);
     place.putBoolean("pairCover", pairCover);
@@ -39,6 +41,7 @@ final class FixedPosition {
 
   void restore(android.os.Bundle place) {
     page = Math.max(0, Math.min(count - 1, place.getInt("page")));
+    continuous = place.getBoolean("continuous");
     spread = place.getBoolean("spread");
     autoSpread = place.getBoolean("autoSpread");
     pairCover = place.getBoolean("pairCover");
@@ -59,8 +62,16 @@ final class FixedPosition {
     return Math.min(count, first + (spread && (pairCover || first != 0) ? 2 : 1));
   }
 
+  int renderStart() {
+    return continuous ? Math.max(0, page - 1) : start();
+  }
+
+  int renderEnd() {
+    return continuous ? Math.min(count, page + 4) : end();
+  }
+
   boolean orient(int width, int height) {
-    if (!autoSpread || spread == (width > height)) return false;
+    if (continuous || !autoSpread || spread == (width > height)) return false;
     spread = width > height;
     resetPan();
     return true;
@@ -79,6 +90,7 @@ final class FixedPosition {
     store
         .edit()
         .putInt("page", page)
+        .putBoolean("continuous", continuous)
         .putBoolean("spread", spread)
         .putBoolean("autoSpread", autoSpread)
         .putBoolean("pairCover", pairCover)
