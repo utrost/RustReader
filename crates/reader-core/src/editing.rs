@@ -8,6 +8,8 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter};
 
+mod review;
+pub use review::Change;
 mod terms;
 pub use terms::{Term, TermChanges};
 

@@ -33,6 +33,14 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
         );
         for edge in [1024, 4096] {
             let crop = chart.region(page, area, edge).unwrap();
+            let size =
+                reader_core::extraction::crop::raster_size(chart.page_size(page).unwrap(), edge)
+                    .unwrap();
+            let [l, t, r, b] = reader_core::extraction::crop::pixels(area, size);
+            assert_eq!(
+                [crop.width, crop.height],
+                [(r - l) as usize, (b - t) as usize]
+            );
             assert!(
                 crop.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]),
                 "Missing annotation on page {page}"

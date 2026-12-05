@@ -138,7 +138,7 @@ final class PdfOcr {
       progress =
           new AlertDialog.Builder(activity)
               .setTitle("Recognizing text")
-              .setMessage("Page " + current + " of " + last)
+              .setMessage(SectionRange.progress("Page", first, current, last))
               .setNegativeButton("Cancel OCR", (d, w) -> cancel())
               .setPositiveButton("Keep reading", null)
               .create();
@@ -165,7 +165,7 @@ final class PdfOcr {
           activity.runOnUiThread(
               () -> {
                 if (progress != null && progress.isShowing())
-                  progress.setMessage("Page " + current + " of " + last);
+                  progress.setMessage(SectionRange.progress("Page", first, current, last));
               });
           if (first != last && !Native.needsOcr(id, page, language, includeEmbedded)) {
             skipped++;

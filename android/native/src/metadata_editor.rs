@@ -74,6 +74,24 @@ pub extern "system" fn Java_org_rustreader_app_Native_metadataFilename(
     deliver(&mut env, result)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_metadataChanges(
+    mut env: JNIEnv,
+    _: JClass,
+    pdf: jboolean,
+    old: JString,
+    new: JString,
+) -> jstring {
+    let result = (|| {
+        let old = fields(&mut env, old)?;
+        let changes = fields(&mut env, new)?.changes(&old, pdf != 0)?;
+        let json = serde_json::to_string(&changes).map_err(|e| e.to_string())?;
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_saveEditedBook(
     mut env: JNIEnv,
     _: JClass,

@@ -7,6 +7,8 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
+  static native float[] pdfPageSize(long id, int page) throws IOException;
+
   static native void adjustCrop(
       float[] original,
       float fromX,
@@ -27,6 +29,8 @@ final class Native {
       throws IOException;
 
   static native String editableFields(int fd, boolean pdf) throws IOException;
+
+  static native String metadataChanges(boolean pdf, String old, String values) throws IOException;
 
   static native String metadataFilename(boolean pdf, String old, String values, int order)
       throws IOException;

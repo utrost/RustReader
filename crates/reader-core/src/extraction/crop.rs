@@ -20,6 +20,27 @@ pub fn valid(b: Bounds) -> bool {
     b.iter().all(|v| (0.0..=1.0).contains(v)) && b[0] < b[2] && b[1] < b[3]
 }
 
+pub fn raster_size([w, h]: Point, edge: u16) -> crate::Result<[i32; 2]> {
+    if !w.is_finite() || !h.is_finite() || w <= 0. || h <= 0. || edge == 0 {
+        return Err("Invalid PDF page dimensions".into());
+    }
+    let scale = f32::from(edge) / w.max(h);
+    Ok([
+        (w * scale).round().max(1.) as i32,
+        (h * scale).round().max(1.) as i32,
+    ])
+}
+
+/// Include every source pixel touched by the crop, including fractional edge pixels.
+pub fn pixels(b: Bounds, [w, h]: [i32; 2]) -> [i32; 4] {
+    [
+        (b[0] * w as f32).floor() as i32,
+        (b[1] * h as f32).floor() as i32,
+        (b[2] * w as f32).ceil() as i32,
+        (b[3] * h as f32).ceil() as i32,
+    ]
+}
+
 pub fn position(b: Bounds, grip: [i8; 2]) -> Point {
     std::array::from_fn(|i| match grip[i] {
         -1 => b[i],

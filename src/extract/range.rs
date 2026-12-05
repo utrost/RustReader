@@ -160,7 +160,15 @@ impl Picker {
                     ui.label(&self.error);
                 }
                 if let Some(load) = &self.loading {
-                    load.status(ui, "Preparing passage");
+                    load.status(
+                        ui,
+                        "Preparing passage",
+                        if units == "chapters" {
+                            "chapter"
+                        } else {
+                            "page"
+                        },
+                    );
                 }
                 ui.add_enabled_ui(bounds.is_ok() && self.loading.is_none(), |ui| {
                     ui.horizontal(|ui| {

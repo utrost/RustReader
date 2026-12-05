@@ -83,6 +83,7 @@ struct Setup {
 struct Job {
     cancel: Arc<AtomicBool>,
     current: Arc<AtomicUsize>,
+    first: usize,
     last: usize,
     result: mpsc::Receiver<Result<(Option<usize>, String)>>,
 }
@@ -145,7 +146,7 @@ impl Recognition {
         let current = Arc::new(AtomicUsize::new(s.first));
         let progress = current.clone();
         let wake = ctx.clone();
-        let last = s.last;
+        let (first, last) = (s.first, s.last);
         let result = super::worker(ctx, move || {
             let mut recognized = 0;
             let mut skipped = 0;
@@ -202,18 +203,25 @@ impl Recognition {
         self.job = Some(Job {
             cancel,
             current,
+            first,
             last,
             result,
         });
     }
+    pub fn has_status(&self) -> bool {
+        self.job.is_some() || !self.message.is_empty()
+    }
     pub fn status(&mut self, ui: &mut egui::Ui) {
         if let Some(job) = &self.job {
             ui.spinner();
-            ui.label(format!(
-                "OCR · page {} of {}",
+            super::progress::display(
+                ui,
+                "OCR",
+                "page",
+                job.first,
                 job.current.load(Ordering::Acquire),
-                job.last
-            ));
+                job.last,
+            );
             if ui.button("Cancel OCR").clicked() {
                 job.cancel.store(true, Ordering::Release);
             }

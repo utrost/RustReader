@@ -864,6 +864,22 @@ pub extern "system" fn Java_org_rustreader_app_Native_imageSizes(
 
 /// An empty destination requests the embedded text. Image output stays in the app cache.
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_pdfPageSize(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jni::sys::jfloatArray {
+    let result = (|| {
+        let size = pdf(id)?.page_size(index as usize)?;
+        let array = env.new_float_array(2).map_err(|e| e.to_string())?;
+        env.set_float_array_region(&array, 0, &size)
+            .map_err(|e| e.to_string())?;
+        Ok(array.into_raw())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_adjustCrop(
     mut env: JNIEnv,
     _: JClass,

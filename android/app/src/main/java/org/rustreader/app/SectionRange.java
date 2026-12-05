@@ -7,6 +7,13 @@ import android.widget.*;
 
 /** Inclusive, one-based range of physical pages or spine chapters. */
 final class SectionRange extends LinearLayout {
+  static String progress(String unit, int first, int current, int last) {
+    String section = unit + " " + current;
+    return first == last
+        ? section
+        : section + " (" + (current - first + 1) + " of " + (last - first + 1) + ")";
+  }
+
   private final int count;
   private final EditText first, last;
 

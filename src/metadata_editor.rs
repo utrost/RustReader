@@ -311,6 +311,7 @@ pub struct Editor {
     saving: Option<Receiver<Result<(PathBuf, bool)>>>,
     message: String,
     destination: Option<DestinationCheck>,
+    review: Option<Vec<editing::Change>>,
 }
 impl Editor {
     pub fn active(&self) -> bool {
@@ -363,6 +364,44 @@ impl Editor {
         let Some(draft) = &mut self.draft else {
             return Ok(None);
         };
+        if let Some(changes) = &self.review {
+            let mut back = false;
+            let modal = egui::Modal::new("review metadata changes".into()).show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() * 0.76).min(520.));
+                ui.heading("Review metadata changes");
+                ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 150.).max(80.))
+                    .show(ui, |ui| {
+                        crate::keyboard::scroll_region(ui, "Scroll metadata changes");
+                        for change in changes {
+                            ui.strong(&change.field);
+                            if let Some(before) = &change.before {
+                                ui.label(format!("Before · {before}"));
+                            }
+                            if let Some(after) = &change.after {
+                                ui.label(format!(
+                                    "{} · {after}",
+                                    if change.before.is_some() {
+                                        "After"
+                                    } else {
+                                        "Add"
+                                    }
+                                ));
+                            } else {
+                                ui.label("Remove this entry");
+                            }
+                            ui.separator();
+                        }
+                    });
+                back = ui.button("Back to editing").clicked();
+            });
+            if back || modal.should_close() {
+                self.review = None;
+            }
+            return Ok(None);
+        }
         let mut close = false;
         let pdf = extension(path)?.eq_ignore_ascii_case("pdf");
         let modal = egui::Modal::new("metadata editor".into()).show(ctx, |ui| {
@@ -446,6 +485,15 @@ impl Editor {
                 }
                 let changed = draft.values != draft.old;
                 ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(changed && valid, egui::Button::new("Review changes…"))
+                        .clicked()
+                    {
+                        match draft.values.changes(&draft.old, pdf) {
+                            Ok(changes) => self.review = Some(changes),
+                            Err(e) => self.message = e,
+                        }
+                    }
                     let apply = ui
                         .add_enabled(changed && valid, egui::Button::new("Save to open book"))
                         .clicked();

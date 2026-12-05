@@ -67,7 +67,7 @@ impl Selection {
                 ));
             }
             Self::Loading(job) => {
-                job.status(ui, "Preparing passage");
+                job.status(ui, "Preparing passage", "chapter");
             }
             _ => return,
         }

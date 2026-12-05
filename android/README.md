@@ -134,9 +134,11 @@ Open **Book details → Edit metadata**. Expand **Contributors** to edit an indi
 
 ## Crop a PDF page in the development build
 
-Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Image detail** sets the full page’s long edge to 1,024, 2,048 or 4,096 pixels. The exported PNG uses the portion inside the rectangle. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
+Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Image detail** sets the full page’s long edge to 1,024, 2,048 or 4,096 pixels. The dialog shows the exact PNG size as you adjust the rectangle and remembers your chosen detail for other books. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
 
 <img src="../docs/screenshots/android-region.png" width="370" alt="Android crop dialog with a rectangle around a diagram, editable percentage bounds, and image and text actions">
+
+In **Book details → Edit metadata**, **Review changes** shows previous and new values, including additions, removals and matching PDF author fields that update together. **Back to editing** keeps the draft open.
 
 ## Offline OCR in the development build
 

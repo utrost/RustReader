@@ -23,6 +23,7 @@ impl Progress {
 
 pub(crate) struct Job<T> {
     progress: Arc<Progress>,
+    first: usize,
     last: usize,
     result: Receiver<Result<T>>,
 }
@@ -42,6 +43,7 @@ impl<T: Send + 'static> Job<T> {
         let result = super::worker(ctx, move || work(&running));
         Self {
             progress,
+            first,
             last,
             result,
         }
@@ -55,9 +57,9 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
-    pub fn status(&self, ui: &mut egui::Ui, action: &str) {
+    pub fn status(&self, ui: &mut egui::Ui, action: &str, unit: &str) {
         let current = self.progress.section.load(Ordering::Relaxed);
-        ui.label(format!("{action} · {current} of {}", self.last));
+        display(ui, action, unit, self.first, current, self.last);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(150));
     }
@@ -66,5 +68,21 @@ impl<T: Send + 'static> Job<T> {
 impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.progress.cancelled.store(true, Ordering::Release);
+    }
+}
+
+pub(super) fn display(
+    ui: &mut egui::Ui,
+    action: &str,
+    unit: &str,
+    first: usize,
+    current: usize,
+    last: usize,
+) {
+    let count = last - first + 1;
+    let ordinal = current.clamp(first, last) - first + 1;
+    ui.label(format!("{action} · {unit} {current}"));
+    if count > 1 {
+        ui.label(format!("({ordinal} of {count})"));
     }
 }

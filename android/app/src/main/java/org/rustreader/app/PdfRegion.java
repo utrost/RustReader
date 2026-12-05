@@ -17,7 +17,7 @@ final class PdfRegion {
     void accept(Action action, float[] bounds, int edge);
   }
 
-  static void show(
+  static java.util.function.Consumer<float[]> show(
       Activity activity,
       int page,
       float[] initial,
@@ -85,11 +85,34 @@ final class PdfRegion {
       for (EditText field : fields) field.addTextChangedListener(watcher);
     }
     int[] edges = {1024, 2048, 4096};
-    int[] resolution = {1};
+    android.content.SharedPreferences prefs = Positions.app(activity);
+    int prior = prefs.getInt("crop-detail", 2048);
+    int[] resolution = {prior == 4096 ? 2 : prior == 1024 ? 0 : 1};
+    float[] points = new float[2];
+    TextView output = new TextView(activity);
+    Runnable measure =
+        () -> {
+          float[] b = read(fields);
+          if (points[0] <= 0 || points[1] <= 0 || invalid(b) >= 0) {
+            output.setVisibility(View.GONE);
+            return;
+          }
+          int edge = edges[resolution[0]];
+          float scale = edge / Math.max(points[0], points[1]);
+          int w = Math.max(1, Math.round(points[0] * scale)),
+              h = Math.max(1, Math.round(points[1] * scale));
+          int width = (int) Math.ceil(b[2] * w) - (int) Math.floor(b[0] * w);
+          int height = (int) Math.ceil(b[3] * h) - (int) Math.floor(b[1] * h);
+          output.setText(width + " × " + height + " px");
+          output.setVisibility(View.VISIBLE);
+        };
+    for (EditText field : fields) MetadataEditor.watch(field, measure);
+    measure.run();
     Button detail = new Button(activity);
     detail.setAllCaps(false);
-    detail.setText("Image detail · 2048 px page");
+    detail.setText("Image detail · " + edges[resolution[0]] + " px page");
     form.addView(detail);
+    form.addView(output);
     detail.setOnClickListener(
         v ->
             new AlertDialog.Builder(activity)
@@ -99,6 +122,8 @@ final class PdfRegion {
                     resolution[0],
                     (choice, index) -> {
                       resolution[0] = index;
+                      prefs.edit().putInt("crop-detail", edges[index]).apply();
+                      measure.run();
                       detail.setText("Image detail · " + edges[index] + " px page");
                       choice.dismiss();
                     })
@@ -137,6 +162,12 @@ final class PdfRegion {
           });
     }
     dialog.show();
+    return dimensions -> {
+      if (dialog.isShowing()) {
+        System.arraycopy(dimensions, 0, points, 0, 2);
+        measure.run();
+      }
+    };
   }
 
   private static float[] read(EditText[] fields) {

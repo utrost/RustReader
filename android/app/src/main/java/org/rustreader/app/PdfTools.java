@@ -466,64 +466,79 @@ final class PdfTools implements Closeable {
       String name,
       FileExport export,
       Runnable draw) {
-    PdfRegion.show(
-        activity,
-        page,
-        bounds,
-        image,
-        draw,
-        (action, area, edge) -> {
-          if (action == PdfRegion.Action.SAVE) {
-            export.extract(
-                worker,
-                FileExport.name(name, "Page " + (page + 1) + " region"),
-                file ->
-                    Native.pdfRegion(
-                        document(),
-                        page,
-                        area[0],
-                        area[1],
-                        area[2],
-                        area[3],
-                        edge,
-                        file.getAbsolutePath()));
-            return;
-          }
-          final int token = generation;
-          worker.execute(
-              () -> {
-                try {
-                  if (action == PdfRegion.Action.COPY_TEXT) {
-                    String quote =
+    java.util.function.Consumer<float[]> pageSize =
+        PdfRegion.show(
+            activity,
+            page,
+            bounds,
+            image,
+            draw,
+            (action, area, edge) -> {
+              if (action == PdfRegion.Action.SAVE) {
+                export.extract(
+                    worker,
+                    FileExport.name(name, "Page " + (page + 1) + " region"),
+                    file ->
                         Native.pdfRegion(
-                            document(), page, area[0], area[1], area[2], area[3], edge, "");
-                    post(
-                        token,
-                        () -> activity.applySelection(page, PageActions.Action.COPY, quote, null));
-                  } else {
-                    File png = ClipboardImage.create(activity);
+                            document(),
+                            page,
+                            area[0],
+                            area[1],
+                            area[2],
+                            area[3],
+                            edge,
+                            file.getAbsolutePath()));
+                return;
+              }
+              final int token = generation;
+              worker.execute(
+                  () -> {
                     try {
-                      Native.pdfRegion(
-                          document(),
-                          page,
-                          area[0],
-                          area[1],
-                          area[2],
-                          area[3],
-                          edge,
-                          png.getAbsolutePath());
+                      if (action == PdfRegion.Action.COPY_TEXT) {
+                        String quote =
+                            Native.pdfRegion(
+                                document(), page, area[0], area[1], area[2], area[3], edge, "");
+                        post(
+                            token,
+                            () ->
+                                activity.applySelection(
+                                    page, PageActions.Action.COPY, quote, null));
+                      } else {
+                        File png = ClipboardImage.create(activity);
+                        try {
+                          Native.pdfRegion(
+                              document(),
+                              page,
+                              area[0],
+                              area[1],
+                              area[2],
+                              area[3],
+                              edge,
+                              png.getAbsolutePath());
+                        } catch (IOException e) {
+                          png.delete();
+                          throw e;
+                        }
+                        post(
+                            token,
+                            () ->
+                                ClipboardImage.copy(
+                                    activity, png, "Page " + (page + 1) + " region"));
+                      }
                     } catch (IOException e) {
-                      png.delete();
-                      throw e;
+                      post(token, () -> message(e));
                     }
-                    post(
-                        token,
-                        () -> ClipboardImage.copy(activity, png, "Page " + (page + 1) + " region"));
-                  }
-                } catch (IOException e) {
-                  post(token, () -> message(e));
-                }
-              });
+                  });
+            });
+    int token = generation;
+    worker.execute(
+        () -> {
+          try {
+            float[] size = Native.pdfPageSize(document(), page);
+            post(token, () -> pageSize.accept(size));
+          } catch (IOException e) {
+            post(token, () -> message(e));
+          }
         });
   }
 

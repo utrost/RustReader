@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub struct Options {
     pub copy_with_source: bool,
     pub filename_order: FilenameOrder,
+    crop_resolution: Option<u16>,
 }
 
 impl Options {
@@ -37,6 +38,15 @@ impl Options {
         Ok(())
     }
 
+    pub fn crop_resolution(&self) -> u16 {
+        self.crop_resolution
+            .filter(|v| matches!(v, 1024 | 2048 | 4096))
+            .unwrap_or(2048)
+    }
+    pub fn set_crop_resolution(&mut self, value: u16) -> io::Result<()> {
+        self.crop_resolution = Some(value);
+        self.update(|opts| opts.crop_resolution = Some(value))
+    }
     pub fn set_filename_order(&mut self, order: FilenameOrder) -> io::Result<()> {
         self.update(|opts| opts.filename_order = order)
     }

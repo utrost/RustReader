@@ -86,20 +86,30 @@ impl Extract {
             }
         }
     }
-    pub fn status(&mut self, ui: &mut egui::Ui) {
-        self.recognition.status(ui);
-        if let Some(job) = &self.range_write {
-            job.status(ui, "Exporting");
-            if ui.button("Cancel export").clicked() {
-                self.range_write = None;
-                self.export_notice = Some("Export cancelled".into());
-            }
-        } else if let Some(notice) = &self.export_notice {
-            ui.label(notice);
-            if ui.small_button("Dismiss").clicked() {
-                self.export_notice = None;
-            }
+    pub fn has_status(&self) -> bool {
+        self.recognition.has_status() || self.range_write.is_some() || self.export_notice.is_some()
+    }
+    pub fn status(&mut self, ui: &mut egui::Ui, unit: &str) {
+        if self.recognition.has_status() {
+            ui.horizontal_wrapped(|ui| self.recognition.status(ui));
         }
+        if self.range_write.is_none() && self.export_notice.is_none() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(job) = &self.range_write {
+                job.status(ui, "Exporting", unit);
+                if ui.button("Cancel export").clicked() {
+                    self.range_write = None;
+                    self.export_notice = Some("Export cancelled".into());
+                }
+            } else if let Some(notice) = &self.export_notice {
+                ui.label(notice);
+                if ui.small_button("Dismiss").clicked() {
+                    self.export_notice = None;
+                }
+            }
+        });
     }
     pub fn active(&self) -> bool {
         self.region.is_some()
@@ -332,11 +342,16 @@ impl Extract {
         }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context, book: &Path, with_source: bool) -> Result<()> {
+    pub fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        book: &Path,
+        options: &mut crate::options::Options,
+    ) -> Result<()> {
         if self
             .range
             .as_mut()
-            .is_some_and(|r| r.show(ctx, book, with_source, &mut self.range_write))
+            .is_some_and(|r| r.show(ctx, book, options.copy_with_source, &mut self.range_write))
         {
             self.range = None;
         }
@@ -380,7 +395,7 @@ impl Extract {
         }
         let mut region_file = None;
         if let Some(region) = &mut self.region {
-            match region.show(ctx) {
+            match region.show(ctx, options) {
                 Ok(region::Event::Pending) => (),
                 Ok(region::Event::Draw) => {
                     self.region = None;

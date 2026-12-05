@@ -18,10 +18,11 @@ pub(super) struct Region {
     engine: Engine,
     ocr: reader_core::ocr::Pages,
     page: usize,
-    preview: Option<Receiver<Result<Raster>>>,
+    preview: Option<Receiver<Result<(Raster, [f32; 2])>>>,
+    page_size: Option<[f32; 2]>,
     texture: Option<egui::TextureHandle>,
     bounds: [f32; 4],
-    resolution: u16,
+    preference_error: String,
     drag: Option<super::region_preview::Drag>,
     job: Option<Receiver<Result<Output>>>,
 }
@@ -42,25 +43,32 @@ impl Region {
     ) -> Self {
         let doc = engine.clone();
         let preview = worker(ctx, move || {
-            doc.lock().map_err(|e| e.to_string())?.render(page, 768)
+            let doc = doc.lock().map_err(|e| e.to_string())?;
+            Ok((doc.render(page, 768)?, doc.page_size(page)?))
         });
         Self {
             engine: engine.clone(),
             ocr,
             page,
             preview: Some(preview),
+            page_size: None,
             texture: None,
             bounds: bounds.map(|v| v * 100.),
-            resolution: 2048,
+            preference_error: String::new(),
             drag: None,
             job: None,
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Result<Event> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        options: &mut crate::options::Options,
+    ) -> Result<Event> {
         if let Some(result) = self.preview.as_ref().and_then(|r| r.try_recv().ok()) {
             self.preview = None;
-            let raster = result?;
+            let (raster, size) = result?;
+            self.page_size = Some(size);
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [raster.width, raster.height],
                 &raster.rgba,
@@ -71,6 +79,7 @@ impl Region {
             self.job = None;
             return result.map(Event::Output);
         }
+        let mut resolution = options.crop_resolution();
         let mut close = false;
         let mut draw = false;
         let modal = egui::Modal::new("pdf-region".into()).show(ctx, |ui| {
@@ -99,31 +108,34 @@ impl Region {
             ui.horizontal_wrapped(|ui| {
                 let caption = ui.label("Image detail");
                 egui::ComboBox::from_id_salt("region resolution")
-                    .selected_text(format!("{} px page", self.resolution))
+                    .selected_text(format!("{} px page", resolution))
                     .show_ui(ui, |ui| {
                         for edge in [1024, 2048, 4096] {
-                            ui.selectable_value(
-                                &mut self.resolution,
-                                edge,
-                                format!("{edge} px page"),
-                            );
+                            ui.selectable_value(&mut resolution, edge, format!("{edge} px page"));
                         }
                     })
                     .response
                     .labelled_by(caption.id);
-                if let Some(texture) = &self.texture {
-                    let p = texture.size_vec2();
-                    let scale = f32::from(self.resolution) / p.x.max(p.y);
-                    let [l, t, r, b] = self.bounds;
-                    if l < r && t < b {
-                        ui.label(format!(
-                            "≈ {} × {} px",
-                            ((r - l) * p.x * scale / 100.).round() as usize,
-                            ((b - t) * p.y * scale / 100.).round() as usize
-                        ));
+                if resolution != options.crop_resolution() {
+                    self.preference_error = options
+                        .set_crop_resolution(resolution)
+                        .err()
+                        .map(|e| format!("Could not save image detail: {e}"))
+                        .unwrap_or_default();
+                }
+                let bounds = self.bounds.map(|v| v / 100.);
+                if let Some(pixels) = self.page_size.and_then(|size| {
+                    reader_core::extraction::crop::raster_size(size, resolution).ok()
+                }) {
+                    if reader_core::extraction::crop::valid(bounds) {
+                        let [l, t, r, b] = reader_core::extraction::crop::pixels(bounds, pixels);
+                        ui.label(format!("{} × {} px", r - l, b - t));
                     }
                 }
             });
+            if !self.preference_error.is_empty() {
+                ui.label(&self.preference_error);
+            }
             let [l, t, r, b] = self.bounds;
             ui.add_enabled_ui(self.job.is_none() && l < r && t < b, |ui| {
                 ui.horizontal(|ui| {
@@ -140,7 +152,7 @@ impl Region {
                     if let Some(action) = action {
                         let ocr = self.ocr.clone();
                         let (engine, page, resolution) =
-                            (self.engine.clone(), self.page, self.resolution);
+                            (self.engine.clone(), self.page, resolution);
                         let bounds = self.bounds.map(|v| v / 100.);
                         self.job = Some(worker(ctx, move || {
                             let doc = engine.lock().map_err(|e| e.to_string())?;

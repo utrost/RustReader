@@ -10,7 +10,7 @@ import java.util.function.IntPredicate;
 final class RangeProgress implements IntPredicate {
   private final Activity activity;
   private final String unit;
-  private final int last;
+  private final int first, last;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private volatile int section;
   private volatile boolean cancelled;
@@ -20,7 +20,7 @@ final class RangeProgress implements IntPredicate {
   RangeProgress(Activity activity, boolean pdf, int first, int last) {
     this.activity = activity;
     this.unit = pdf ? "Page" : "Chapter";
-    this.section = first;
+    this.first = this.section = first;
     this.last = last;
     handler.postDelayed(update, 350);
   }
@@ -32,7 +32,7 @@ final class RangeProgress implements IntPredicate {
 
   private void update() {
     if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
-    String label = unit + " " + section + " of " + last;
+    String label = SectionRange.progress(unit, first, section, last);
     if (dialog == null) {
       dialog =
           new AlertDialog.Builder(activity)

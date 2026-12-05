@@ -182,15 +182,11 @@ impl Document {
     }
 
     fn raster_size(page: &PdfPage<'_>, longest_edge: u16) -> Result<(i32, i32)> {
-        let (w, h) = (page.width().value, page.height().value);
-        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || longest_edge == 0 {
-            return Err("Invalid PDF page dimensions".into());
-        }
-        let scale = f32::from(longest_edge) / w.max(h);
-        Ok((
-            (w * scale).round().max(1.0) as i32,
-            (h * scale).round().max(1.0) as i32,
-        ))
+        let [w, h] = reader_core::extraction::crop::raster_size(
+            [page.width().value, page.height().value],
+            longest_edge,
+        )?;
+        Ok((w, h))
     }
     fn raster(page: &PdfPage<'_>, longest_edge: u16) -> Result<Raster> {
         let (w, h) = Self::raster_size(page, longest_edge)?;

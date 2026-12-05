@@ -113,6 +113,9 @@ final class MetadataEditor {
     TextView preview = new TextView(activity);
     preview.setTextIsSelectable(true);
     form.addView(preview);
+    Button review = new Button(activity);
+    review.setText("Review changes…");
+    form.addView(review);
     Button rename = new Button(activity);
     rename.setText("Rename open file");
     if (canRename) form.addView(rename);
@@ -149,19 +152,32 @@ final class MetadataEditor {
                           pdf, old, credits.metadata(inputs, subjects, languages), order[0]);
                   preview.setText("Suggested filename\n" + name);
                   save.setEnabled(true);
-                  rename.setEnabled(
-                      canRename
-                          && !credits.changed()
-                          && !subjects.changed()
-                          && !languages.changed()
-                          && unchanged(fields, inputs)
-                          && !name.equals(currentName));
+                  boolean changed =
+                      credits.changed()
+                          || subjects.changed()
+                          || languages.changed()
+                          || !unchanged(fields, inputs);
+                  review.setEnabled(changed);
+                  rename.setEnabled(canRename && !changed && !name.equals(currentName));
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   save.setEnabled(false);
+                  review.setEnabled(false);
                   rename.setEnabled(false);
                 }
               };
+          review.setOnClickListener(
+              v -> {
+                try {
+                  JSONArray changes =
+                      new JSONArray(
+                          Native.metadataChanges(
+                              pdf, old, credits.metadata(inputs, subjects, languages)));
+                  showChanges(activity, changes);
+                } catch (IOException | JSONException e) {
+                  preview.setText(e.getMessage());
+                }
+              });
           format.setOnClickListener(
               v ->
                   new AlertDialog.Builder(activity)
@@ -300,6 +316,30 @@ final class MetadataEditor {
               });
         });
     dialog.show();
+  }
+
+  private static void showChanges(Activity activity, JSONArray changes) throws JSONException {
+    SpannableStringBuilder summary = new SpannableStringBuilder();
+    for (int i = 0; i < changes.length(); i++) {
+      JSONObject row = changes.getJSONObject(i);
+      if (i > 0) summary.append("\n\n");
+      int start = summary.length();
+      summary.append(row.getString("field"));
+      summary.setSpan(
+          new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+          start,
+          summary.length(),
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+      boolean hadValue = !row.isNull("before");
+      if (hadValue) summary.append("\nBefore · ").append(row.getString("before"));
+      if (row.isNull("after")) summary.append("\nRemove this entry");
+      else summary.append(hadValue ? "\nAfter · " : "\nAdd · ").append(row.getString("after"));
+    }
+    new AlertDialog.Builder(activity)
+        .setTitle("Review metadata changes")
+        .setMessage(summary)
+        .setPositiveButton("Back to editing", null)
+        .show();
   }
 
   static void watch(EditText field, Runnable update) {

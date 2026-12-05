@@ -177,10 +177,8 @@ impl Document {
         }
         let page = self.page(index)?;
         let (page_width, page_height) = Self::raster_size(&page, longest_edge)?;
-        let left = (region[0] * page_width as f32).floor() as i32;
-        let right = (region[2] * page_width as f32).ceil() as i32;
-        let top = (region[1] * page_height as f32).floor() as i32;
-        let bottom = (region[3] * page_height as f32).ceil() as i32;
+        let [left, top, right, bottom] =
+            reader_core::extraction::crop::pixels(region, [page_width, page_height]);
         // Keep PDFium's page origin on the original pixel grid. Translating glyphs for a
         // small bitmap can change antialiasing by a shade on some rotated pages.
         let mut pixels = Self::paint(&page, (page_width, page_height), (right, bottom))?.rgba;
@@ -209,8 +207,8 @@ impl Document {
     }
 }
 
-fn validate_region([l, t, r, b]: [f32; 4]) -> Result<()> {
-    if [l, t, r, b].iter().all(|n| (0.0..=1.0).contains(n)) && l < r && t < b {
+fn validate_region(bounds: [f32; 4]) -> Result<()> {
+    if reader_core::extraction::crop::valid(bounds) {
         Ok(())
     } else {
         Err("Select a rectangle inside the page".into())

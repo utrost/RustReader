@@ -1349,7 +1349,7 @@ impl eframe::App for App {
             Ok(None) => (),
             Err(e) => r.warning = e,
         }
-        if let Err(e) = r.extract.poll(ctx, &r.path, self.options.copy_with_source) {
+        if let Err(e) = r.extract.poll(ctx, &r.path, &mut self.options) {
             r.warning = e;
         }
         if std::mem::take(&mut r.extract.draw_region) {
@@ -1757,18 +1757,44 @@ impl eframe::App for App {
                         if ui.button("Next").clicked() {
                             r.turn(true, ctx)
                         }
-                        r.extended.status(ui);
-                        r.extract.status(ui);
-                        if r.fixed.draw_region {
+                    });
+                });
+        }
+        let selecting = r.extended.active() && !r.extended.reviewing();
+        if selecting || r.extract.has_status() || r.fixed.draw_region || !r.warning.is_empty() {
+            let frame = egui::Frame::side_top_panel(&ctx.style())
+                .fill(self.theme.chrome())
+                .inner_margin(egui::Margin::symmetric(10, 4));
+            egui::TopBottomPanel::bottom("reader tasks")
+                .frame(frame)
+                .show(ctx, |ui| {
+                    if selecting {
+                        ui.horizontal_wrapped(|ui| r.extended.status(ui));
+                    }
+                    r.extract.status(
+                        ui,
+                        if matches!(r.doc, Document::Epub(_)) {
+                            "chapter"
+                        } else {
+                            "page"
+                        },
+                    );
+                    if r.fixed.draw_region {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("Drag a rectangle on either page");
                             if ui.button("Cancel selection").clicked() {
                                 r.fixed.cancel_selection();
                             }
-                        }
-                        if !r.warning.is_empty() {
+                        });
+                    }
+                    if !r.warning.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
                             ui.colored_label(ui.visuals().error_fg_color, &r.warning);
-                        }
-                    });
+                            if ui.small_button("Dismiss").clicked() {
+                                r.warning.clear();
+                            }
+                        });
+                    }
                 });
         }
         if self.theme != r.style().theme {
