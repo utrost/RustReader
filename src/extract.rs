@@ -1,4 +1,5 @@
 pub(crate) mod ocr;
+pub(crate) mod progress;
 mod range;
 mod region;
 use crate::pdf_navigation::task as worker;
@@ -26,6 +27,8 @@ pub struct Extract {
     spread_page: Option<usize>,
     images: Option<Images>,
     content: Option<Receiver<Result<FileContent>>>,
+    range_write: Option<progress::Job<String>>,
+    export_notice: Option<String>,
     writing: Option<Receiver<Result<()>>>,
 }
 
@@ -63,6 +66,18 @@ impl Extract {
     }
     pub fn status(&mut self, ui: &mut egui::Ui) {
         self.recognition.status(ui);
+        if let Some(job) = &self.range_write {
+            job.status(ui, "Exporting");
+            if ui.button("Cancel export").clicked() {
+                self.range_write = None;
+                self.export_notice = Some("Export cancelled".into());
+            }
+        } else if let Some(notice) = &self.export_notice {
+            ui.label(notice);
+            if ui.small_button("Dismiss").clicked() {
+                self.export_notice = None;
+            }
+        }
     }
     pub fn active(&self) -> bool {
         self.region.is_some()
@@ -74,7 +89,7 @@ impl Extract {
     pub fn metadata_button(&mut self, ui: &mut egui::Ui, path: &Path) {
         if ui
             .add_enabled(
-                self.content.is_none() && self.writing.is_none(),
+                self.content.is_none() && self.writing.is_none() && self.range_write.is_none(),
                 egui::Button::new("Save metadata JSON…"),
             )
             .clicked()
@@ -93,6 +108,10 @@ impl Extract {
     }
 
     pub fn open_range(&mut self, doc: &Document, pos: &Position) {
+        if self.range_write.is_some() {
+            return;
+        }
+        self.export_notice = None;
         let current = if matches!(doc, Document::Pdf(_)) {
             pos.page
         } else {
@@ -102,11 +121,15 @@ impl Extract {
     }
 
     pub fn menu(&mut self, ui: &mut egui::Ui, doc: &Document, chapter: &Chapter, pos: &Position) {
-        if self.content.is_some() || self.writing.is_some() {
+        if self.content.is_some() || self.writing.is_some() || self.range_write.is_some() {
             ui.label("Saving…");
             return;
         }
-        if ui.button("Select or export a range…").clicked() {
+        if ui
+            .button("Select or export a range…")
+            .on_hover_text("Ctrl/Cmd+Shift+E")
+            .clicked()
+        {
             self.open_range(doc, pos);
             ui.close_menu();
         }
@@ -242,6 +265,7 @@ impl Extract {
             }
         }
         if let Some((ext, image)) = choice {
+            let ocr = self.ocr_pages.clone();
             let engine = engine.clone();
             self.content = Some(worker(ui.ctx(), move || {
                 let doc = engine.lock().map_err(|e| e.to_string())?;
@@ -251,11 +275,11 @@ impl Extract {
                         doc.image_png(page, index)?,
                     )
                 } else if ext == "txt" {
-                    let text = doc.text(page)?;
+                    let mut text = doc.text(page)?;
                     if text.trim().is_empty() {
-                        return Err(
-                            "This page has no embedded text. Choose Save page as PNG.".into()
-                        );
+                        text = ocr.get(page).map(|p| p.text.clone()).ok_or(
+                            "This page has no text to save. Recognize it or save it as PNG.",
+                        )?;
                     }
                     (format!("Page {number}.txt"), text.into_bytes())
                 } else {
@@ -271,9 +295,13 @@ impl Extract {
         if self
             .range
             .as_mut()
-            .is_some_and(|r| r.show(ctx, book, with_source, &mut self.writing))
+            .is_some_and(|r| r.show(ctx, book, with_source, &mut self.range_write))
         {
             self.range = None;
+        }
+        if let Some(done) = self.range_write.as_ref().and_then(progress::Job::poll) {
+            self.range_write = None;
+            self.export_notice = Some(done?);
         }
         if let Some(page) = self.recognition.poll(ctx, &self.ocr_pages)? {
             self.recognized = Some(page);

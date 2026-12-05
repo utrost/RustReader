@@ -34,9 +34,31 @@ fn measure(document: &Document, page: usize, progressive: bool) -> Result<(), St
     Ok(())
 }
 
+/// A fixed rectangle keeps raster and PNG timing comparable between runs.
+fn measure_crop(document: &Document, page: usize) -> Result<(), String> {
+    let area = [0.1, 0.12, 0.56, 0.55];
+    for edge in [1024, 2048, 4096] {
+        let start = Instant::now();
+        let image = document.region(page, area, edge)?;
+        let raster = elapsed_ms(start);
+        let start = Instant::now();
+        let png = image.png()?;
+        println!(
+            "{},{edge},{},{},{raster:.3},{:.3},{}",
+            page + 1,
+            image.width,
+            image.height,
+            elapsed_ms(start),
+            png.len()
+        );
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--preview] [--all | PAGE ...]";
+    let usage =
+        "Usage: pdf-timings PDFIUM_LIBRARY BOOK.pdf [--preview | --crop] [--all | PAGE ...]";
     let library = PathBuf::from(args.next().ok_or(usage)?);
     let path = args.next().ok_or(usage)?;
     let start = Instant::now();
@@ -59,6 +81,7 @@ fn main() -> Result<(), String> {
         elapsed_ms(start)
     );
     let mut args = args.peekable();
+    let crop = args.next_if(|arg| arg == "--crop").is_some();
     let progressive = args.next_if(|arg| arg == "--preview").is_some();
     let arguments: Vec<_> = args.collect();
     let pages = if arguments.is_empty() {
@@ -85,10 +108,19 @@ fn main() -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?
     };
-    println!("page,long_edge_px,first_raster_ms,final_raster_ms,text_ms,text_bytes");
+    if crop {
+        println!("page,long_edge_px,crop_width,crop_height,crop_raster_ms,png_ms,png_bytes");
+    } else {
+        println!("page,long_edge_px,first_raster_ms,final_raster_ms,text_ms,text_bytes");
+    }
     let mut errors = 0;
     for page in pages {
-        if let Err(message) = measure(&document, page, progressive) {
+        let result = if crop {
+            measure_crop(&document, page)
+        } else {
+            measure(&document, page, progressive)
+        };
+        if let Err(message) = result {
             errors += 1;
             eprintln!("Page {}: {message}", page + 1);
         }

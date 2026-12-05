@@ -57,13 +57,21 @@ pub struct Fragment {
 #[derive(Serialize)]
 pub struct Quotation {
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     pub location: String,
     pub fragments: Vec<Fragment>,
     pub skipped: Vec<String>,
 }
 
 impl Quotation {
-    pub fn between(book: &Epub, a: Endpoint, b: Endpoint, units: Offsets) -> Result<Self> {
+    pub fn between(
+        book: &Epub,
+        a: Endpoint,
+        b: Endpoint,
+        units: Offsets,
+        mut visit: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Self> {
         if a.words.is_empty() || b.words.is_empty() {
             return Err("Select a word at each end of the passage.".into());
         }
@@ -77,6 +85,7 @@ impl Quotation {
         }
         let mut quote = Self {
             text: String::new(),
+            preview: None,
             location: String::new(),
             fragments: Vec::new(),
             skipped: Vec::new(),
@@ -84,7 +93,8 @@ impl Quotation {
         let mut units_written = 0;
         let mut last_location = String::new();
         for index in first.chapter..=last.chapter {
-            let chapter = book.chapter(index)?;
+            visit(index + 1)?;
+            let chapter = book.read_chapter(index, false)?;
             let (spine, title) = &book.chapters[index];
             if chapter.image_only || chapter.text.trim().is_empty() {
                 if index == first.chapter || index == last.chapter {
@@ -160,8 +170,21 @@ impl Quotation {
             quote.location.push_str(" – ");
             quote.location.push_str(&last_location);
         }
+        quote.preview = short_preview(&quote.text);
         Ok(quote)
     }
+}
+
+fn short_preview(text: &str) -> Option<String> {
+    if text.len() <= 4000 {
+        return None;
+    }
+    let (left, _) = text.char_indices().nth(3000)?;
+    let (right, _) = text.char_indices().rev().nth(799)?;
+    if left >= right {
+        return None;
+    }
+    Some(format!("{}\n[…]\n{}", &text[..left], &text[right..]))
 }
 
 #[cfg(test)]
@@ -175,5 +198,15 @@ mod tests {
         assert_eq!(Offsets::Utf16.byte(text, 4).unwrap(), text.len());
         assert!(Offsets::Bytes.byte(text, 3).is_err());
         assert!(Offsets::Bytes.byte(text, 20).is_err());
+    }
+
+    #[test]
+    fn short_preview_preserves_both_ends_and_unicode_boundaries() {
+        assert!(super::short_preview("Short text").is_none());
+        let text = format!("Start{} middle {}end", "😀".repeat(3000), "Ö".repeat(1000));
+        let out = super::short_preview(&text).unwrap();
+        assert!(out.starts_with("Start😀") && out.ends_with("Öend") && out.contains("\n[…]\n"));
+        assert!(!out.contains("middle"));
+        assert!(text.contains("middle"));
     }
 }

@@ -245,6 +245,12 @@ public final class FixedActivity extends Activity
     else inspectComic();
   }
 
+  @Override
+  public void exportRange() {
+    if (tools != null && document != null)
+      tools.range(position.start(), position.count, document.name, export);
+  }
+
   private void extractContent() {
     if (tools == null || document == null) return;
     int first = position.start();
@@ -750,6 +756,7 @@ public final class FixedActivity extends Activity
 
   @Override
   protected void onDestroy() {
+    export.cancelRange();
     ++ticket;
     if (marks != null) marks.close();
     if (tools != null) tools.close();

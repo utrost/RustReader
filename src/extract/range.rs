@@ -1,12 +1,11 @@
-use super::{worker, Engine, Result};
+use super::{
+    progress::{Job, Progress},
+    Engine, Result,
+};
 use crate::Document;
 use eframe::egui;
 use reader_core::Epub;
-use std::{
-    io::Write,
-    path::Path,
-    sync::{mpsc::Receiver, Arc},
-};
+use std::{io::Write, path::Path, sync::Arc};
 
 #[derive(Clone)]
 pub(super) enum Sections {
@@ -20,29 +19,75 @@ impl Sections {
             Self::Pdf(_, count, _) => *count,
         }
     }
-    fn write(&self, first: usize, last: usize, out: &mut impl Write) -> Result<()> {
-        reader_core::extraction::write_range(first, last, self.count(), out, |index| match self {
-            Self::Epub(book) => reader_core::extraction::Section::chapter(book, index),
-            Self::Pdf(engine, _, ocr) => {
-                let text = engine.lock().map_err(|e| e.to_string())?.text(index)?;
-                let text = if text.trim().is_empty() {
-                    ocr.get(index)
-                        .map(|p| Arc::from(p.text.as_str()))
-                        .unwrap_or_else(|| "[No embedded text on this page]".into())
-                } else {
-                    text.into()
-                };
-                Ok(reader_core::extraction::Section::page(index, text))
+    fn write(
+        &self,
+        first: usize,
+        last: usize,
+        out: &mut impl Write,
+        mut visit: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        reader_core::extraction::write_range(first, last, self.count(), out, |index| {
+            visit(index + 1)?;
+            match self {
+                Self::Epub(book) => reader_core::extraction::Section::chapter(book, index),
+                Self::Pdf(engine, _, ocr) => {
+                    let text = engine.lock().map_err(|e| e.to_string())?.text(index)?;
+                    let text = if text.trim().is_empty() {
+                        ocr.get(index)
+                            .map(|p| Arc::from(p.text.as_str()))
+                            .unwrap_or_else(|| "[No embedded text on this page]".into())
+                    } else {
+                        text.into()
+                    };
+                    Ok(reader_core::extraction::Section::page(index, text))
+                }
             }
         })
     }
 }
 
-pub(super) struct Picker {
-    sections: Sections,
+fn save_range(
+    sections: &Sections,
     first: usize,
     last: usize,
-    loading: Option<Receiver<Result<reader_core::extraction::Passage>>>,
+    path: &Path,
+    mut visit: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    {
+        let mut out = std::io::BufWriter::new(&mut tmp);
+        sections.write(first, last, &mut out, &mut visit)?;
+        out.flush().map_err(|e| e.to_string())?;
+    }
+    visit(last)?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn parse_bounds(first: &str, last: &str, count: usize) -> Result<(usize, usize)> {
+    let parse = |text: &str| {
+        text.trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=count).contains(n))
+    };
+    let first = parse(first).ok_or_else(|| format!("Enter a start from 1 through {count}."))?;
+    let last = parse(last).ok_or_else(|| format!("Enter an end from 1 through {count}."))?;
+    if last < first {
+        return Err("The end must follow the start.".into());
+    }
+    Ok((first, last))
+}
+
+pub(super) struct Picker {
+    sections: Sections,
+    first: String,
+    last: String,
+    loading: Option<Job<reader_core::extraction::Passage>>,
     passage: Option<reader_core::extraction::Passage>,
     selection: std::ops::Range<usize>,
     focus: bool,
@@ -58,8 +103,8 @@ impl Picker {
         let last = (current + 2).min(sections.count());
         Some(Self {
             sections,
-            first: current + 1,
-            last,
+            first: (current + 1).to_string(),
+            last: last.to_string(),
             loading: None,
             passage: None,
             selection: 0..0,
@@ -72,9 +117,9 @@ impl Picker {
         ctx: &egui::Context,
         book: &Path,
         with_source: bool,
-        writing: &mut Option<Receiver<Result<()>>>,
+        writing: &mut Option<Job<String>>,
     ) -> bool {
-        if let Some(result) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
             self.loading = None;
             match result {
                 Ok(p) => {
@@ -124,26 +169,36 @@ impl Picker {
                 };
                 let count = self.sections.count();
                 ui.heading(format!("Select or export {units}"));
-                ui.horizontal(|ui| {
-                    for (v, name) in [(&mut self.first, "From"), (&mut self.last, "Through")] {
-                        let label = ui.label(name);
-                        ui.add(egui::DragValue::new(v).range(1..=count))
-                            .labelled_by(label.id);
-                    }
-                    ui.label(format!("of {count}"));
+                ui.add_enabled_ui(self.loading.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (value, label) in
+                            [(&mut self.first, "From"), (&mut self.last, "Through")]
+                        {
+                            let name = ui.label(label);
+                            let field = ui
+                                .add(egui::TextEdit::singleline(value).desired_width(58.))
+                                .labelled_by(name.id);
+                            if self.focus {
+                                field.request_focus();
+                                self.focus = false;
+                            }
+                        }
+                        ui.label(format!("of {count}"));
+                    });
                 });
-                if self.first > self.last {
-                    ui.label("The end must follow the start.");
+                let bounds = parse_bounds(&self.first, &self.last, count);
+                if let Err(message) = &bounds {
+                    ui.label(message);
                 }
                 if !self.error.is_empty() {
                     ui.label(&self.error);
                 }
-                if self.loading.is_some() {
-                    ui.spinner();
+                if let Some(load) = &self.loading {
+                    load.status(ui, "Preparing passage");
                 }
-                ui.add_enabled_ui(self.first <= self.last && self.loading.is_none(), |ui| {
+                ui.add_enabled_ui(bounds.is_ok() && self.loading.is_none(), |ui| {
                     ui.horizontal(|ui| {
-                        let (first, last) = (self.first, self.last);
+                        let (first, last) = bounds.unwrap_or_default();
                         if ui.button("Select passage…").clicked() {
                             self.error.clear();
                             let sections = self.sections.clone();
@@ -152,37 +207,46 @@ impl Picker {
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned();
-                            self.loading = Some(worker(ctx, move || {
-                                let mut passage = reader_core::extraction::Passage::default();
-                                match sections {
-                                    Sections::Epub(b) => {
-                                        passage.bibliography = reader_core::citation::bibliography(
-                                            &b.fields, &filename, false,
-                                        );
-                                        for n in first..=last {
-                                            passage.push_chapter(&b, n - 1)?;
-                                        }
-                                    }
-                                    Sections::Pdf(engine, _, ocr) => {
-                                        if with_source {
-                                            let doc = engine.lock().map_err(|e| e.to_string())?;
+                            self.loading =
+                                Some(Job::start(ctx, first, last, move |progress: &Progress| {
+                                    let mut passage = reader_core::extraction::Passage::default();
+                                    match sections {
+                                        Sections::Epub(b) => {
                                             passage.bibliography =
                                                 reader_core::citation::bibliography(
-                                                    doc.details(),
-                                                    &filename,
-                                                    true,
+                                                    &b.fields, &filename, false,
                                                 );
+                                            for n in first..=last {
+                                                progress.visit(n)?;
+                                                passage.push_chapter(&b, n - 1)?;
+                                            }
                                         }
-                                        for n in first..=last {
-                                            engine
-                                                .lock()
-                                                .map_err(|e| e.to_string())?
-                                                .append_passage_page(&mut passage, n - 1, &ocr)?;
+                                        Sections::Pdf(engine, _, ocr) => {
+                                            if with_source {
+                                                let doc =
+                                                    engine.lock().map_err(|e| e.to_string())?;
+                                                passage.bibliography =
+                                                    reader_core::citation::bibliography(
+                                                        doc.details(),
+                                                        &filename,
+                                                        true,
+                                                    );
+                                            }
+                                            for n in first..=last {
+                                                progress.visit(n)?;
+                                                engine
+                                                    .lock()
+                                                    .map_err(|e| e.to_string())?
+                                                    .append_passage_page(
+                                                        &mut passage,
+                                                        n - 1,
+                                                        &ocr,
+                                                    )?;
+                                            }
                                         }
                                     }
-                                }
-                                passage.finish()
-                            }));
+                                    passage.finish()
+                                }));
                         }
                         if ui.button("Save text…").clicked() {
                             let stem = book.file_stem().unwrap_or_default().to_string_lossy();
@@ -197,16 +261,14 @@ impl Picker {
                                     return;
                                 }
                                 let sections = self.sections.clone();
-                                *writing = Some(worker(ctx, move || {
-                                    let dir = path
-                                        .parent()
-                                        .filter(|p| !p.as_os_str().is_empty())
-                                        .unwrap_or(Path::new("."));
-                                    let mut tmp = tempfile::NamedTempFile::new_in(dir)
-                                        .map_err(|e| e.to_string())?;
-                                    sections.write(first, last, &mut tmp)?;
-                                    tmp.persist(path).map_err(|e| e.to_string())?;
-                                    Ok(())
+                                *writing = Some(Job::start(ctx, first, last, move |progress| {
+                                    save_range(&sections, first, last, &path, |n| {
+                                        progress.visit(n)
+                                    })?;
+                                    Ok(format!(
+                                        "Saved {}",
+                                        path.file_name().unwrap_or_default().to_string_lossy()
+                                    ))
                                 }));
                                 close = true;
                             }
@@ -234,17 +296,54 @@ mod tests {
         let engine = Arc::new(std::sync::Mutex::new(doc));
         let sections = Sections::Pdf(engine.clone(), 2, Default::default());
         let mut bytes = Vec::new();
-        sections.write(1, 2, &mut bytes).unwrap();
+        sections.write(1, 2, &mut bytes, |_| Ok(())).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.starts_with("Page 1\n[No embedded text on this page]\n\nPage 2\nIm Garten."));
         let recognized = crate::search::OcrPages::default();
         recognized.put(0,reader_core::ocr::Page::from_hocr(r#"<div class="ocr_page" title="bbox 0 0 10 10"><b class="ocrx_word" title="bbox 1 1 9 9">Grüne Bäume</b></div>"#,"deu").unwrap());
         let sections = Sections::Pdf(engine, 2, recognized);
         let mut bytes = Vec::new();
-        sections.write(1, 2, &mut bytes).unwrap();
+        sections.write(1, 2, &mut bytes, |_| Ok(())).unwrap();
         assert!(String::from_utf8(bytes)
             .unwrap()
             .starts_with("Page 1\nGrüne Bäume\n\nPage 2"));
+    }
+
+    #[test]
+    fn cancelled_export_keeps_existing_destination_and_cleans_temporary_output() {
+        let sections = Sections::Epub(Arc::new(
+            Epub::open(Path::new("tests/fixtures/illustrated.epub")).unwrap(),
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.txt");
+        std::fs::write(&path, "previous contents").unwrap();
+        let mut visits = 0;
+        assert!(save_range(&sections, 1, 1, &path, |_| {
+            visits += 1;
+            if visits == 2 {
+                Err("Cancelled".into())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous contents");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn typed_range_validates_both_fields_before_starting_export() {
+        assert_eq!(parse_bounds("42", " 48 ", 51).unwrap(), (42, 48));
+        for (a, b) in [
+            ("", "3"),
+            ("8", ""),
+            ("3", "2"),
+            ("0", "4"),
+            ("2", "52"),
+            ("x", "3"),
+        ] {
+            assert!(parse_bounds(a, b, 51).is_err());
+        }
     }
 
     #[test]
@@ -253,10 +352,10 @@ mod tests {
             Epub::open(Path::new("tests/fixtures/illustrated.epub")).unwrap(),
         ));
         let mut output = Vec::new();
-        sections.write(1, 1, &mut output).unwrap();
+        sections.write(1, 1, &mut output, |_| Ok(())).unwrap();
         assert!(String::from_utf8(output).unwrap().starts_with("Chapter 1"));
         for (a, b) in [(0, 1), (2, 1), (1, sections.count() + 1)] {
-            assert!(sections.write(a, b, &mut Vec::new()).is_err());
+            assert!(sections.write(a, b, &mut Vec::new(), |_| Ok(())).is_err());
         }
     }
 }

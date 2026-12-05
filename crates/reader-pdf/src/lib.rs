@@ -182,21 +182,46 @@ impl Document {
         Self::raster(&page, longest_edge)
     }
 
-    fn raster(page: &PdfPage<'_>, longest_edge: u16) -> Result<Raster> {
-        let edge = page.width().value.max(page.height().value);
-        if edge <= 0.0 || !edge.is_finite() {
+    fn raster_size(page: &PdfPage<'_>, longest_edge: u16) -> Result<(i32, i32)> {
+        let (w, h) = (page.width().value, page.height().value);
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 || longest_edge == 0 {
             return Err("Invalid PDF page dimensions".into());
         }
-        let config = PdfRenderConfig::new()
-            .scale_page_by_factor(f32::from(longest_edge) / edge)
-            .set_reverse_byte_order(true);
-        let bitmap = page
-            .render_with_config(&config)
+        let scale = f32::from(longest_edge) / w.max(h);
+        Ok((
+            (w * scale).round().max(1.0) as i32,
+            (h * scale).round().max(1.0) as i32,
+        ))
+    }
+    fn raster(page: &PdfPage<'_>, longest_edge: u16) -> Result<Raster> {
+        let (w, h) = Self::raster_size(page, longest_edge)?;
+        Self::paint(page, (w, h), (w, h))
+    }
+
+    fn paint(page: &PdfPage<'_>, page_size: (i32, i32), bitmap_size: (i32, i32)) -> Result<Raster> {
+        let (w, h) = bitmap_size;
+        let size = w
+            .checked_mul(h)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or("PDF bitmap exceeds the render size limit")?;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(size).map_err(|e| e.to_string())?;
+        rgba.resize(size, 0);
+        // PDFium writes directly into the returned RGBA allocation. BGRA rows are
+        // four-byte aligned, and the reverse-byte-order flag swaps B and R while painting.
+        let mut bitmap = PdfBitmap::from_bytes(w, h, PdfBitmapFormat::BGRA, &mut rgba)
             .map_err(|e| e.to_string())?;
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(page_size.0, page_size.1)
+            .set_reverse_byte_order(true);
+        page.render_into_bitmap_with_config(&mut bitmap, &config)
+            .map_err(|e| e.to_string())?;
+        drop(bitmap);
         Ok(Raster {
-            width: bitmap.width() as usize,
-            height: bitmap.height() as usize,
-            rgba: bitmap.as_rgba_bytes(),
+            width: w as usize,
+            height: h as usize,
+            rgba,
         })
     }
 

@@ -141,23 +141,37 @@ impl Document {
         Ok(text.inside_rect(bounds))
     }
 
-    pub fn region(&self, index: usize, region: [f32; 4]) -> Result<super::Raster> {
+    /// Limit painting to the crop's far edges, preserving annotations and form overlays.
+    pub fn region(
+        &self,
+        index: usize,
+        region: [f32; 4],
+        longest_edge: u16,
+    ) -> Result<super::Raster> {
         validate_region(region)?;
-        let page = self.render(index, 2048)?;
-        let left = (region[0] * page.width as f32).floor() as usize;
-        let right = (region[2] * page.width as f32).ceil() as usize;
-        let top = (region[1] * page.height as f32).floor() as usize;
-        let bottom = (region[3] * page.height as f32).ceil() as usize;
-        let (width, height) = (right - left, bottom - top);
-        let mut rgba = Vec::with_capacity(width * height * 4);
-        for row in top..bottom {
-            let start = (row * page.width + left) * 4;
-            rgba.extend_from_slice(&page.rgba[start..start + width * 4]);
+        if longest_edge > 4096 {
+            return Err("The largest supported PDF crop resolution is 4096 pixels.".into());
         }
+        let page = self.page(index)?;
+        let (page_width, page_height) = Self::raster_size(&page, longest_edge)?;
+        let left = (region[0] * page_width as f32).floor() as i32;
+        let right = (region[2] * page_width as f32).ceil() as i32;
+        let top = (region[1] * page_height as f32).floor() as i32;
+        let bottom = (region[3] * page_height as f32).ceil() as i32;
+        // Keep PDFium's page origin on the original pixel grid. Translating glyphs for a
+        // small bitmap can change antialiasing by a shade on some rotated pages.
+        let mut pixels = Self::paint(&page, (page_width, page_height), (right, bottom))?.rgba;
+        let (width, height) = ((right - left) as usize, (bottom - top) as usize);
+        for y in 0..height {
+            let at = ((top as usize + y) * right as usize + left as usize) * 4;
+            pixels.copy_within(at..at + width * 4, y * width * 4);
+        }
+        pixels.truncate(width * height * 4);
+        pixels.shrink_to_fit();
         Ok(super::Raster {
             width,
             height,
-            rgba,
+            rgba: pixels,
         })
     }
 

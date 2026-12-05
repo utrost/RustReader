@@ -39,7 +39,14 @@ final class Native {
       throws IOException;
 
   static native String pdfRegion(
-      long book, int page, float left, float top, float right, float bottom, String output)
+      long book,
+      int page,
+      float left,
+      float top,
+      float right,
+      float bottom,
+      int edge,
+      String output)
       throws IOException;
 
   static native String epubQuotation(
@@ -50,14 +57,27 @@ final class Native {
       int chapterB,
       int startB,
       int endB,
-      String filename)
+      String filename,
+      java.util.function.IntPredicate progress)
       throws IOException;
 
   static native String readPassage(
-      long book, boolean pdf, int first, int last, String filename, boolean withSource)
+      long book,
+      boolean pdf,
+      int first,
+      int last,
+      String filename,
+      boolean withSource,
+      java.util.function.IntPredicate progress)
       throws IOException;
 
-  static native void extractRange(long book, boolean pdf, int first, int last, String output)
+  static native void extractRange(
+      long book,
+      boolean pdf,
+      int first,
+      int last,
+      String output,
+      java.util.function.IntPredicate progress)
       throws IOException;
 
   static native String extractFile(long book, boolean pdf, int section, int item, String output)

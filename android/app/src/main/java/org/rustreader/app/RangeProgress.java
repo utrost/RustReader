@@ -1,0 +1,64 @@
+package org.rustreader.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.function.IntPredicate;
+
+/** Native extraction reports a one-based section. Only longer ranges need a dialog. */
+final class RangeProgress implements IntPredicate {
+  private final Activity activity;
+  private final String unit;
+  private final int last;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  private volatile int section;
+  private volatile boolean cancelled;
+  private AlertDialog dialog;
+  private final Runnable update = this::update;
+
+  RangeProgress(Activity activity, boolean pdf, int first, int last) {
+    this.activity = activity;
+    this.unit = pdf ? "Page" : "Chapter";
+    this.section = first;
+    this.last = last;
+    handler.postDelayed(update, 350);
+  }
+
+  public boolean test(int current) {
+    section = current;
+    return !cancelled;
+  }
+
+  private void update() {
+    if (cancelled || activity.isFinishing() || activity.isDestroyed()) return;
+    String label = unit + " " + section + " of " + last;
+    if (dialog == null) {
+      dialog =
+          new AlertDialog.Builder(activity)
+              .setTitle("Preparing text")
+              .setMessage(label)
+              .setNegativeButton("Cancel", (d, w) -> cancel())
+              .setOnCancelListener(d -> cancel())
+              .show();
+    } else {
+      dialog.setMessage(label);
+    }
+    handler.postDelayed(update, 175);
+  }
+
+  void cancel() {
+    cancelled = true;
+    finish();
+  }
+
+  /** Called on the UI thread, immediately before displaying the result. */
+  boolean finish() {
+    handler.removeCallbacks(update);
+    if (dialog != null) {
+      dialog.dismiss();
+      dialog = null;
+    }
+    return !cancelled && !activity.isFinishing() && !activity.isDestroyed();
+  }
+}

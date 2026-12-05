@@ -1,15 +1,16 @@
 use crate::bookmarks::{Bookmark, Place};
+use crate::extract::progress::Job;
 use eframe::egui;
 use reader_core::extraction::quote::{Endpoint, Offsets, Quotation};
 use std::ops::Range;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub enum Selection {
     #[default]
     Idle,
     Started(Endpoint),
-    Loading(mpsc::Receiver<reader_core::Result<Quotation>>),
+    Loading(Job<Quotation>),
     Ready(Quotation),
 }
 
@@ -47,8 +48,10 @@ impl Selection {
         let end = Endpoint { chapter, words };
         if let Self::Started(start) = self {
             let (start, book) = (start.clone(), book.clone());
-            *self = Self::Loading(crate::pdf_navigation::task(ctx, move || {
-                Quotation::between(&book, start, end, Offsets::Bytes)
+            let first = start.chapter.min(end.chapter) + 1;
+            let last = start.chapter.max(end.chapter) + 1;
+            *self = Self::Loading(Job::start(ctx, first, last, move |progress| {
+                Quotation::between(&book, start, end, Offsets::Bytes, |n| progress.visit(n))
             }));
         } else {
             *self = Self::Started(end);
@@ -63,9 +66,8 @@ impl Selection {
                     start.chapter + 1
                 ));
             }
-            Self::Loading(_) => {
-                ui.spinner();
-                ui.label("Preparing passage…");
+            Self::Loading(job) => {
+                job.status(ui, "Preparing passage");
             }
             _ => return,
         }
@@ -76,17 +78,9 @@ impl Selection {
 
     pub fn poll(&mut self) -> reader_core::Result<()> {
         if let Self::Loading(job) = self {
-            match job.try_recv() {
-                Ok(Ok(quote)) => *self = Self::Ready(quote),
-                Ok(Err(message)) => {
-                    self.clear();
-                    return Err(message);
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.clear();
-                    return Err("The passage could not be loaded.".into());
-                }
-                Err(mpsc::TryRecvError::Empty) => (),
+            if let Some(result) = job.poll() {
+                self.clear();
+                *self = Self::Ready(result?);
             }
         }
         Ok(())
@@ -113,7 +107,7 @@ impl Selection {
                 .max_height(ctx.screen_rect().height() * 0.4)
                 .show(ui, |ui| {
                     crate::keyboard::scroll_region(ui, "Scroll selected passage");
-                    ui.label(&quote.text);
+                    ui.label(quote.preview.as_deref().unwrap_or(&quote.text));
                 });
             ui.separator();
             ui.horizontal_wrapped(|ui| {

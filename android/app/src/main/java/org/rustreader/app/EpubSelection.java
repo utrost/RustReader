@@ -15,7 +15,7 @@ final class EpubSelection {
   private final Activity activity;
   private final Button cancel;
   private int[] anchor;
-  private int revision;
+  private volatile int revision;
 
   EpubSelection(Activity activity, Button cancel) {
     this.activity = activity;
@@ -70,7 +70,15 @@ final class EpubSelection {
             JSONArray data =
                 new JSONArray(
                     Native.epubQuotation(
-                        book, begin[0], begin[1], begin[2], chapter, start, end, name));
+                        book,
+                        begin[0],
+                        begin[1],
+                        begin[2],
+                        chapter,
+                        start,
+                        end,
+                        name,
+                        n -> token == revision && current.getAsBoolean()));
             JSONObject passage = data.getJSONObject(0);
             String quote = passage.getString("text"), location = passage.getString("location");
             String source = data.getString(1) + " · " + location;
@@ -93,13 +101,7 @@ final class EpubSelection {
               }
             }
             preview.append("\n\n");
-            if (quote.length() <= 4000) preview.append(quote);
-            else {
-              int left = Character.isHighSurrogate(quote.charAt(2999)) ? 2999 : 3000;
-              int right = quote.length() - 800;
-              if (Character.isLowSurrogate(quote.charAt(right))) right++;
-              preview.append(quote, 0, left).append("\n[…]\n").append(quote.substring(right));
-            }
+            preview.append(passage.optString("preview", quote));
             activity.runOnUiThread(
                 () -> {
                   if (token != revision || !current.getAsBoolean()) return;

@@ -82,6 +82,7 @@ fn a_backward_selection_keeps_both_chapter_fragments_and_cites_the_printed_pages
             endpoint(1, &right, "Ufer"),
             endpoint(0, &left, "Birken"),
             units,
+            |_| Ok(()),
         )
         .unwrap();
         assert_eq!(quote.text, "Birkenwald\n\nWiese\n\nUfer");

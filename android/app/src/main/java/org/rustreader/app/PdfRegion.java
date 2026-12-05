@@ -14,7 +14,7 @@ final class PdfRegion {
   }
 
   interface Selected {
-    void accept(Action action, float[] bounds);
+    void accept(Action action, float[] bounds, int edge);
   }
 
   static void show(
@@ -81,6 +81,26 @@ final class PdfRegion {
           };
       for (EditText field : fields) field.addTextChangedListener(watcher);
     }
+    int[] edges = {1024, 2048, 4096};
+    int[] resolution = {1};
+    Button detail = new Button(activity);
+    detail.setAllCaps(false);
+    detail.setText("Image detail · 2048 px page");
+    form.addView(detail);
+    detail.setOnClickListener(
+        v ->
+            new AlertDialog.Builder(activity)
+                .setTitle("Image detail")
+                .setSingleChoiceItems(
+                    new String[] {"1024 px page", "2048 px page", "4096 px page"},
+                    resolution[0],
+                    (choice, index) -> {
+                      resolution[0] = index;
+                      detail.setText("Image detail · " + edges[index] + " px page");
+                      choice.dismiss();
+                    })
+                .setNegativeButton("Cancel", null)
+                .show());
     ScrollView scroll = new ScrollView(activity);
     scroll.addView(form);
     AlertDialog dialog =
@@ -110,7 +130,7 @@ final class PdfRegion {
               return;
             }
             dialog.dismiss();
-            selected.accept(action, bounds);
+            selected.accept(action, bounds, edges[resolution[0]]);
           });
     }
     dialog.show();

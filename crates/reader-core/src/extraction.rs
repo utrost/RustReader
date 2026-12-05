@@ -100,7 +100,7 @@ impl Passage {
         Ok(())
     }
     pub fn push_chapter(&mut self, book: &Epub, index: usize) -> Result<()> {
-        let chapter = book.chapter(index)?;
+        let chapter = book.read_chapter(index, false)?;
         let name = format!(
             "Chapter {} · {}",
             index + 1,

@@ -17,6 +17,34 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
         &library,
     )
     .unwrap();
+    let chart = Document::from_file(
+        File::open(root.join("tests/fixtures/region-layout.pdf")).unwrap(),
+        &library,
+    )
+    .unwrap();
+    // The stamped annotation overlaps the chart. The other column lies outside the selection.
+    for (page, area) in [(0, [0.04, 0.12, 0.48, 0.91]), (1, [0.09, 0.04, 0.88, 0.48])] {
+        let quote = chart.region_text(page, area).unwrap();
+        assert!(
+            quote.contains("Chart caption")
+                && quote.contains("First column")
+                && !quote.contains("Second column"),
+            "{quote:?}"
+        );
+        for edge in [1024, 4096] {
+            let crop = chart.region(page, area, edge).unwrap();
+            assert!(
+                crop.rgba.chunks_exact(4).any(|p| p == [255, 0, 255, 255]),
+                "Missing annotation on page {page}"
+            );
+            assert!(
+                crop.rgba
+                    .chunks_exact(4)
+                    .any(|p| p[0] < 10 && p[1] > 100 && p[2] < 80),
+                "Missing chart on page {page}"
+            );
+        }
+    }
     assert_eq!(pdf.count, 3);
     assert_eq!(pdf.resolve_page("2").unwrap(), 1);
     assert!(pdf.resolve_page("missing").is_err());
@@ -103,7 +131,7 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
             .unwrap()
             .to_lowercase()
             .contains(&word.to_lowercase()));
-        let crop = pdf.region(page, region).unwrap();
+        let crop = pdf.region(page, region, 2048).unwrap();
         let full = pdf.render(page, 2048).unwrap();
         let (x, y) = (
             (region[0] * full.width as f32).floor() as usize,
@@ -117,7 +145,7 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
             );
         }
         assert!(crop.png().unwrap().starts_with(b"\x89PNG"));
-        assert!(pdf.region(page, [0.9, 0.2, 0.1, 0.4]).is_err());
+        assert!(pdf.region(page, [0.9, 0.2, 0.1, 0.4], 2048).is_err());
         let (from, to) = if page == 1 {
             (
                 [l + (r - l) * 0.02, (t + b) / 2.],

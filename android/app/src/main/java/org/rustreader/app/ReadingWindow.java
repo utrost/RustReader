@@ -23,6 +23,8 @@ final class ReadingWindow {
 
     void pageActions();
 
+    void exportRange();
+
     void readerBack();
 
     default void goTo() {}
@@ -192,11 +194,11 @@ final class ReadingWindow {
         .setMessage(
             "Tab and Shift+Tab move between controls. Enter activates them. F6 switches between the"
                 + " toolbar and the page. Page Up and Page Down turn pages. Left and Right also"
-                + " turn pages while reading. F7 opens page actions. Use Shift and the arrow keys"
-                + " to select text. F9 hides or shows controls. Ctrl+O opens a book, Ctrl+F finds"
-                + " text, F3 and Shift+F3 visit matches, and Alt+Left returns to the previous"
-                + " place. In a PDF or comic, Ctrl+G goes to a page, + and − zoom, and Shift+arrows"
-                + " pan.")
+                + " turn pages while reading. Ctrl+Shift+E selects or exports a text range. F7"
+                + " opens page actions. Use Shift and the arrow keys to select text. F9 hides or"
+                + " shows controls. Ctrl+O opens a book, Ctrl+F finds text, F3 and Shift+F3 visit"
+                + " matches, and Alt+Left returns to the previous place. In a PDF or comic, Ctrl+G"
+                + " goes to a page, + and − zoom, and Shift+arrows pan.")
         .setPositiveButton("Close", null)
         .show();
   }
@@ -225,6 +227,8 @@ final class ReadingWindow {
     else if (!ready) return false;
     else if (event.hasModifiers(KeyEvent.META_CTRL_ON) && code == KeyEvent.KEYCODE_F)
       action = listener::findText;
+    else if (event.hasModifiers(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON)
+        && code == KeyEvent.KEYCODE_E) action = listener::exportRange;
     else if (code == KeyEvent.KEYCODE_F3
         && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)))
       action = () -> listener.stepSearch(event.isShiftPressed() ? -1 : 1);

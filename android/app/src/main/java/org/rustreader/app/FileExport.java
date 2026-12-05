@@ -15,6 +15,18 @@ final class FileExport {
   private final Activity activity;
   private File pending;
   private boolean preparing;
+  private RangeProgress rangeProgress;
+  private static final java.util.concurrent.Executor RANGE_WORKER =
+      work -> new Thread(work, "range extraction").start();
+
+  void cancelRange() {
+    if (rangeProgress != null) rangeProgress.cancel();
+  }
+
+  private boolean finishRange(RangeProgress progress) {
+    if (rangeProgress == progress) rangeProgress = null;
+    return progress.finish();
+  }
 
   FileExport(Activity activity, Bundle state) {
     this.activity = activity;
@@ -31,7 +43,7 @@ final class FileExport {
   }
 
   void start(String filename, String markdown) {
-    if (preparing || pending != null) return;
+    if (preparing || pending != null || rangeProgress != null) return;
     try {
       pending = File.createTempFile("notes-", ".md", activity.getCacheDir());
       Files.write(pending.toPath(), markdown.getBytes(StandardCharsets.UTF_8));
@@ -81,13 +93,11 @@ final class FileExport {
   }
 
   void range(
-      java.util.concurrent.Executor worker,
-      String filename,
-      long book,
-      boolean pdf,
-      int current,
-      int count,
-      ReadingWindow window) {
+      String filename, long book, boolean pdf, int current, int count, ReadingWindow window) {
+    if (preparing || pending != null || rangeProgress != null) {
+      Toast.makeText(activity, "Another export is in progress.", Toast.LENGTH_SHORT).show();
+      return;
+    }
     String units = pdf ? "pages" : "chapters";
     SectionRange range =
         new SectionRange(activity, current + 1, Math.min(current + 2, count), count);
@@ -110,13 +120,16 @@ final class FileExport {
                     if (bounds == null) return;
                     int a = bounds[0], b = bounds[1];
                     dialog.dismiss();
+                    RangeProgress progress = new RangeProgress(activity, pdf, a, b);
+                    rangeProgress = progress;
                     extract(
-                        worker,
+                        RANGE_WORKER,
                         name(filename, units + " " + a + "-" + b),
                         file -> {
-                          Native.extractRange(book, pdf, a, b, file.getAbsolutePath());
+                          Native.extractRange(book, pdf, a, b, file.getAbsolutePath(), progress);
                           return "txt";
-                        });
+                        },
+                        progress);
                   });
           dialog
               .getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
@@ -125,26 +138,24 @@ final class FileExport {
                     int[] bounds = range.read();
                     if (bounds == null) return;
                     dialog.dismiss();
-                    selectPassage(worker, book, pdf, bounds, filename, window);
+                    selectPassage(book, pdf, bounds, filename, window);
                   });
         });
     dialog.show();
   }
 
   private void selectPassage(
-      java.util.concurrent.Executor worker,
-      long book,
-      boolean pdf,
-      int[] bounds,
-      String filename,
-      ReadingWindow window) {
+      long book, boolean pdf, int[] bounds, String filename, ReadingWindow window) {
     boolean source = window.copyWithSource();
-    worker.execute(
+    RangeProgress progress = new RangeProgress(activity, pdf, bounds[0], bounds[1]);
+    rangeProgress = progress;
+    RANGE_WORKER.execute(
         () -> {
           try {
             org.json.JSONArray result =
                 new org.json.JSONArray(
-                    Native.readPassage(book, pdf, bounds[0], bounds[1], filename, source));
+                    Native.readPassage(
+                        book, pdf, bounds[0], bounds[1], filename, source, progress));
             String text = result.getString(0), bibliography = result.getString(1);
             org.json.JSONArray anchors = result.getJSONArray(2), skipped = result.getJSONArray(3);
             java.util.ArrayList<String> missing = new java.util.ArrayList<>();
@@ -155,7 +166,7 @@ final class FileExport {
                     : "Sections without selectable text: " + String.join(", ", missing);
             activity.runOnUiThread(
                 () -> {
-                  if (activity.isDestroyed() || activity.isFinishing()) return;
+                  if (!finishRange(progress)) return;
                   new PageActions(activity)
                       .select(
                           text,
@@ -177,7 +188,10 @@ final class FileExport {
                 });
           } catch (IOException | org.json.JSONException e) {
             activity.runOnUiThread(
-                () -> Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show());
+                () -> {
+                  if (finishRange(progress))
+                    Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
+                });
           }
         });
   }
@@ -197,7 +211,15 @@ final class FileExport {
   }
 
   void extract(java.util.concurrent.Executor worker, String basename, Source source) {
-    if (preparing || pending != null) return;
+    extract(worker, basename, source, null);
+  }
+
+  private void extract(
+      java.util.concurrent.Executor worker,
+      String basename,
+      Source source,
+      RangeProgress progress) {
+    if (preparing || pending != null || rangeProgress != progress) return;
     preparing = true;
     worker.execute(
         () -> {
@@ -213,7 +235,9 @@ final class FileExport {
             activity.runOnUiThread(
                 () -> {
                   preparing = false;
-                  if (activity.isDestroyed() || activity.isFinishing()) {
+                  if ((progress != null && !finishRange(progress))
+                      || activity.isDestroyed()
+                      || activity.isFinishing()) {
                     ready.delete();
                     return;
                   }
@@ -231,7 +255,7 @@ final class FileExport {
             activity.runOnUiThread(
                 () -> {
                   preparing = false;
-                  if (!activity.isDestroyed())
+                  if ((progress == null || finishRange(progress)) && !activity.isDestroyed())
                     Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
                 });
           }

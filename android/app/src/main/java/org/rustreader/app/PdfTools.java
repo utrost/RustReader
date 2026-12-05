@@ -159,13 +159,21 @@ final class PdfTools implements Closeable {
         });
   }
 
+  void range(int first, int count, String filename, FileExport export) {
+    withDocument(id -> export.range(filename, id, true, first, count, activity.readerWindow()));
+  }
+
   private void recognizeFromFind(int first, int last, int count) {
+    withDocument(id -> ocr.show(id, first, last, count, true));
+  }
+
+  private void withDocument(java.util.function.LongConsumer ready) {
     int token = generation;
     worker.execute(
         () -> {
           try {
             long id = document();
-            post(token, () -> ocr.show(id, first, last, count, true));
+            post(token, () -> ready.accept(id));
           } catch (IOException e) {
             post(token, () -> message(e));
           }
@@ -397,13 +405,7 @@ final class PdfTools implements Closeable {
                               }
                               if (i == items.length - 1) {
                                 export.range(
-                                    worker,
-                                    filename,
-                                    id,
-                                    true,
-                                    page,
-                                    count,
-                                    activity.readerWindow());
+                                    filename, id, true, page, count, activity.readerWindow());
                                 return;
                               }
                               String name =
@@ -437,7 +439,7 @@ final class PdfTools implements Closeable {
         bounds,
         image,
         draw,
-        (action, area) -> {
+        (action, area, edge) -> {
           if (action == PdfRegion.Action.SAVE) {
             export.extract(
                 worker,
@@ -450,6 +452,7 @@ final class PdfTools implements Closeable {
                         area[1],
                         area[2],
                         area[3],
+                        edge,
                         file.getAbsolutePath()));
             return;
           }
@@ -459,7 +462,8 @@ final class PdfTools implements Closeable {
                 try {
                   if (action == PdfRegion.Action.COPY_TEXT) {
                     String quote =
-                        Native.pdfRegion(document(), page, area[0], area[1], area[2], area[3], "");
+                        Native.pdfRegion(
+                            document(), page, area[0], area[1], area[2], area[3], edge, "");
                     post(
                         token,
                         () -> activity.applySelection(page, PageActions.Action.COPY, quote, null));
@@ -473,6 +477,7 @@ final class PdfTools implements Closeable {
                           area[1],
                           area[2],
                           area[3],
+                          edge,
                           png.getAbsolutePath());
                     } catch (IOException e) {
                       png.delete();

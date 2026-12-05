@@ -21,6 +21,7 @@ pub(super) struct Region {
     preview: Option<Receiver<Result<Raster>>>,
     texture: Option<egui::TextureHandle>,
     bounds: [f32; 4],
+    resolution: u16,
     anchor: Option<[f32; 2]>,
     job: Option<Receiver<Result<Output>>>,
 }
@@ -50,6 +51,7 @@ impl Region {
             preview: Some(preview),
             texture: None,
             bounds: bounds.map(|v| v * 100.),
+            resolution: 2048,
             anchor: None,
             job: None,
         }
@@ -125,6 +127,34 @@ impl Region {
                         .labelled_by(caption.id);
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                let caption = ui.label("Image detail");
+                egui::ComboBox::from_id_salt("region resolution")
+                    .selected_text(format!("{} px page", self.resolution))
+                    .show_ui(ui, |ui| {
+                        for edge in [1024, 2048, 4096] {
+                            ui.selectable_value(
+                                &mut self.resolution,
+                                edge,
+                                format!("{edge} px page"),
+                            );
+                        }
+                    })
+                    .response
+                    .labelled_by(caption.id);
+                if let Some(texture) = &self.texture {
+                    let p = texture.size_vec2();
+                    let scale = f32::from(self.resolution) / p.x.max(p.y);
+                    let [l, t, r, b] = self.bounds;
+                    if l < r && t < b {
+                        ui.label(format!(
+                            "≈ {} × {} px",
+                            ((r - l) * p.x * scale / 100.).round() as usize,
+                            ((b - t) * p.y * scale / 100.).round() as usize
+                        ));
+                    }
+                }
+            });
             let [l, t, r, b] = self.bounds;
             ui.add_enabled_ui(self.job.is_none() && l < r && t < b, |ui| {
                 ui.horizontal(|ui| {
@@ -140,7 +170,8 @@ impl Region {
                     }
                     if let Some(action) = action {
                         let ocr = self.ocr.clone();
-                        let (engine, page) = (self.engine.clone(), self.page);
+                        let (engine, page, resolution) =
+                            (self.engine.clone(), self.page, self.resolution);
                         let bounds = self.bounds.map(|v| v / 100.);
                         self.job = Some(worker(ctx, move || {
                             let doc = engine.lock().map_err(|e| e.to_string())?;
@@ -158,7 +189,7 @@ impl Region {
                                 }
                                 return Ok(Output::Text(page, text));
                             }
-                            let raster = doc.region(page, bounds)?;
+                            let raster = doc.region(page, bounds, resolution)?;
                             drop(doc);
                             if matches!(action, Action::SavePng) {
                                 return Ok(Output::File(FileContent {

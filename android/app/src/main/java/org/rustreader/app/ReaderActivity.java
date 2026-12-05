@@ -194,6 +194,7 @@ public final class ReaderActivity extends Activity
   }
 
   private void open(Uri selected) {
+    export.cancelRange();
     save();
     int token = ++generation;
     loading = true;
@@ -640,6 +641,11 @@ public final class ReaderActivity extends Activity
         });
   }
 
+  @Override
+  public void exportRange() {
+    if (book != 0) export.range(displayName, book, false, chapter, chapters.length(), window);
+  }
+
   private void extractContent() {
     final long handle = book;
     final int section = chapter;
@@ -655,8 +661,7 @@ public final class ReaderActivity extends Activity
             items,
             (d, i) -> {
               if (i == items.length - 1) {
-                export.range(
-                    worker, displayName, handle, false, section, chapters.length(), window);
+                exportRange();
                 return;
               }
               String name = "Chapter " + (section + 1) + (i == 0 ? "" : " illustration " + i);
@@ -728,6 +733,7 @@ public final class ReaderActivity extends Activity
 
   @Override
   protected void onDestroy() {
+    export.cancelRange();
     ++generation;
     ++figureRequest;
     if (marks != null) marks.close();

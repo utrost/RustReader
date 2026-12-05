@@ -119,7 +119,7 @@ adb shell am instrument -w -e mode pdf-resume org.rustreader.benchmark/org.rustr
 
 Press **F6** to switch between the page and the toolbar. Tab visits controls, Left and Right move between toolbar buttons, and Enter activates the focused control. On the page, Left and Right turn pages. Page Down always advances, including in right-to-left comics. **F9** toggles the controls.
 
-**F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
+**Ctrl+Shift+E** opens the range picker for EPUB chapters or PDF pages. Enter the first and last section. Longer exports show the current section and offer **Cancel**. **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
 
 
 ## Edit metadata in the development build
@@ -128,7 +128,7 @@ Open **Book details → Edit metadata**. Expand **Contributors** to edit an indi
 
 ## Crop a PDF page in the development build
 
-Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
+Tap **Extract**, choose the physical page if a spread is open, and choose **Select rectangular region**. Drag a rectangle on the page preview or enter its left, top, right and bottom edges as percentages. The preview updates as you type. **Image detail** sets the full page’s long edge to 1,024, 2,048 or 4,096 pixels. The exported PNG uses the portion inside the rectangle. **Draw on page** lets you use the larger reading surface. Choose **Copy image** to paste the crop into another app, **Save PNG** to keep an image file, or **Copy text** for the words inside the rectangle.
 
 <img src="../docs/screenshots/android-region.png" width="370" alt="Android crop dialog with a rectangle around a diagram, editable percentage bounds, and image and text actions">
 

@@ -714,9 +714,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
     fragment: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
-        let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-        let book = books.get_mut(&id).ok_or("Document is closed")?;
-        let chapter = book.epub.chapter(index as usize)?;
+        let chapter = with_book(id, |book| book.chapter(index as usize))?;
         // Android text layout uses UTF-16 indices. Convert the ordered UTF-8
         // anchors in a single pass so illustrated textbooks stay inexpensive.
         let mut to_utf16 = utf16_cursor(&chapter.text);
@@ -772,7 +770,12 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
                 *offset = to_utf16(*offset);
             }
         }
-        book.view = Some(ChapterView {
+        BOOKS
+            .lock()
+            .map_err(|_| "Reader lock unavailable")?
+            .get_mut(&id)
+            .ok_or("Document is closed")?
+            .view = Some(ChapterView {
             index: index as usize,
             figures: chapter.figures,
             info,
@@ -835,6 +838,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
     top: f32,
     right: f32,
     bottom: f32,
+    edge: jint,
     output: jni::objects::JString,
 ) -> jstring {
     let result = (|| {
@@ -853,8 +857,16 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
             }
             text
         } else {
-            std::fs::write(path, doc.region(page as usize, bounds)?.png()?)
-                .map_err(|e| e.to_string())?;
+            std::fs::write(
+                path,
+                doc.region(
+                    page as usize,
+                    bounds,
+                    u16::try_from(edge).map_err(|_| "Invalid crop resolution")?,
+                )?
+                .png()?,
+            )
+            .map_err(|e| e.to_string())?;
             "png".into()
         };
         env.new_string(reply)
@@ -863,6 +875,23 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
     })();
     deliver(&mut env, result)
 }
+fn check_progress(
+    env: &mut JNIEnv,
+    callback: &jni::objects::JObject,
+    number: usize,
+) -> Result<(), String> {
+    let n = jint::try_from(number).map_err(|e| e.to_string())?;
+    let keep_going = env
+        .call_method(callback, "test", "(I)Z", &[jni::objects::JValue::Int(n)])
+        .and_then(|v| v.z())
+        .map_err(|e| e.to_string())?;
+    if keep_going {
+        Ok(())
+    } else {
+        Err("Cancelled".into())
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_epubQuotation(
     mut env: JNIEnv,
@@ -875,6 +904,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_epubQuotation(
     start_b: jint,
     end_b: jint,
     name: jni::objects::JString,
+    progress: jni::objects::JObject,
 ) -> jstring {
     use reader_core::extraction::quote::{Endpoint, Offsets, Quotation};
     let result = (|| {
@@ -889,6 +919,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_epubQuotation(
                 endpoint(chapter_a, start_a, end_a),
                 endpoint(chapter_b, start_b, end_b),
                 Offsets::Utf16,
+                |n| check_progress(&mut env, &progress, n),
             )?;
             let bibliography = reader_core::citation::bibliography(&book.fields, &name, false);
             Ok(serde_json::json!([quote, bibliography]).to_string())
@@ -910,6 +941,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
     last: jint,
     name: jni::objects::JString,
     source: jni::sys::jboolean,
+    progress: jni::objects::JObject,
 ) -> jstring {
     let result = (|| {
         let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
@@ -927,6 +959,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
                     reader_core::citation::bibliography(book.doc.details(), &name, true);
             }
             for n in first..=last {
+                check_progress(&mut env, &progress, n as usize)?;
                 book.doc
                     .append_passage_page(&mut passage, (n - 1) as usize, &book.ocr)?;
             }
@@ -937,6 +970,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
                 })?;
             }
             for n in first..=last {
+                check_progress(&mut env, &progress, n as usize)?;
                 with_book(id, |b| passage.push_chapter(b, (n - 1) as usize))?;
             }
         }
@@ -969,6 +1003,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_extractRange(
     first: jint,
     last: jint,
     output: jni::objects::JString,
+    progress: jni::objects::JObject,
 ) {
     use reader_core::extraction::{write_range, Section};
     use std::io::Write;
@@ -984,6 +1019,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_extractRange(
                 doc.count,
                 &mut out,
                 |index| {
+                    check_progress(&mut env, &progress, index + 1)?;
                     let text = pdf_book(id)?.searchable(index, false)?;
                     let text = if text.trim().is_empty() {
                         "[No embedded text on this page]".into()
@@ -996,9 +1032,11 @@ pub extern "system" fn Java_org_rustreader_app_Native_extractRange(
         } else {
             let count = with_book(id, |b| Ok(b.chapters.len()))?;
             write_range(first as usize, last as usize, count, &mut out, |index| {
+                check_progress(&mut env, &progress, index + 1)?;
                 with_book(id, |book| Section::chapter(book, index))
             })?;
         }
+        check_progress(&mut env, &progress, last as usize)?;
         out.flush().map_err(|e| e.to_string())
     })();
     deliver(&mut env, result)

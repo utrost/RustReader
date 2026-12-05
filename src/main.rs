@@ -932,6 +932,18 @@ impl eframe::App for App {
                 .reader
                 .as_ref()
                 .is_some_and(|r| !matches!(r.doc, Document::Comic(_)));
+        if searchable
+            && ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::E,
+                )
+            })
+        {
+            if let Some(r) = &mut self.reader {
+                r.extract.open_range(&r.doc, &r.pos);
+            }
+        }
         let mut focus_find =
             searchable && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         let step = searchable

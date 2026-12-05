@@ -15,15 +15,16 @@ struct Compiled {
 // Each scan takes its own cheap regex clone. Concurrent books can use different expressions.
 static LAST: Mutex<Option<Compiled>> = Mutex::new(None);
 fn compiled(input: String, advanced: bool) -> Result<SearchQuery, String> {
-    let mut last = LAST.lock().map_err(|e| e.to_string())?;
-    if let Some(hit) = last
+    if let Some(hit) = LAST
+        .lock()
+        .map_err(|e| e.to_string())?
         .as_ref()
         .filter(|c| c.input == input && c.advanced == advanced)
     {
         return Ok(hit.query.clone());
     }
     let query = SearchQuery::new(&input, advanced)?;
-    *last = Some(Compiled {
+    *LAST.lock().map_err(|e| e.to_string())? = Some(Compiled {
         input,
         advanced,
         query: query.clone(),
@@ -34,10 +35,13 @@ fn section_text(id: jlong, pdf: bool, section: usize) -> Result<std::sync::Arc<s
     if pdf {
         pdf_book(id)?.searchable(section, true)
     } else {
-        let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-        let book = books.get(&id).ok_or("Document closed")?;
-        let extract = || book.epub.search_text(section);
-        match &book.cache {
+        let (epub, cache) = {
+            let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+            let book = books.get(&id).ok_or("Document closed")?;
+            (book.epub.clone(), book.cache.clone())
+        };
+        let extract = || epub.search_text(section);
+        match cache {
             Some(c) => c.text(section, extract),
             None => extract(),
         }

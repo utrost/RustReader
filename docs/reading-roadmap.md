@@ -5,10 +5,10 @@
 | Issue | Desktop and Android development builds | Verification still due |
 | --- | --- | --- |
 | [#18 · Repeat searches](https://github.com/utrost/RustReader/issues/18) | Find caches the text of searched EPUB chapters and PDF pages for the current file revision. Android uses the open descriptor and a local provider identity. Stream-only provider copies use session caching. | Timings on physical Android hardware and other desktop systems. |
-| [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | Draw on the reading page, or enter four percentage bounds for either side of a spread. Copy a PNG image, save it, or copy text with the optional source reference. Recognized words are available on scanned pages. | BOOX and tablet touch checks. |
+| [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | Draw on the reading page, or enter four percentage bounds for either side of a spread. Copy a PNG image, save it, or copy text with the optional source reference. Choose image detail up to a 4,096-pixel page edge. Recognized words are available on scanned pages. | BOOX and tablet touch checks. |
 | [#20 · Metadata editor](https://github.com/utrost/RustReader/issues/20) | **Book details → Edit metadata** previews a filename and saves an edited EPUB or PDF copy. Publication dates accept year, month or day precision. Desktop can also replace the open file after verifying the edited fields. Renaming through the editor keeps the book’s position and annotations. On Android the rename action appears for writable documents whose provider supports it. | Physical device checks with additional file providers. |
 | [#21 · Scanned PDF text](https://github.com/utrost/RustReader/issues/21) | **Extract → Recognize scanned pages** runs English or German OCR on demand. Choose a page or range, cancel a job, find the recognized words, or copy text with its source. Word positions and text can be reused after reopening. Desktop uses local Tesseract. Android includes both language models for offline use. | Physical device performance and battery measurements. |
-| [#22 · Multi-page quotations and export](https://github.com/utrost/RustReader/issues/22) | Choose a PDF page range or EPUB chapter range under **Extract**. Select a passage across boundaries and copy it with a single start/end citation, or stream the inclusive range to a UTF-8 text file. Text exports identify missing text layers. | Physical device selection and clipboard checks. |
+| [#22 · Multi-page quotations and export](https://github.com/utrost/RustReader/issues/22) | Choose a PDF page range or EPUB chapter range under **Extract**. Select a passage across boundaries and copy it with a single start/end citation, or stream the inclusive range to a UTF-8 text file. Long exports show progress and can be cancelled. Text exports identify missing text layers. | Physical device selection and clipboard checks. |
 
 On desktop the toolbar keeps Find, Contents, Extract and Book details visible. View holds PDF and comic zoom, spread layout and thumbnails. More holds reading options, page actions and keyboard help. A plain Find query of two or more characters starts after a short pause. Enter also starts one-character and regular-expression searches. Closing Find pauses a running desktop search. Reopening resumes it. Android puts the query, regex switch, count and results in one dialog and keeps the selected result when returning to the book. A tablet emulator check found all 250 occurrences on a single dense PDF page across two result batches.
 
@@ -18,6 +18,16 @@ The metadata editor reads back each saved field, including separate creator and 
 
 The four privately supplied editions were edited as copies and reopened on Linux. For both PDFs, page counts, text and pixels on the first, middle and last pages matched the originals. All non-package members in the two EPUBs retained their sizes and CRCs. On an Android 15 emulator, an edited EPUB saved through the system picker contained the changed editor, an additional translator and the original author entries.
 
+
+On Linux and the Android 15 emulator, cancelling a 480-chapter EPUB export kept the current passage and left no partial output. A subsequent two-chapter export preserved the chapter order and German text. A keyboard-only check on both systems exported PDF pages 42–48 through the native file chooser and marked the missing text on page 45. On Android, a crop of a rotated two-column PDF pasted into a second app as a 2,159 × 1,804 PNG with its chart annotation intact. Copy text from the same rectangle included the caption and excluded the adjacent column.
+
+For a short local crop benchmark, run the packaged PDFium timing example with `--crop`. It measures rasterization and PNG encoding separately at all three image sizes.
+
+```sh
+cargo run --release -p reader-pdf --example pdf-timings -- target/release/libpdfium.so tests/fixtures/region-layout.pdf --crop 1 2
+```
+
+On Linux x64, the 4,096-pixel detail setting took 12.60 ms on the upright chart and 17.36 ms on the rotated chart to rasterize the selected rectangle and encode its PNG. These are one measurement per orientation on the small fixture. Clipboard transfer and display are outside the timing.
 
 ### Local search timings
 
