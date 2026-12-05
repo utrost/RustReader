@@ -160,18 +160,35 @@ final class ReadingWindow {
   }
 
   boolean copyWithSource() {
-    return prefs.getBoolean("copyWithSource", false);
+    return copyWithSource(activity);
+  }
+
+  static boolean copyWithSource(Activity activity) {
+    return activity
+        .getSharedPreferences("appearance", Activity.MODE_PRIVATE)
+        .getBoolean("copyWithSource", false);
   }
 
   java.util.function.Consumer<String> copyPassage(String quote) {
     int request = ++copyRequest;
     return source -> {
       if (request != copyRequest || activity.isFinishing() || activity.isDestroyed()) return;
-      android.content.ClipboardManager clipboard =
-          activity.getSystemService(android.content.ClipboardManager.class);
-      String text = source == null ? quote : quote + "\n\n— " + source;
-      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Book passage", text));
+      copyText(activity, source == null ? quote : quote + "\n\n— " + source);
     };
+  }
+
+  static void copyText(android.app.Activity activity, String text) {
+    try {
+      activity
+          .getSystemService(android.content.ClipboardManager.class)
+          .setPrimaryClip(android.content.ClipData.newPlainText("Book passage", text));
+    } catch (RuntimeException e) {
+      android.widget.Toast.makeText(
+              activity,
+              "Could not copy the passage to the clipboard. You can save the text from Extract.",
+              android.widget.Toast.LENGTH_LONG)
+          .show();
+    }
   }
 
   void options() {
@@ -196,9 +213,10 @@ final class ReadingWindow {
                 + " toolbar and the page. Page Up and Page Down turn pages. Left and Right also"
                 + " turn pages while reading. Ctrl+Shift+E selects or exports a text range. F7"
                 + " opens page actions. Use Shift and the arrow keys to select text. F9 hides or"
-                + " shows controls. Ctrl+O opens a book, Ctrl+F finds text, F3 and Shift+F3 visit"
-                + " matches, and Alt+Left returns to the previous place. In a PDF or comic, Ctrl+G"
-                + " goes to a page, + and − zoom, and Shift+arrows pan.")
+                + " shows controls. Ctrl+O opens a book, Ctrl+F finds text, Ctrl+Shift+C copies the"
+                + " current Find match. F3 and Shift+F3 visit matches, and Alt+Left returns to the"
+                + " previous place. In a PDF or comic, Ctrl+G goes to a page, + and − zoom, and"
+                + " Shift+arrows pan.")
         .setPositiveButton("Close", null)
         .show();
   }

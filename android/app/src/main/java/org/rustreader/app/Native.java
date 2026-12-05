@@ -30,6 +30,19 @@ final class Native {
 
   static native String editableFields(int fd, boolean pdf) throws IOException;
 
+  static native String copySearchResult(
+      long id,
+      boolean pdf,
+      int section,
+      int start,
+      int end,
+      String term,
+      int flags,
+      boolean surrounding,
+      String filename,
+      boolean cite)
+      throws IOException;
+
   static native String savedSearches(String path, int action, String entry, boolean pdf)
       throws IOException;
 

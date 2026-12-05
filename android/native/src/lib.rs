@@ -455,6 +455,28 @@ fn pdf_book(id: i64) -> Result<PdfBook, String> {
         .ok_or_else(|| "PDF closed".into())
 }
 
+fn pdf_citation(
+    doc: &reader_pdf::Document,
+    page: usize,
+    last: usize,
+    filename: &str,
+) -> Result<String, String> {
+    let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
+    let last_label = if page != last {
+        doc.page_info(last)?.label
+    } else {
+        String::new()
+    };
+    let location = reader_core::citation::pdf_span(
+        page,
+        &label,
+        (page != last).then_some((last, last_label.as_str())),
+        doc.contents(),
+    );
+    let book = reader_core::citation::bibliography(doc.details(), filename, true);
+    Ok(format!("{book} · {location}"))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
     mut env: JNIEnv,
@@ -468,21 +490,8 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfSource(
         let filename: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
         let doc = pdf(id)?;
         let page = usize::try_from(page).map_err(|e| e.to_string())?;
-        let label = doc.page_info(page).map(|p| p.label).unwrap_or_default();
         let last = usize::try_from(end).map_err(|e| e.to_string())?;
-        let last_label = if page != last {
-            doc.page_info(last)?.label
-        } else {
-            String::new()
-        };
-        let location = reader_core::citation::pdf_span(
-            page,
-            &label,
-            (page != last).then_some((last, last_label.as_str())),
-            doc.contents(),
-        );
-        let book = reader_core::citation::bibliography(doc.details(), &filename, true);
-        env.new_string(format!("{book} · {location}"))
+        env.new_string(pdf_citation(&doc, page, last, &filename)?)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     })();

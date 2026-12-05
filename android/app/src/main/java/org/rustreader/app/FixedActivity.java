@@ -654,7 +654,7 @@ public final class FixedActivity extends Activity
 
   @Override
   public void stepSearch(int direction) {
-    if (tools != null) tools.find(position.count, position.page, direction);
+    if (tools != null) tools.find(position.count, position.page, direction, document.name);
   }
 
   @Override

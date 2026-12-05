@@ -138,6 +138,8 @@ Tap **Extract**, choose the physical page if a spread is open, and choose **Sele
 
 <img src="../docs/screenshots/android-region.png" width="370" alt="Android crop dialog with a rectangle around a diagram, editable percentage bounds, and image and text actions">
 
+The **Copy** button beside a Find result copies the exact match, its EPUB paragraph or its PDF lines, including a source reference when enabled.
+
 In Find, **Saved → Save current search** keeps the query, filters and section range for this book. Select a saved query to rerun it. Each entry has a **Remove** action.
 
 In **Book details → Edit metadata**, **Review changes** shows previous and new values, including additions, removals and matching PDF author fields that update together. **Back to editing** keeps the draft open.

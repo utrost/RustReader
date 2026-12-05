@@ -295,6 +295,35 @@ fn search_native_pdf(
     Ok(())
 }
 
+fn poppler(path: &Path, pages: std::ops::Range<usize>) -> Command {
+    let mut cmd = Command::new("pdftotext");
+    cmd.args(["-enc", "UTF-8", "-eol", "unix", "-q"])
+        .arg("-f")
+        .arg((pages.start + 1).to_string())
+        .arg("-l")
+        .arg(pages.end.to_string())
+        .arg(path)
+        .arg("-");
+    cmd
+}
+
+pub fn poppler_page(path: &Path, page: usize) -> Result<Arc<str>> {
+    let output = poppler(path, page..page + 1)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Poppler could not extract text from this PDF page.".into());
+    }
+    Ok(String::from_utf8_lossy(
+        output
+            .stdout
+            .strip_suffix(&[0x0c])
+            .unwrap_or(&output.stdout),
+    )
+    .into_owned()
+    .into())
+}
+
 fn search_pdf(
     path: &Path,
     pages: std::ops::Range<usize>,
@@ -304,14 +333,7 @@ fn search_pdf(
 ) -> Result<()> {
     // Poppler delimits pages with a form feed, including image-only pages.
     // Read one page at a time so results can be used while extraction continues.
-    let mut process = Command::new("pdftotext")
-        .args(["-enc", "UTF-8", "-eol", "unix", "-q"])
-        .arg("-f")
-        .arg((pages.start + 1).to_string())
-        .arg("-l")
-        .arg(pages.end.to_string())
-        .arg(path)
-        .arg("-")
+    let mut process = poppler(path, pages.clone())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -402,7 +424,9 @@ mod tests {
         let png = doc.page_png(0).unwrap();
         let english = crate::metadata_report::recognize(&png, Some("eng"), "3").unwrap();
         assert!(english.contains("The garden is green"), "{english}");
-        let german = crate::extract::ocr::recognize(&png, "deu", &Default::default()).unwrap();
+        let german =
+            crate::extract::ocr::recognize(&Default::default(), &png, "deu", &Default::default())
+                .unwrap();
         assert!(german.text.contains("zwölf große Bäume"), "{}", german.text);
         let ocr = OcrPages::default();
         ocr.put(0, german);

@@ -1,5 +1,6 @@
 pub mod crop;
 pub mod quote;
+pub mod search_result;
 use crate::{Epub, Result};
 use std::{io::Write, sync::Arc};
 

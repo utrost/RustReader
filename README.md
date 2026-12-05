@@ -64,11 +64,13 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 **Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
-Use **Saved searches** in Find to keep a query with its case, whole-word, regex and page or chapter range settings for this book. Choose an entry to rerun it after reopening the file. On Android, the button beside the query is labeled **Saved**.
+Each result has a **Copy** menu. Copy the exact match, its EPUB paragraph or its PDF lines with your source-reference preference. Within Find, **Ctrl/Cmd+Shift+C** copies the current match. The reader stays on the current passage.
+
+Use **Saved** in Find to keep a query with its case, whole-word, regex and page or chapter range settings for this book. Choose an entry to rerun it after reopening the file.
 
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 
-**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
+**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. On desktop, **OCR setup** can locate a Tesseract installation or language-data folder, and the dialog shows which languages are available. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
 
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 

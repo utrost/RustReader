@@ -7,6 +7,7 @@ mod epub_flow;
 mod epub_selection;
 mod extract;
 mod file_state;
+mod find_copy;
 mod find_panel;
 mod find_saved;
 mod fixed;
@@ -17,6 +18,7 @@ mod macos;
 mod marks_panel;
 mod metadata_editor;
 mod metadata_report;
+mod ocr_engine;
 mod options;
 mod page_actions;
 mod pagination;
@@ -1342,6 +1344,7 @@ impl eframe::App for App {
         if let Document::Pdf(pdf) = &mut r.doc {
             pdf.poll_copy(ctx);
         }
+        self.find.copy.poll(ctx, r);
         match r
             .metadata_editor
             .show(ctx, &r.path, &r.statefile, &mut self.options)
@@ -1528,7 +1531,13 @@ impl eframe::App for App {
                     .width_range(160.0..=max_side_width)
                     .show(ctx, |ui| {
                         if self.find.open {
-                            select = self.find.show(ui, r, focus_find, step);
+                            select = self.find.show(
+                                ui,
+                                r,
+                                self.options.copy_with_source,
+                                focus_find,
+                                step,
+                            );
                         }
                         if let Document::Epub(e) = &r.doc {
                             if self.contents {

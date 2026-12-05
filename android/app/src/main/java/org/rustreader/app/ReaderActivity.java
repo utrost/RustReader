@@ -613,7 +613,7 @@ public final class ReaderActivity extends Activity
     search.open(
         this,
         worker,
-        "Find in book",
+        displayName,
         identity,
         "Chapter",
         chapters.length(),

@@ -9,6 +9,7 @@ use std::sync::mpsc;
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
+    pub copy: crate::find_copy::Copy,
     saved: Option<crate::find_saved::Saved>,
     query: String,
     scope: Option<std::ops::Range<usize>>,
@@ -114,17 +115,51 @@ impl Panel {
         &mut self,
         ui: &mut egui::Ui,
         r: &mut Reader,
+        with_source: bool,
         focus_find: bool,
         mut step: Option<bool>,
     ) -> Option<(usize, usize)> {
         let ctx = &ui.ctx().clone();
+        let shortcut = !self.dialog()
+            && !self.hits.is_empty()
+            && ctx.input_mut(|input| {
+                // egui-winit delivers Command/Ctrl+C, including its Shift variant, as a clipboard event.
+                if input.modifiers.shift {
+                    if let Some(i) = input
+                        .events
+                        .iter()
+                        .position(|event| matches!(event, egui::Event::Copy))
+                    {
+                        input.events.remove(i);
+                        return true;
+                    }
+                }
+                input.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::C,
+                )
+            });
         let mut select = None;
         ui.spacing_mut().item_spacing.y = 5.;
         ui.horizontal(|ui| {
-            ui.heading("Find in book");
+            ui.heading(if ui.available_width() < 200. {
+                "Find"
+            } else {
+                "Find in book"
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Close").clicked() {
                     self.open = false;
+                }
+                if ui
+                    .small_button("Saved")
+                    .on_hover_text("Saved searches for this book")
+                    .clicked()
+                {
+                    self.saved = Some(crate::find_saved::Saved::open(
+                        r.statefile.with_extension("searches.json"),
+                        ctx,
+                    ));
                 }
             });
         });
@@ -154,12 +189,6 @@ impl Panel {
                 let submit = ui
                     .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
                     .clicked();
-                if ui.button("Saved searches…").clicked() {
-                    self.saved = Some(crate::find_saved::Saved::open(
-                        r.statefile.with_extension("searches.json"),
-                        ctx,
-                    ));
-                }
                 (changed, submit)
             })
             .inner;
@@ -390,6 +419,10 @@ impl Panel {
                 scroll = scroll.vertical_scroll_offset(top + stride - height);
             }
         }
+        let mut copy = shortcut.then(|| {
+            let (row, n) = self.selected_match.unwrap_or((0, 0));
+            (row, n, false)
+        });
         scroll.show_rows(ui, row_height, self.hits.len(), |ui, range| {
             keyboard::scroll_region(ui, "Scroll search results");
             for index in range {
@@ -397,20 +430,73 @@ impl Panel {
                 let active = select
                     .or(self.selected_match)
                     .is_some_and(|(row, _)| row == index);
-                if result_row(ui, hit, active, row_height).clicked() {
-                    select = Some((index, 0));
-                }
+                ui.push_id(index, |ui| {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 54.).max(40.);
+                        let row = result_row(ui, hit, active, row_height, width);
+                        if shortcut && row.has_focus() {
+                            copy = Some((
+                                index,
+                                self.selected_match
+                                    .filter(|(r, _)| *r == index)
+                                    .map_or(0, |(_, n)| n),
+                                false,
+                            ));
+                        }
+                        if row.clicked() {
+                            select = Some((index, 0));
+                        }
+                        ui.menu_button("Copy", |ui| {
+                            for (label, context) in [
+                                ("Copy match", false),
+                                (
+                                    if pdf {
+                                        "Copy matching lines"
+                                    } else {
+                                        "Copy paragraph"
+                                    },
+                                    true,
+                                ),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    let number = self
+                                        .selected_match
+                                        .filter(|(row, _)| *row == index)
+                                        .map_or(0, |(_, n)| n);
+                                    copy = Some((index, number, context));
+                                    ui.close_menu();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(format!("Copy from {}", hit.label));
+                    })
+                });
             }
         });
+        if let (Some((index, number, context)), Some(query)) = (copy, self.pattern.as_ref()) {
+            self.copy.start(
+                r,
+                &self.hits[index],
+                number,
+                query.clone(),
+                context,
+                with_source,
+                ctx,
+            );
+        }
         select
     }
 }
 
-fn result_row(ui: &mut egui::Ui, hit: &search::Hit, active: bool, height: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
+fn result_row(
+    ui: &mut egui::Ui,
+    hit: &search::Hit,
+    active: bool,
+    height: f32,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let label = if hit.count > 1 {
         format!("{} · {} matches", hit.label, hit.count)
     } else {

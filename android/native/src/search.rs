@@ -225,3 +225,68 @@ pub extern "system" fn Java_org_rustreader_app_Native_savedSearches(
     })();
     super::deliver(&mut env, result)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_copySearchResult(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    pdf: jboolean,
+    section: jint,
+    start: jint,
+    end: jint,
+    input: JString,
+    flags: jint,
+    surrounding: jboolean,
+    filename: JString,
+    cite: jboolean,
+) -> jstring {
+    use reader_core::extraction::{quote::Offsets, search_result};
+    let result = (|| {
+        let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
+        let query = compiled(term, flags)?;
+        let name: String = env.get_string(&filename).map_err(|e| e.to_string())?.into();
+        let section = usize::try_from(section).map_err(|e| e.to_string())?;
+        let text = section_text(id, pdf != 0, section)?;
+        let bytes = search_result::range(
+            &text,
+            start as usize..end as usize,
+            Offsets::Utf16,
+            0,
+            &query,
+            surrounding != 0,
+            pdf != 0,
+        )?;
+        let quote = if pdf != 0 {
+            let quote = &text[bytes];
+            if cite != 0 {
+                let doc = super::pdf(id)?;
+                format!(
+                    "{quote}\n\n— {}",
+                    super::pdf_citation(&doc, section, section, &name)?
+                )
+            } else {
+                quote.to_owned()
+            }
+        } else {
+            let book = BOOKS
+                .lock()
+                .map_err(|_| "Reader lock unavailable")?
+                .get(&id)
+                .ok_or("Document closed")?
+                .epub
+                .clone();
+            search_result::epub(
+                &book,
+                section,
+                &text,
+                bytes,
+                (cite != 0).then_some(name.as_str()),
+            )?
+        };
+        env.new_string(quote)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}

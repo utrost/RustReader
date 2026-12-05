@@ -126,8 +126,8 @@ fn ocr(record: &mut Record, source: Source, image: Result<Vec<u8>, String>) {
 pub fn recognize(bytes: &[u8], language: Option<&str>, psm: &str) -> Result<String, String> {
     let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new("tesseract");
-    cmd.arg(file.path()).args(["stdout", "--psm", psm]);
+    let mut cmd = crate::options::Options::load().ocr.recognize(file.path())?;
+    cmd.args(["--psm", psm]);
     if let Some(lang) = language {
         cmd.args(["-l", lang]);
     }

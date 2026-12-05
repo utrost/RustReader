@@ -59,6 +59,7 @@ final class BookSearch {
   private Results results;
   private Prompt showing;
   private volatile int visit;
+  private int copyRequest;
 
   private static final class Hit {
     final int section, start, end;
@@ -124,7 +125,7 @@ final class BookSearch {
   void open(
       Activity activity,
       Executor worker,
-      String title,
+      String filename,
       String identity,
       String unit,
       int count,
@@ -205,7 +206,8 @@ final class BookSearch {
     if (showing != null) showing.dialog.dismiss();
     showing =
         new Prompt(
-            activity, worker, title, identity, unit, count, first, current, pdf, source, selection);
+            activity, worker, filename, identity, unit, count, first, current, pdf, source,
+            selection);
     showing.show(direction);
   }
 
@@ -213,6 +215,7 @@ final class BookSearch {
     final Activity activity;
     final Executor worker;
     final String unit;
+    final String filename;
     final int count, first;
     final BooleanSupplier current;
     final boolean pdf;
@@ -234,7 +237,7 @@ final class BookSearch {
     Prompt(
         Activity activity,
         Executor worker,
-        String title,
+        String filename,
         String identity,
         String unit,
         int count,
@@ -246,6 +249,7 @@ final class BookSearch {
       this.activity = activity;
       this.worker = worker;
       this.unit = unit;
+      this.filename = filename;
       this.count = count;
       this.first = first;
       this.current = current;
@@ -360,24 +364,39 @@ final class BookSearch {
             }
 
             public View getView(int index, View recycled, ViewGroup parent) {
-              View row =
-                  recycled != null
-                      ? recycled
-                      : activity
-                          .getLayoutInflater()
-                          .inflate(android.R.layout.simple_list_item_2, parent, false);
+              LinearLayout row = (LinearLayout) recycled;
+              if (row == null) {
+                row = new LinearLayout(activity);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                View passage =
+                    activity
+                        .getLayoutInflater()
+                        .inflate(android.R.layout.simple_list_item_2, row, false);
+                passage.setFocusable(true);
+                row.addView(passage, new LinearLayout.LayoutParams(0, -2, 1));
+                Button copy = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+                copy.setAllCaps(false);
+                copy.setText("Copy");
+                row.addView(copy);
+              }
               Hit hit = getItem(index);
-              ((TextView) row.findViewById(android.R.id.text1)).setText(hit.excerpt);
-              ((TextView) row.findViewById(android.R.id.text2))
+              View passage = row.getChildAt(0);
+              ((TextView) passage.findViewById(android.R.id.text1)).setText(hit.excerpt);
+              ((TextView) passage.findViewById(android.R.id.text2))
                   .setText(unit + " " + (hit.section + 1));
+              passage.setOnClickListener(v -> visit(index));
+              Button copy = (Button) row.getChildAt(1);
+              copy.setContentDescription("Copy result " + (index + 1));
+              copy.setOnClickListener(v -> copyOptions(hit));
               return row;
             }
           };
+      list.setItemsCanFocus(true);
       list.setAdapter(rows);
       fields.addView(list, new LinearLayout.LayoutParams(-1, -2, 1));
       dialog =
           new AlertDialog.Builder(activity)
-              .setTitle(compact ? null : title)
+              .setTitle(compact ? null : pdf ? "Find in PDF" : "Find in book")
               .setView(fields)
               .setNeutralButton("More results", null)
               .setNegativeButton("Close", null)
@@ -413,6 +432,24 @@ final class BookSearch {
             public void afterTextChanged(Editable s) {}
           });
       advanced.setOnCheckedChangeListener((box, checked) -> changed());
+      dialog.setOnKeyListener(
+          (d, key, event) -> {
+            if (key != KeyEvent.KEYCODE_C
+                || !event.isCtrlPressed()
+                || !event.isShiftPressed()
+                || results == null
+                || results.hits.isEmpty()) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+              View focused = list.findFocus();
+              int row = focused == null ? -1 : list.getPositionForView(focused);
+              Hit hit =
+                  row >= 0 && row < results.hits.size()
+                      ? results.hits.get(row)
+                      : results.location == null ? results.hits.get(0) : results.location;
+              copy(hit, results, false);
+            }
+            return true;
+          });
       term.setOnEditorActionListener(
           (v, action, event) -> {
             if (action == EditorInfo.IME_ACTION_SEARCH
@@ -437,6 +474,57 @@ final class BookSearch {
           submit();
         }
       }
+    }
+
+    private void copyOptions(Hit hit) {
+      Results found = results;
+      if (found == null) return;
+      String context = pdf ? "Copy matching lines" : "Copy paragraph";
+      new AlertDialog.Builder(activity)
+          .setTitle(unit + " " + (hit.section + 1))
+          .setItems(
+              new String[] {"Copy match", context},
+              (d, which) -> {
+                copy(hit, found, which == 1);
+              })
+          .setNegativeButton("Cancel", null)
+          .show();
+    }
+
+    private void copy(Hit hit, Results found, boolean surrounding) {
+      boolean cite = ReadingWindow.copyWithSource(activity);
+      int request = ++copyRequest;
+      worker.execute(
+          () -> {
+            try {
+              String quote =
+                  Native.copySearchResult(
+                      source.handle(),
+                      pdf,
+                      hit.section,
+                      hit.start,
+                      hit.end,
+                      found.query,
+                      found.flags,
+                      surrounding,
+                      filename,
+                      cite);
+              activity.runOnUiThread(
+                  () -> {
+                    if (request != copyRequest
+                        || !current.getAsBoolean()
+                        || activity.isDestroyed()
+                        || activity.isFinishing()) return;
+                    ReadingWindow.copyText(activity, quote);
+                  });
+            } catch (IOException e) {
+              activity.runOnUiThread(
+                  () -> {
+                    if (current.getAsBoolean())
+                      Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
+                  });
+            }
+          });
     }
 
     private void labelOptions(Button button) {

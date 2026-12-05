@@ -190,12 +190,12 @@ final class PdfTools implements Closeable {
     if (search.seed(activity, quote)) activity.findText();
   }
 
-  void find(int count, int pageAtStart, int direction) {
+  void find(int count, int pageAtStart, int direction, String filename) {
     int token = ++generation, openedAt = navigation;
     search.open(
         activity,
         worker,
-        "Find in PDF",
+        filename,
         identity,
         "Page",
         count,

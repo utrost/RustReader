@@ -11,6 +11,7 @@ pub struct Options {
     pub copy_with_source: bool,
     pub filename_order: FilenameOrder,
     crop_resolution: Option<u16>,
+    pub ocr: crate::ocr_engine::Config,
 }
 
 impl Options {
@@ -51,6 +52,52 @@ impl Options {
         self.update(|opts| opts.filename_order = order)
     }
 
+    pub fn ocr_setup(&mut self, ui: &mut egui::Ui) -> io::Result<()> {
+        let mut next = self.ocr.clone();
+        egui::CollapsingHeader::new("OCR setup").show(ui, |ui| {
+            ui.strong("Tesseract executable");
+            ui.label(
+                next.executable
+                    .as_ref()
+                    .map_or_else(|| "Find automatically".into(), |p| p.display().to_string()),
+            );
+            if ui.button("Choose executable…").clicked() {
+                if let Some(path) = tinyfiledialogs::open_file_dialog(
+                    "Choose Tesseract executable",
+                    next.executable
+                        .as_ref()
+                        .and_then(|p| p.to_str())
+                        .unwrap_or(""),
+                    None,
+                ) {
+                    next.executable = Some(path.into());
+                }
+            }
+            ui.strong("Language data folder");
+            ui.label(next.data.as_ref().map_or_else(
+                || "Use Tesseract’s installed data".into(),
+                |p| p.display().to_string(),
+            ));
+            if ui.button("Choose tessdata folder…").clicked() {
+                if let Some(path) = tinyfiledialogs::select_folder_dialog(
+                    "Choose the folder containing traineddata files",
+                    next.data.as_ref().and_then(|p| p.to_str()).unwrap_or(""),
+                ) {
+                    next.data = Some(path.into());
+                }
+            }
+            if (next.executable.is_some() || next.data.is_some())
+                && ui.button("Use automatic settings").clicked()
+            {
+                next = Default::default();
+            }
+        });
+        if next != self.ocr {
+            self.update(|o| o.ocr = next)?;
+        }
+        Ok(())
+    }
+
     pub fn dialog(&mut self, ctx: &egui::Context, error: &mut String, help: &mut bool) -> bool {
         let modal = egui::Modal::new("reader options".into()).show(ctx, |ui| {
             ui.set_max_width(360.);
@@ -66,6 +113,9 @@ impl Options {
                 }
             }
             ui.label("Append the book and passage location when copying selected text.");
+            if let Err(e) = self.ocr_setup(ui) {
+                *error = format!("Could not save OCR settings: {e}");
+            }
             if ui.button("Keyboard controls (F1)").clicked() {
                 *help = true;
                 return true;

@@ -1,4 +1,7 @@
-use crate::book::Engine;
+use crate::{
+    book::Engine,
+    ocr_engine::{Config, Installed},
+};
 use eframe::egui;
 use reader_core::{
     ocr::{Page, Pages},
@@ -6,7 +9,7 @@ use reader_core::{
 };
 use std::{
     io::{Read, Seek, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc,
@@ -14,14 +17,19 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn recognize(bytes: &[u8], lang: &str, cancel: &AtomicBool) -> Result<Page> {
+pub(crate) fn recognize(
+    config: &Config,
+    bytes: &[u8],
+    lang: &str,
+    cancel: &AtomicBool,
+) -> Result<Page> {
     let mut image = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     image.write_all(bytes).map_err(|e| e.to_string())?;
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut error = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let mut child = Command::new("tesseract")
-        .arg(image.path())
-        .args(["stdout", "-l", lang, "--psm", "3", "hocr"])
+    let mut child = config
+        .recognize(image.path())?
+        .args(["-l", lang, "--psm", "3", "-c", "tessedit_create_hocr=1"])
         .stdout(Stdio::from(output.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(error.try_clone().map_err(|e| e.to_string())?))
         .spawn()
@@ -79,6 +87,34 @@ struct Setup {
     language: &'static str,
     review: bool,
     include_embedded: bool,
+    probe: Option<Probe>,
+}
+struct Probe {
+    config: Config,
+    pending: mpsc::Receiver<Result<Installed>>,
+    answer: Option<Result<Installed>>,
+}
+impl Probe {
+    fn new(ctx: &egui::Context, config: Config) -> Self {
+        let work = config.clone();
+        Self {
+            config,
+            pending: super::worker(ctx, move || work.inspect()),
+            answer: None,
+        }
+    }
+    fn poll(&mut self) {
+        if self.answer.is_some() {
+            return;
+        }
+        self.answer = match self.pending.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err("Language detection stopped.".into()))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+    }
 }
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -135,12 +171,13 @@ impl Recognition {
                 language: self.language.unwrap_or("eng"),
                 review: entry == Entry::Extract,
                 include_embedded: entry == Entry::PageImages,
+                probe: None,
             });
             self.message.clear();
             ui.close_menu();
         }
     }
-    fn start(&mut self, ctx: &egui::Context, s: Setup, pages: Pages) {
+    fn start(&mut self, ctx: &egui::Context, s: Setup, pages: Pages, config: Config) {
         let cancel = Arc::new(AtomicBool::new(false));
         let running = cancel.clone();
         let current = Arc::new(AtomicUsize::new(s.first));
@@ -174,7 +211,7 @@ impl Recognition {
                     }
                     (doc.page_png(page)?, has_embedded)
                 };
-                match recognize(&image, s.language, &running) {
+                match recognize(&config, &image, s.language, &running) {
                     Ok(mut result) => {
                         result.use_for_embedded = has_embedded.then(|| {
                             s.include_embedded
@@ -232,7 +269,12 @@ impl Recognition {
             }
         }
     }
-    pub fn poll(&mut self, ctx: &egui::Context, pages: &Pages) -> Result<Option<usize>> {
+    pub fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        pages: &Pages,
+        options: &mut crate::options::Options,
+    ) -> Result<Option<usize>> {
         if let Some(result) = self.job.as_ref().and_then(|j| j.result.try_recv().ok()) {
             self.job = None;
             let (page, message) = result?;
@@ -251,12 +293,33 @@ impl Recognition {
                             .labelled_by(caption.id);
                     }
                 });
-                ui.horizontal(|ui| {
+                if s.probe.as_ref().is_none_or(|p|p.config!=options.ocr) {
+                    s.probe=Some(Probe::new(ctx,options.ocr.clone()));
+                }
+                let probe=s.probe.as_mut().unwrap();
+                probe.poll();
+                let mut recheck=false;
+                let installed=probe.answer.as_ref().and_then(|a|a.as_ref().ok());
+                if let Some(info)=installed {
+                    if !info.supports(s.language) {s.language=if info.english {"eng"}else{"deu"};}
+                    if !(info.english && info.german) {
+                        let needed=match (info.english,info.german){(true,false)=>"deu.traineddata",(false,true)=>"eng.traineddata",_=>"eng.traineddata or deu.traineddata"};
+                        ui.label(format!("To enable the missing language, install {needed} or choose its folder in OCR setup.")).on_hover_text(info.path.display().to_string());
+                    }
+                } else if let Some(Err(message))=&probe.answer {
+                    ui.colored_label(ui.visuals().error_fg_color,message);
+                } else {ui.label("Checking installed languages…");}
+                ui.horizontal_wrapped(|ui|{
                     ui.label("Language");
-                    ui.radio_value(&mut s.language, "eng", "English");
-                    ui.radio_value(&mut s.language, "deu", "German");
-                    ui.radio_value(&mut s.language, "eng+deu", "English + German");
+                    for (code,label) in [("eng","English"),("deu","German"),("eng+deu","English + German")] {
+                        ui.add_enabled_ui(installed.is_some_and(|i|i.supports(code)),|ui|ui.radio_value(&mut s.language,code,label));
+                    }
                 });
+                let available=installed.is_some_and(|i|i.supports(s.language));
+                if !available || installed.is_some_and(|i|!(i.english && i.german)) {recheck=ui.small_button("Check again").clicked();}
+                if let Err(e)=options.ocr_setup(ui){ui.colored_label(ui.visuals().error_fg_color,e.to_string());}
+                let available=available && probe.config==options.ocr && !recheck;
+                if recheck {s.probe=None;}
                 ui.checkbox(&mut s.include_embedded,"Use OCR on pages with embedded text")
                     .on_hover_text("Use recognized words for Find, selection and export on these pages. Switch back from Extract.");
                 if s.last < s.first {
@@ -264,7 +327,7 @@ impl Recognition {
                 }
                 ui.horizontal(|ui| {
                     start = ui
-                        .add_enabled(s.last >= s.first, egui::Button::new("Recognize"))
+                        .add_enabled(available && s.last >= s.first, egui::Button::new("Recognize"))
                         .clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
@@ -272,7 +335,7 @@ impl Recognition {
             if start {
                 let setup = self.setup.take().unwrap();
                 self.language = Some(setup.language);
-                self.start(ctx, setup, pages.clone());
+                self.start(ctx, setup, pages.clone(), options.ocr.clone());
             } else if cancel || modal.should_close() {
                 self.setup = None;
             }

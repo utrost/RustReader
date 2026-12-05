@@ -367,7 +367,7 @@ impl Extract {
             self.range_write = None;
             self.export_notice = Some(done?);
         }
-        if let Some(page) = self.recognition.poll(ctx, &self.ocr_pages)? {
+        if let Some(page) = self.recognition.poll(ctx, &self.ocr_pages, options)? {
             self.recognized = Some(page);
         }
         if let Some((page, recognized)) = self
