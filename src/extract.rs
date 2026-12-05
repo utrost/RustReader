@@ -2,6 +2,7 @@ pub(crate) mod ocr;
 pub(crate) mod progress;
 mod range;
 mod region;
+mod region_preview;
 use crate::pdf_navigation::task as worker;
 use crate::{book::Engine, visible_pages, Chapter, Document, Position};
 use eframe::egui;

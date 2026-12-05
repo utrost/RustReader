@@ -2,6 +2,7 @@ package org.rustreader.app;
 
 import android.content.Context;
 import android.graphics.*;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -14,7 +15,9 @@ final class RegionPreview extends View {
   private final RectF sheet = new RectF(), crop = new RectF();
   private final float density;
   private final int slop;
-  private float[] bounds, draft;
+  private float[] bounds, original;
+  private final float[] draft = new float[4];
+  private boolean moved, keyboard;
   private final Consumer<float[]> changed;
   private float downX, downY;
   private boolean tracking;
@@ -26,7 +29,9 @@ final class RegionPreview extends View {
     this.changed = changed;
     density = getResources().getDisplayMetrics().density;
     slop = ViewConfiguration.get(context).getScaledTouchSlop();
-    setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    setFocusable(true);
+    setClickable(true);
+    setContentDescription("Crop preview. Press Enter to adjust with the arrow keys.");
   }
 
   void bounds(float[] values) {
@@ -47,7 +52,7 @@ final class RegionPreview extends View {
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(0xffffffff);
     canvas.drawBitmap(page, null, sheet, paint);
-    float[] bounds = draft != null ? draft : this.bounds;
+    float[] bounds = moved ? draft : this.bounds;
     if (bounds == null) return;
     crop.set(
         sheet.left + bounds[0] * sheet.width(),
@@ -66,6 +71,30 @@ final class RegionPreview extends View {
     paint.setColor(0xffffffff);
     paint.setStrokeWidth(density);
     canvas.drawRect(crop, paint);
+    for (int col = 0; col < 3; col++) {
+      for (int row = 0; row < 3; row++) {
+        float x = crop.left + crop.width() * col / 2, y = crop.top + crop.height() * row / 2;
+        boolean centre = col == 1 && row == 1;
+        float half = (centre ? 6 : 3.5f) * density;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(0xffffffff);
+        if (centre) canvas.drawCircle(x, y, half, paint);
+        else canvas.drawRect(x - half, y - half, x + half, y + half, paint);
+        paint.setColor(0xff172926);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(density);
+        if (centre) {
+          canvas.drawCircle(x, y, half, paint);
+          canvas.drawLine(x - 4 * density, y, x + 4 * density, y, paint);
+          canvas.drawLine(x, y - 4 * density, x, y + 4 * density, paint);
+        } else canvas.drawRect(x - half, y - half, x + half, y + half, paint);
+      }
+    }
+    if (isFocused()) {
+      paint.setColor(0xff325e50);
+      paint.setStrokeWidth(3 * density);
+      canvas.drawRect(sheet, paint);
+    }
   }
 
   @Override
@@ -74,29 +103,39 @@ final class RegionPreview extends View {
     switch (event.getActionMasked()) {
       case MotionEvent.ACTION_DOWN:
         if (!sheet.contains(x, y)) return false;
-        downX = x;
-        downY = y;
+        downX = (x - sheet.left) / sheet.width();
+        downY = (y - sheet.top) / sheet.height();
+        original = bounds == null ? new float[4] : bounds.clone();
         tracking = true;
+        moved = false;
         getParent().requestDisallowInterceptTouchEvent(true);
         return true;
       case MotionEvent.ACTION_MOVE:
       case MotionEvent.ACTION_UP:
         if (!tracking) return false;
-        if (Math.abs(x - downX) >= slop && Math.abs(y - downY) >= slop) {
-          x = Math.max(sheet.left, Math.min(sheet.right, x));
-          y = Math.max(sheet.top, Math.min(sheet.bottom, y));
-          draft =
-              new float[] {
-                (Math.min(x, downX) - sheet.left) / sheet.width(),
-                (Math.min(y, downY) - sheet.top) / sheet.height(),
-                (Math.max(x, downX) - sheet.left) / sheet.width(),
-                (Math.max(y, downY) - sheet.top) / sheet.height()
-              };
-          // A single update keeps the text cursor stable while the user is dragging.
-          if (event.getActionMasked() == MotionEvent.ACTION_UP) changed.accept(draft);
+        float toX = (x - sheet.left) / sheet.width(), toY = (y - sheet.top) / sheet.height();
+        if (moved
+            || Math.abs(toX - downX) * sheet.width() >= slop
+            || Math.abs(toY - downY) * sheet.height() >= slop) {
+          Native.adjustCrop(
+              original,
+              downX,
+              downY,
+              toX,
+              toY,
+              12 * density / sheet.width(),
+              12 * density / sheet.height(),
+              draft);
+          moved = true;
+          if (event.getActionMasked() == MotionEvent.ACTION_UP
+              && draft[0] < draft[2]
+              && draft[1] < draft[3]) changed.accept(draft);
           invalidate();
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_UP) end();
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+          if (!moved) performClick();
+          end();
+        }
         return true;
       case MotionEvent.ACTION_CANCEL:
         end();
@@ -106,9 +145,67 @@ final class RegionPreview extends View {
     }
   }
 
+  @Override
+  public boolean performClick() {
+    super.performClick();
+    keyboard = !keyboard;
+    String help =
+        keyboard
+            ? "Arrow keys move the crop. Shift and arrows resize it. Press Enter to finish."
+            : "Crop preview. Press Enter to adjust with the arrow keys.";
+    setContentDescription(help);
+    announceForAccessibility(help);
+    return true;
+  }
+
+  @Override
+  public boolean onKeyDown(int key, KeyEvent event) {
+    if (key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_DPAD_CENTER) {
+      if (event.getRepeatCount() == 0) performClick();
+      return true;
+    }
+    if (keyboard && bounds != null && !event.isCtrlPressed() && !event.isAltPressed()) {
+      float dx = 0, dy = 0;
+      switch (key) {
+        case KeyEvent.KEYCODE_DPAD_LEFT:
+          dx = -.01f;
+          break;
+        case KeyEvent.KEYCODE_DPAD_RIGHT:
+          dx = .01f;
+          break;
+        case KeyEvent.KEYCODE_DPAD_UP:
+          dy = -.01f;
+          break;
+        case KeyEvent.KEYCODE_DPAD_DOWN:
+          dy = .01f;
+          break;
+        default:
+          return super.onKeyDown(key, event);
+      }
+      boolean size = event.isShiftPressed();
+      float x = size ? bounds[2] : (bounds[0] + bounds[2]) * .5f;
+      float y = size ? bounds[3] : (bounds[1] + bounds[3]) * .5f;
+      Native.adjustCrop(bounds, x, y, x + dx, y + dy, .000001f, .000001f, draft);
+      changed.accept(draft);
+      return true;
+    }
+    return super.onKeyDown(key, event);
+  }
+
+  @Override
+  protected void onFocusChanged(boolean focused, int direction, Rect previous) {
+    super.onFocusChanged(focused, direction, previous);
+    if (!focused) {
+      keyboard = false;
+      setContentDescription("Crop preview. Press Enter to adjust with the arrow keys.");
+    }
+    invalidate();
+  }
+
   private void end() {
     tracking = false;
-    draft = null;
+    moved = false;
+    original = null;
     invalidate();
     getParent().requestDisallowInterceptTouchEvent(false);
   }

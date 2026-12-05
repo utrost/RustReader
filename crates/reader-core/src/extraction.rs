@@ -1,3 +1,4 @@
+pub mod crop;
 pub mod quote;
 use crate::{Epub, Result};
 use std::{io::Write, sync::Arc};

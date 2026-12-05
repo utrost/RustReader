@@ -864,6 +864,33 @@ pub extern "system" fn Java_org_rustreader_app_Native_imageSizes(
 
 /// An empty destination requests the embedded text. Image output stays in the app cache.
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_adjustCrop(
+    mut env: JNIEnv,
+    _: JClass,
+    original: jni::objects::JFloatArray,
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    radius_x: f32,
+    radius_y: f32,
+    result: jni::objects::JFloatArray,
+) {
+    use reader_core::extraction::crop;
+    let update = (|| {
+        let mut b = [0.; 4];
+        env.get_float_array_region(&original, 0, &mut b)
+            .map_err(|e| e.to_string())?;
+        let from = [from_x, from_y];
+        let grip = crop::hit(b, from, [radius_x, radius_y]);
+        let bounds = crop::adjust(b, from, [to_x, to_y], grip);
+        env.set_float_array_region(&result, 0, &bounds)
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, update);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
     mut env: JNIEnv,
     _: JClass,

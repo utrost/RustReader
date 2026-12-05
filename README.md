@@ -66,7 +66,7 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 
-**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. Find refreshes when recognition finishes. Tap **Extract** to draw a PDF crop and copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
+**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
 
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 

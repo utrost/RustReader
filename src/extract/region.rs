@@ -22,7 +22,7 @@ pub(super) struct Region {
     texture: Option<egui::TextureHandle>,
     bounds: [f32; 4],
     resolution: u16,
-    anchor: Option<[f32; 2]>,
+    drag: Option<super::region_preview::Drag>,
     job: Option<Receiver<Result<Output>>>,
 }
 pub(super) enum Event {
@@ -52,7 +52,7 @@ impl Region {
             texture: None,
             bounds: bounds.map(|v| v * 100.),
             resolution: 2048,
-            anchor: None,
+            drag: None,
             job: None,
         }
     }
@@ -74,45 +74,12 @@ impl Region {
         let mut close = false;
         let mut draw = false;
         let modal = egui::Modal::new("pdf-region".into()).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() * 0.82).min(520.));
             ui.heading(format!("Select region · Page {}", self.page + 1));
             if let Some(texture) = &self.texture {
-                let size = texture.size_vec2();
-                let screen = ctx.screen_rect().size();
-                let scale = (screen.x * 0.72 / size.x)
-                    .min(screen.y * 0.48 / size.y)
-                    .min(1.0);
-                let response = ui.add(
-                    egui::Image::new(texture)
-                        .fit_to_exact_size(size * scale)
-                        .sense(egui::Sense::drag()),
-                );
-                let rect = response.rect;
-                let unit = |pos: egui::Pos2| {
-                    let p = (pos - rect.min) / rect.size();
-                    [p.x.clamp(0., 1.) * 100., p.y.clamp(0., 1.) * 100.]
-                };
-                if response.drag_started() {
-                    self.anchor = ui.input(|i| i.pointer.press_origin()).map(unit);
-                }
-                if let Some((a, b)) = self.anchor.zip(response.interact_pointer_pos().map(unit)) {
-                    self.bounds = [
-                        a[0].min(b[0]),
-                        a[1].min(b[1]),
-                        a[0].max(b[0]),
-                        a[1].max(b[1]),
-                    ];
-                }
-                if response.drag_stopped() {
-                    self.anchor = None;
-                }
-                let point = |x, y| rect.min + rect.size() * egui::vec2(x / 100., y / 100.);
-                let [l, t, r, b] = self.bounds;
-                ui.painter().rect_stroke(
-                    egui::Rect::from_two_pos(point(l, t), point(r, b)),
-                    0.,
-                    (2., egui::Color32::from_rgb(32, 132, 224)),
-                    egui::StrokeKind::Inside,
-                );
+                ui.vertical_centered(|ui| {
+                    super::region_preview::show(ui, texture, &mut self.bounds, &mut self.drag)
+                });
             } else {
                 ui.spinner();
             }
@@ -122,9 +89,11 @@ impl Region {
                     .iter_mut()
                     .zip(["Left", "Top", "Right", "Bottom"])
                 {
-                    let caption = ui.label(label);
-                    ui.add(egui::DragValue::new(value).range(0.0..=100.0).suffix("%"))
-                        .labelled_by(caption.id);
+                    ui.horizontal(|ui| {
+                        let caption = ui.label(label);
+                        ui.add(egui::DragValue::new(value).range(0.0..=100.0).suffix("%"))
+                            .labelled_by(caption.id);
+                    });
                 }
             });
             ui.horizontal_wrapped(|ui| {

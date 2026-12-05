@@ -7,6 +7,16 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
+  static native void adjustCrop(
+      float[] original,
+      float fromX,
+      float fromY,
+      float toX,
+      float toY,
+      float radiusX,
+      float radiusY,
+      float[] result);
+
   static native long openPdf(int fd, String library, String identity, String cache)
       throws IOException;
 

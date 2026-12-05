@@ -68,6 +68,9 @@ final class PdfRegion {
               Math.round(320 * activity.getResources().getDisplayMetrics().density),
               Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.30f));
       form.addView(preview, 0, new LinearLayout.LayoutParams(-1, height));
+      TextView guidance = new TextView(activity);
+      guidance.setText("Drag to select. Move the center handle or resize from an edge.");
+      form.addView(guidance, 1);
       android.text.TextWatcher watcher =
           new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence value, int start, int count, int after) {}

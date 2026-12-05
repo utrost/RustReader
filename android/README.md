@@ -148,6 +148,8 @@ The separate device benchmark kit includes a clipboard recipient. Copy a PDF reg
 adb shell am start -n org.rustreader.benchmark/org.rustreader.app.PasteImage
 ```
 
+In the PDF crop preview, drag to draw a new rectangle, move its center handle or resize from any edge or corner. With a hardware keyboard, Tab to the preview and press Enter. Arrow keys move the crop by one percentage point and Shift+arrows resize it. The four percentage fields remain available for exact bounds.
+
 Open **Extract content → Recognize scanned pages**, choose the physical page range and select English, German or both. The current page is selected initially. **Keep reading** lets recognition continue while the book is open. Find highlights the recognized words, and saved pages remain searchable after a process restart for the same file revision. Closing the document cancels the job. The app copies the chosen language model to private storage on first use. For a page with a selectable header and a scanned body, turn on **Use OCR on pages with embedded text**. Find, selection and text export use the recognized words on that page. Switch back from **Extract → Use embedded text for this page**. Both text sources stay available when you reopen the same PDF.
 
 The build downloads and checksums Tesseract4Android 4.9.0 and the two fast language models. Runtime OCR works offline. The APK includes the OCR component licenses under `assets/notices`. [OCR engine](https://github.com/adaptech-cz/Tesseract4Android) · [Language models](https://github.com/tesseract-ocr/tessdata_fast)
