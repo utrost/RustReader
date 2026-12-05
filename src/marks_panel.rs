@@ -280,7 +280,7 @@ impl Panel {
             .anchor(egui::Align2::CENTER_BOTTOM, [0., -48.])
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy").clicked()
                             || (!ctx.wants_keyboard_input()
                                 && ctx.input(|i| {
@@ -289,6 +289,13 @@ impl Panel {
                         {
                             r.copy_passage(ctx, &mark, with_source);
                             dismiss = true;
+                        }
+                        if ui
+                            .button("Find in book")
+                            .on_hover_text("Ctrl/Cmd+F")
+                            .clicked()
+                        {
+                            dismiss |= r.find_selection(&mark.quote);
                         }
                         if ui.button("Highlight").clicked() {
                             dismiss |= self.annotate(r, mark.clone(), false);

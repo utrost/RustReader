@@ -69,6 +69,21 @@ fn snippet_row(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_selectedPhrase(
+    mut env: JNIEnv,
+    _: JClass,
+    input: JString,
+) -> jstring {
+    let result = (|| {
+        let quote: String = env.get_string(&input).map_err(|e| e.to_string())?.into();
+        let phrase = reader_core::search::selected_phrase(&quote)?;
+        env.new_string(phrase)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_checkSearch(
     mut env: JNIEnv,
     _: JClass,

@@ -63,6 +63,8 @@ final class ReadingPage extends View {
 
     void copy(int start, int end, String quote);
 
+    default void findSelection(String text) {}
+
     default String extendAction() {
       return null;
     }
@@ -274,6 +276,7 @@ final class ReadingPage extends View {
           listener.extendAction(),
           (choice, a, b, quote) -> {
             if (choice == PageActions.Action.COPY) listener.copy(base + a, base + b, quote);
+            else if (choice == PageActions.Action.FIND) listener.findSelection(quote);
             else if (choice == PageActions.Action.EXTEND) listener.extend(base + a, base + b);
             else listener.annotate(base + a, quote, choice == PageActions.Action.NOTE);
           });
@@ -293,6 +296,10 @@ final class ReadingPage extends View {
   String selectedText(int start, int end) {
     int base = chapter.blocks[block];
     return chapter.text.subSequence(base + flow.source(start), base + flow.source(end)).toString();
+  }
+
+  void findSelection(String quote) {
+    listener.findSelection(quote);
   }
 
   String extendAction() {

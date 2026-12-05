@@ -3,6 +3,25 @@ use crate::search_text::SearchText;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 
+const MAX_QUERY: usize = 8192;
+
+/// Convert a book selection into an editable, literal single-line Find query.
+pub fn selected_phrase(text: &str) -> crate::Result<String> {
+    if text.len() > MAX_QUERY {
+        return Err("Select a shorter phrase (up to 8 KiB) to search.".into());
+    }
+    let source = SearchText::literal(text, false);
+    let query = source
+        .as_str()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if query.is_empty() {
+        return Err("Select a word or phrase to search.".into());
+    }
+    Ok(query)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub regex: bool,
@@ -29,7 +48,7 @@ impl SearchQuery {
     }
 
     pub fn with_options(input: &str, options: Options) -> crate::Result<Self> {
-        if input.len() > 8192 {
+        if input.len() > MAX_QUERY {
             return Err("Search text exceeds 8 KiB".into());
         }
         let keep_hyphens = !options.regex && input.contains(['-', '‐', '\u{ad}', '\x02']);
@@ -204,6 +223,20 @@ mod tests {
             .ranges(text, 0)
             .map(|r| &text[r])
             .collect()
+    }
+    #[test]
+    fn selected_phrases_find_the_source_across_wrapped_words_and_punctuation() {
+        let source = "Das Wörter-\r\nbuch für C++\n und e-books.";
+        let query = selected_phrase(source).unwrap();
+        assert_eq!(query, "Das Wörterbuch für C++ und e-books.");
+        assert_eq!(
+            SearchQuery::new(&query, false)
+                .unwrap()
+                .ranges(source, 0)
+                .next(),
+            Some(0..source.len())
+        );
+        assert!(selected_phrase(" \n ").is_err());
     }
     #[test]
     fn literal_phrases_and_broken_words_return_original_utf8_ranges() {

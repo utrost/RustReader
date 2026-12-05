@@ -62,7 +62,7 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 ## Development preview
 
-**Find** searches as you type. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
+**Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 

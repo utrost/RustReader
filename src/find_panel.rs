@@ -32,6 +32,14 @@ impl Panel {
             ..Default::default()
         };
     }
+    pub fn find_phrase(&mut self, phrase: String) {
+        *self = Self {
+            open: true,
+            query: phrase,
+            search_due: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+    }
     pub fn pause(&self, hidden: bool) {
         if let Some(search) = &self.search {
             search.pause(!self.open || hidden);

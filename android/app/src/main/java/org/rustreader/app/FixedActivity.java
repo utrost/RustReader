@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.widget.*;
 import java.util.concurrent.*;
 
@@ -563,19 +564,38 @@ public final class FixedActivity extends Activity
       int page, String quote, org.json.JSONArray bounds, org.json.JSONArray facing) {
     if (page < position.start() || page >= position.end()) return;
     view.showSelection(page, bounds, facing);
-    new AlertDialog.Builder(this)
-        .setTitle("Selected PDF text")
-        .setMessage(quote)
-        .setPositiveButton(
-            "Copy", (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing))
-        .setNegativeButton(
-            "Highlight",
-            (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing))
-        .setNeutralButton(
-            "Add note",
-            (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing))
-        .setOnDismissListener(d -> view.clearMatch())
-        .show();
+    Button find = new Button(this);
+    find.setText("Find in book");
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Selected PDF text")
+            .setMessage(quote)
+            .setView(find)
+            .setPositiveButton(
+                "Copy",
+                (d, w) -> applySelection(page, PageActions.Action.COPY, quote, bounds, facing))
+            .setNegativeButton(
+                "Highlight",
+                (d, w) -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing))
+            .setNeutralButton(
+                "Add note",
+                (d, w) -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing))
+            .setOnDismissListener(d -> view.clearMatch())
+            .create();
+    Runnable search =
+        () -> {
+          dialog.dismiss();
+          if (tools != null) tools.findSelection(quote);
+        };
+    find.setOnClickListener(v -> search.run());
+    dialog.setOnKeyListener(
+        (d, key, event) -> {
+          if (key != KeyEvent.KEYCODE_F || !event.isCtrlPressed()) return false;
+          if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+            search.run();
+          return true;
+        });
+    dialog.show();
   }
 
   ReadingWindow readerWindow() {

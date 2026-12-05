@@ -597,6 +597,11 @@ public final class ReaderActivity extends Activity
     load(last[0], last[1], last[2], 0);
   }
 
+  @Override
+  public void findSelection(String quote) {
+    if (book != 0 && search.seed(this, quote)) findInBook();
+  }
+
   private void findInBook() {
     stepSearch(0);
   }

@@ -115,6 +115,10 @@ final class PdfTools implements Closeable {
                   actions.text(
                       text,
                       (choice, a, b, quote) -> {
+                        if (choice == PageActions.Action.FIND) {
+                          findSelection(quote);
+                          return;
+                        }
                         if (choice == PageActions.Action.COPY) {
                           activity.applySelection(page, choice, quote, null);
                           return;
@@ -178,6 +182,10 @@ final class PdfTools implements Closeable {
             post(token, () -> message(e));
           }
         });
+  }
+
+  void findSelection(String quote) {
+    if (search.seed(activity, quote)) activity.findText();
   }
 
   void find(int count, int pageAtStart, int direction) {

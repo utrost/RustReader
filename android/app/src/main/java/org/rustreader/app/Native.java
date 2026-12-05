@@ -99,6 +99,8 @@ final class Native {
       long book, int page, float x, float y, int endPage, float endX, float endY)
       throws IOException;
 
+  static native String selectedPhrase(String text) throws IOException;
+
   static native void checkSearch(String term, int flags) throws IOException;
 
   static native String searchBatch(

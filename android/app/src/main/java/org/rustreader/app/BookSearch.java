@@ -96,6 +96,25 @@ final class BookSearch {
     }
   }
 
+  private boolean fromSelection;
+
+  boolean seed(Activity activity, String quote) {
+    try {
+      draft = Native.selectedPhrase(quote);
+      regex = false;
+      matchCase = false;
+      wholeWords = false;
+      scope = null;
+      results = null;
+      visit++;
+      fromSelection = true;
+      return true;
+    } catch (IOException e) {
+      Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
+      return false;
+    }
+  }
+
   void invalidate() {
     visit++;
     results = null;
@@ -369,7 +388,13 @@ final class BookSearch {
         if (results.selected >= 0) list.setSelection(results.selected);
         if (direction > 0 && results.hits.size() >= results.limit) more();
         else resume();
-      } else changed();
+      } else {
+        changed();
+        if (fromSelection) {
+          fromSelection = false;
+          submit();
+        }
+      }
     }
 
     private void labelOptions(Button button) {

@@ -206,6 +206,7 @@ impl PageActions {
                             r.copy_passage(ctx, &mark, with_source);
                             true
                         }
+                        Action::Find => r.find_selection(quote),
                         Action::Highlight | Action::Note => {
                             let note = action == Action::Note;
                             if let Some(ocr) = &content.ocr {
@@ -284,6 +285,7 @@ impl PageActions {
 #[derive(PartialEq, Debug)]
 enum Action {
     Copy,
+    Find,
     Highlight,
     Note,
 }
@@ -313,6 +315,8 @@ fn select_text(
         egui::TextEdit::store_state(&ctx, id, Default::default());
         ctx.memory_mut(|m| m.request_focus(id));
     }
+    let find =
+        annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
     let highlight =
         annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::H));
     let note = annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::N));
@@ -362,9 +366,18 @@ fn select_text(
     let enabled = !text[selection.clone()].trim().is_empty();
     let mut action = None;
     ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Copy").clicked() || copy {
                 action = Some(Action::Copy);
+            }
+            if annotations
+                && (ui
+                    .button("Find in book")
+                    .on_hover_text("Ctrl/Cmd+F")
+                    .clicked()
+                    || find)
+            {
+                action = Some(Action::Find);
             }
             if annotations && (ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight)
             {

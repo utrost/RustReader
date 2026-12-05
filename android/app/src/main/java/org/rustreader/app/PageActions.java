@@ -13,7 +13,8 @@ final class PageActions {
     COPY,
     HIGHLIGHT,
     NOTE,
-    EXTEND
+    EXTEND,
+    FIND
   }
 
   interface SelectionAction {
@@ -64,7 +65,7 @@ final class PageActions {
                 (notice == null ? "" : notice + "\n\n")
                     + (annotations
                         ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight"
-                              + " and Alt+N to add a note."
+                            + " and Alt+N to add a note."
                         : "Select across the boundary with the handles or Shift+arrows."))
             .setPositiveButton("Copy", null)
             .setNegativeButton(annotations ? "Highlight" : "Cancel", null)
@@ -93,14 +94,15 @@ final class PageActions {
     field.setMaxLines(12);
     field.setShowSoftInputOnFocus(false);
     field.setContentDescription("Page text. Use Shift and arrow keys to select.");
-    if (extend != null) {
+    if (annotations) {
       android.widget.LinearLayout fields = new android.widget.LinearLayout(activity);
       fields.setOrientation(android.widget.LinearLayout.VERTICAL);
       fields.addView(field, new android.widget.LinearLayout.LayoutParams(-1, -2, 1));
-      android.widget.Button more = new android.widget.Button(activity);
-      more.setText(extend);
-      more.setOnClickListener(v -> submit(dialog, field, text, action, Action.EXTEND));
-      fields.addView(more);
+      android.widget.LinearLayout actions = new android.widget.LinearLayout(activity);
+      fields.addView(actions);
+      if (extend != null)
+        actionButton(actions, extend, () -> submit(dialog, field, text, action, Action.EXTEND));
+      actionButton(actions, "Find in book", () -> submit(dialog, field, text, action, Action.FIND));
       dialog.setView(fields);
     } else dialog.setView(field);
     dialog.setOnShowListener(
@@ -123,6 +125,8 @@ final class PageActions {
         (d, key, event) -> {
           Action choice;
           if (key == KeyEvent.KEYCODE_C && event.isCtrlPressed()) choice = Action.COPY;
+          else if (annotations && key == KeyEvent.KEYCODE_F && event.isCtrlPressed())
+            choice = Action.FIND;
           else if (annotations && key == KeyEvent.KEYCODE_H && event.isAltPressed())
             choice = Action.HIGHLIGHT;
           else if (annotations && key == KeyEvent.KEYCODE_N && event.isAltPressed())
@@ -133,6 +137,13 @@ final class PageActions {
           return true;
         });
     dialog.show();
+  }
+
+  private void actionButton(android.widget.LinearLayout row, String label, Runnable action) {
+    android.widget.Button button = new android.widget.Button(activity);
+    button.setText(label);
+    button.setOnClickListener(v -> action.run());
+    row.addView(button);
   }
 
   private void submit(

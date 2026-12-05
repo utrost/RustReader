@@ -136,6 +136,7 @@ struct ReturnPlace {
 struct Reader {
     search_cache: Option<search_cache::SearchCache>,
     metadata_editor: metadata_editor::Editor,
+    find_phrase: Option<String>,
     path: PathBuf,
     doc: Document,
     title: String,
@@ -166,6 +167,19 @@ struct Reader {
     warning: String,
 }
 impl Reader {
+    fn find_selection(&mut self, quote: &str) -> bool {
+        match reader_core::search::selected_phrase(quote) {
+            Ok(phrase) => {
+                self.find_phrase = Some(phrase);
+                true
+            }
+            Err(e) => {
+                self.warning = e;
+                false
+            }
+        }
+    }
+
     fn open(path: &Path) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let dirs = ProjectDirs::from("", "RustReader", "RustReader")
@@ -234,6 +248,7 @@ impl Reader {
         extract.ocr_pages = reader_core::ocr::Pages::new(search_cache.as_ref());
         let mut r = Self {
             search_cache,
+            find_phrase: None,
             metadata_editor: Default::default(),
             path,
             doc,
@@ -947,6 +962,29 @@ impl eframe::App for App {
         }
         let mut focus_find =
             searchable && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
+        if searchable {
+            if let Some(r) = &mut self.reader {
+                if focus_find && r.find_phrase.is_none() {
+                    let quote = r
+                        .selection
+                        .as_ref()
+                        .and_then(|range| r.chapter.text.get(range.clone()))
+                        .or_else(|| r.fixed.selected.as_ref().map(|mark| mark.quote.as_str()));
+                    if let Some(quote) = quote.filter(|s| !s.trim().is_empty()) {
+                        match reader_core::search::selected_phrase(quote) {
+                            Ok(phrase) => r.find_phrase = Some(phrase),
+                            Err(e) => r.warning = e,
+                        }
+                    }
+                }
+                if let Some(phrase) = r.find_phrase.take() {
+                    r.selection = None;
+                    r.fixed.selected = None;
+                    self.find.find_phrase(phrase);
+                    focus_find = true;
+                }
+            }
+        }
         let step = searchable
             .then(|| {
                 ctx.input_mut(|i| {
