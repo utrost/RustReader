@@ -59,6 +59,26 @@ fn load(path: &Path) -> Result<Draft> {
         isbn_locked,
     })
 }
+fn replace_book(temp: tempfile::NamedTempFile, destination: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        // The reader can still have the previous revision open. Rust's Windows rename
+        // uses FileRenameInfoEx when MoveFileExW cannot replace an open destination.
+        let path = temp
+            .into_temp_path()
+            .keep()
+            .map_err(|e| e.error.to_string())?;
+        if let Err(e) = std::fs::rename(&path, destination) {
+            let _ = std::fs::remove_file(path);
+            return Err(format!("Could not replace the open book: {e}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    temp.persist(destination)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
 fn write_copy(
     source: &Path,
     dest: &Path,
@@ -111,7 +131,8 @@ fn write_copy(
         let new_id = crate::file_state::identity(tmp.as_file()).map_err(|e| e.to_string())?;
         crate::file_state::update_identity(source, state, &stamp.id, &new_id)
             .map_err(|e| e.to_string())?;
-        tmp.persist(dest).map_err(|e| e.to_string())?;
+        drop(now);
+        replace_book(tmp, dest)?;
     } else {
         tmp.persist_noclobber(dest)
             .map_err(|e| format!("Could not create {}: {}", dest.display(), e.error))?;
@@ -365,10 +386,12 @@ mod tests {
         let draft = load(&a).unwrap();
         crate::file_state::rename(&a, &b, &state, &draft.revision.id).unwrap();
         let d = load(&b).unwrap();
+        let open_reader = File::open(&b).unwrap();
         let mut new = d.old.clone();
         new[editing::TITLE] = "Another title".into();
         write_copy(&b, &b, &d.old, &new, &d.revision, Some(&state)).unwrap();
         assert_eq!(read(&b).unwrap(), new);
+        assert_eq!(editing::read_epub(open_reader).unwrap(), d.old);
         assert_eq!(crate::file_state::position(&positions, &b), state);
         assert!(write_copy(&b, &b, &d.old, &new, &d.revision, Some(&state)).is_err());
     }

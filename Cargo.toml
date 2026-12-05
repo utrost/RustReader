@@ -24,6 +24,7 @@ rustix = { version = "1", features = ["fs"] }
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu"] }
 # Enable Direct3D, including the system software adapter on remote desktops.
 wgpu = { version = "24", default-features = false, features = ["dx12"] }

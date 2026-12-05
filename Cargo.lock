@@ -2686,6 +2686,7 @@ dependencies = [
  "tinyfiledialogs",
  "turbojpeg",
  "wgpu",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
