@@ -169,14 +169,16 @@ public final class FixedActivity extends Activity
                         break;
                       case "Extract content":
                         int first = position.start(), end = position.end();
-                        if (end == first + 1) tools.extract(first, position.count, document.name, export);
+                        if (end == first + 1)
+                          tools.extract(first, position.count, document.name, export);
                         else
                           new AlertDialog.Builder(this)
                               .setTitle("Extract from page")
                               .setItems(
                                   new String[] {"Page " + (first + 1), "Page " + (first + 2)},
                                   (dialog2, index) ->
-                                      tools.extract(first + index, position.count, document.name, export))
+                                      tools.extract(
+                                          first + index, position.count, document.name, export))
                               .show();
                         break;
                       case "Find in PDF":
@@ -323,7 +325,7 @@ public final class FixedActivity extends Activity
       startActivity(
           new Intent(this, ReaderActivity.class)
               .setData(selected)
-              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+              .addFlags(DocumentAccess.grantedFlags(this, selected)));
     }
   }
 
@@ -581,8 +583,8 @@ public final class FixedActivity extends Activity
   }
 
   @Override
-  public void selectRegion(int page,float[] bounds) {
-    if (tools != null) tools.region(page,bounds,document.name,export,this::drawRegion);
+  public void selectRegion(int page, float[] bounds) {
+    if (tools != null) tools.region(page, bounds, document.name, export, this::drawRegion);
   }
 
   void offerSelection(int page, String quote, org.json.JSONArray bounds) {
@@ -602,9 +604,24 @@ public final class FixedActivity extends Activity
         .show();
   }
 
-  ReadingWindow readerWindow(){return window;}
+  ReadingWindow readerWindow() {
+    return window;
+  }
 
-  void editMetadata() { MetadataEditor.open(this,worker,getIntent().getData(),true,export); }
+  void editMetadata() {
+    Uri before = getIntent().getData();
+    MetadataEditor.open(
+        this,
+        worker,
+        before,
+        true,
+        export,
+        (updated, name) -> {
+          if (!before.equals(getIntent().getData()) || document == null) return;
+          setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
+          document.name = name;
+        });
+  }
 
   void saveMetadata() {
     export.metadata(worker, getIntent().getData(), document.name, true);

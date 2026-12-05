@@ -769,8 +769,6 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "otf-pdf-syntax"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "004e2604702267684bc4d74d9437619403ee5934cddc29aa25da5c7f2c4d5660"
 dependencies = [
  "aes",
  "cbc",

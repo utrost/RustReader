@@ -5,6 +5,7 @@ mod bookmarks;
 mod comic;
 mod epub_flow;
 mod extract;
+mod file_state;
 mod fixed;
 mod illustrations;
 mod keyboard;
@@ -31,7 +32,6 @@ use reader_core::comic::Comic;
 use reader_core::{Chapter, Epub};
 use search::Search;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::ops::Range;
 use std::{
     fs,
@@ -165,13 +165,9 @@ struct Reader {
 impl Reader {
     fn open(path: &Path) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
-        let hash = Sha256::digest(path.as_os_str().as_encoded_bytes());
         let dirs = ProjectDirs::from("", "RustReader", "RustReader")
             .ok_or("Could not locate application data folder")?;
-        let statefile = dirs
-            .data_local_dir()
-            .join("positions")
-            .join(format!("{hash:x}.json"));
+        let statefile = file_state::position(&dirs.data_local_dir().join("positions"), &path);
         let saved: Option<Position> = fs::read(&statefile)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -748,6 +744,7 @@ struct App {
     query: String,
     regex_mode: bool,
     search_error: String,
+    search_due: Option<std::time::Instant>,
     pattern: Option<reader_core::search::SearchQuery>,
     selected_match: Option<(usize, usize)>,
     search: Option<Search>,
@@ -815,6 +812,7 @@ impl App {
                 self.selected_match = None;
                 self.pattern = None;
                 self.search = None;
+                self.search_due = None;
                 self.query.clear();
                 self.search_error.clear();
                 self.details_filter.clear();
@@ -927,6 +925,7 @@ impl eframe::App for App {
             .flatten();
         if focus_find || step.is_some() {
             self.find = true;
+            self.contents = false;
             focus_find |= self.hits.is_empty();
         }
         if !busy
@@ -956,7 +955,13 @@ impl eframe::App for App {
                 .is_some_and(|r| r.illustrations.expanded.is_some())
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            if self.marks_panel.editing() {
+            if let Some(reader) = self
+                .reader
+                .as_mut()
+                .filter(|r| r.fixed.draw_region || r.fixed.select_text)
+            {
+                reader.fixed.cancel_selection();
+            } else if self.marks_panel.editing() {
                 self.marks_panel.close_editor();
             } else if self.focus_mode {
                 self.focus_mode = false;
@@ -985,175 +990,220 @@ impl eframe::App for App {
         }
         let mut open = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if !self.focus_mode {
-            egui::TopBottomPanel::top("bar").show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let open_button = ui.button("Open…");
-                    if focus_toolbar {
-                        open_button.request_focus();
-                    }
-                    if open_button.clicked() || open_shortcut {
-                        open = tinyfiledialogs::open_file_dialog(
-                            "Open book",
-                            "",
-                            Some((
-                                &[
-                                    "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR",
-                                    "*.cbz", "*.CBZ",
-                                ],
-                                "Books",
-                            )),
-                        )
-                        .map(PathBuf::from)
-                    }
-                    if ui.button("Options").clicked() {
-                        self.options_open = true;
-                    }
-                    if let Some(r) = &mut self.reader {
-                        if !matches!(r.doc, Document::Comic(_))
-                            && (ui
-                                .button("Page actions")
-                                .on_hover_text(
-                                    "Select text, follow links or open illustrations (F7)",
-                                )
-                                .clicked()
-                                || page_shortcut)
-                        {
-                            self.page_actions = Some(page_actions::PageActions::open(r, ctx));
+            let frame = egui::Frame::side_top_panel(&ctx.style())
+                .inner_margin(egui::Margin::symmetric(10, 5));
+            egui::TopBottomPanel::top("bar")
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let open_button = ui.button("Open…");
+                        if focus_toolbar {
+                            open_button.request_focus();
                         }
-                        if !r.back.is_empty()
-                            && ui
-                                .button("↩ Back")
-                                .on_hover_text("Back to reading position (Alt+Left)")
-                                .clicked()
-                        {
-                            r.back(ctx);
+                        if open_button.clicked() || open_shortcut {
+                            open = tinyfiledialogs::open_file_dialog(
+                                "Open book",
+                                "",
+                                Some((
+                                    &[
+                                        "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR",
+                                        "*.cbz", "*.CBZ",
+                                    ],
+                                    "Books",
+                                )),
+                            )
+                            .map(PathBuf::from)
                         }
-                        if matches!(r.doc, Document::Epub(_)) {
-                            ui.toggle_value(&mut self.contents, "Contents");
-
-                            ui.menu_button("Aa", |ui| r.appearance(ui));
-                        } else {
-                            ui.menu_button("View", |ui| {
-                                r.layout_options(ui);
-                                ui.collapsing("Appearance", |ui| r.appearance(ui));
-                                if ui.button("Page thumbnails").clicked() {
-                                    r.previews.toggle();
-                                    if r.previews.open {
+                        if let Some(r) = &mut self.reader {
+                            if !r.back.is_empty()
+                                && ui
+                                    .button("Back")
+                                    .on_hover_text("Back to reading position (Alt+Left)")
+                                    .clicked()
+                            {
+                                r.back(ctx);
+                            }
+                            let epub = matches!(r.doc, Document::Epub(_));
+                            let native_pdf =
+                                matches!(&r.doc,Document::Pdf(p) if p.engine.is_some());
+                            if epub || native_pdf {
+                                if ui.selectable_label(self.contents, "Contents").clicked() {
+                                    self.contents = !self.contents;
+                                    if self.contents {
                                         self.find = false;
                                         self.search = None;
-                                        self.contents = false;
+                                        if r.previews.open {
+                                            r.previews.toggle();
+                                        }
                                     }
-                                    ui.close_menu();
                                 }
-                            });
-                            if let Document::Pdf(p) = &mut r.doc {
-                                if p.engine.is_some() {
-                                    if ui.toggle_value(&mut self.contents, "Contents").changed()
-                                        && self.contents
-                                        && r.previews.open
-                                    {
+                            }
+                            if !matches!(r.doc, Document::Comic(_))
+                                && ui
+                                    .selectable_label(self.find, "Find")
+                                    .on_hover_text("Find in this book (Ctrl/Cmd+F)")
+                                    .clicked()
+                            {
+                                self.find = !self.find;
+                                if self.find {
+                                    self.contents = false;
+                                    if r.previews.open {
                                         r.previews.toggle();
                                     }
+                                    focus_find = true;
+                                } else {
+                                    self.search = None;
+                                }
+                            }
+                            if ui
+                                .selectable_label(self.marks_panel.open, "Bookmarks")
+                                .on_hover_text("Bookmarks, notes and highlights (Ctrl/Cmd+Shift+B)")
+                                .clicked()
+                            {
+                                self.marks_panel.toggle(r, ctx);
+                                if self.marks_panel.open {
+                                    self.details = false;
+                                }
+                            }
+                            ui.separator();
+                            if epub || native_pdf {
+                                ui.menu_button("Extract", |ui| {
+                                    if native_pdf
+                                        && ui
+                                            .selectable_label(
+                                                r.fixed.select_text,
+                                                "Select text on page",
+                                            )
+                                            .clicked()
+                                    {
+                                        let enable = !r.fixed.select_text;
+                                        r.fixed.cancel_selection();
+                                        r.fixed.select_text = enable;
+                                        ui.close_menu();
+                                    }
+                                    r.extract.menu(ui, &r.doc, &r.chapter, &r.pos);
+                                });
+                            }
+                            if ui.selectable_label(self.details, "Book details").clicked() {
+                                self.details = !self.details;
+                                if self.details {
+                                    self.marks_panel.open = false;
+                                }
+                            }
+                            if epub {
+                                ui.menu_button("Aa", |ui| r.appearance(ui));
+                            } else {
+                                ui.menu_button("View", |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (label, whole) in
+                                            [("Fit width", false), ("Fit page", true)]
+                                        {
+                                            if ui
+                                                .selectable_label(
+                                                    r.pos.fit && r.pos.fit_page == whole,
+                                                    label,
+                                                )
+                                                .clicked()
+                                            {
+                                                r.pos.fit = true;
+                                                r.pos.fit_page = whole;
+                                                r.changed();
+                                            }
+                                        }
+                                    });
+                                    let mut percent = 100.
+                                        * if r.pos.fit {
+                                            r.fixed.fitted_zoom.unwrap_or(r.pos.zoom)
+                                        } else {
+                                            r.pos.zoom
+                                        };
                                     if ui
-                                        .toggle_value(&mut r.fixed.select_text, "Select text")
-                                        .on_hover_text(
-                                            "Drag from the first to the last word on a PDF page",
+                                        .add(
+                                            egui::Slider::new(&mut percent, 25.0..=400.0)
+                                                .suffix("%")
+                                                .text("Zoom"),
                                         )
                                         .changed()
                                     {
-                                        r.fixed.selected = None;
+                                        r.pos.zoom = percent / 100.;
+                                        r.pos.fit = false;
+                                        r.changed();
                                     }
+                                    ui.separator();
+                                    if ui.checkbox(&mut r.pos.spread, "Two-page spread").changed() {
+                                        r.pos.auto_spread = false;
+                                        r.pos.scroll = [0.; 2];
+                                        r.load(ctx);
+                                        r.changed();
+                                    }
+                                    r.layout_options(ui);
+                                    if ui.button("Page thumbnails").clicked() {
+                                        r.previews.toggle();
+                                        if r.previews.open {
+                                            self.find = false;
+                                            self.search = None;
+                                            self.contents = false;
+                                        }
+                                        ui.close_menu();
+                                    }
+                                    ui.collapsing("Appearance", |ui| r.appearance(ui));
+                                });
+                            }
+                            ui.menu_button("More", |ui| {
+                                if !matches!(r.doc, Document::Comic(_))
+                                    && ui.button("Page actions").on_hover_text("F7").clicked()
+                                {
+                                    self.page_actions =
+                                        Some(page_actions::PageActions::open(r, ctx));
+                                    ui.close_menu();
                                 }
-                            }
-                            if ui
-                                .toggle_value(&mut r.pos.spread, "Two-page spread")
-                                .changed()
-                            {
-                                r.pos.auto_spread = false;
-                                r.pos.scroll = [0.; 2];
-                                r.load(ctx);
-                                r.changed()
-                            }
-                            if ui
-                                .selectable_label(r.pos.fit && !r.pos.fit_page, "Fit width")
-                                .clicked()
-                            {
-                                r.pos.fit = true;
-                                r.pos.fit_page = false;
-                                r.changed()
-                            }
-                            if ui
-                                .selectable_label(r.pos.fit && r.pos.fit_page, "Fit page")
-                                .clicked()
-                            {
-                                r.pos.fit = true;
-                                r.pos.fit_page = true;
-                                r.changed()
-                            }
-                            if ui
-                                .add(egui::Slider::new(&mut r.pos.zoom, 0.25..=4.0).text("Zoom"))
-                                .changed()
-                            {
-                                r.pos.fit = false;
-                                r.changed()
-                            }
-                        }
-                        if !matches!(r.doc, Document::Comic(_))
-                            && ui.toggle_value(&mut self.find, "Find").changed()
-                        {
-                            if self.find {
-                                if r.previews.open {
-                                    r.previews.toggle();
+                                if ui.button("Reading options").clicked() {
+                                    self.options_open = true;
+                                    ui.close_menu();
                                 }
-                                focus_find = true;
-                            } else {
-                                self.search = None;
-                            }
-                        }
-                        if matches!(r.doc, Document::Epub(_))
-                            || matches!(&r.doc,Document::Pdf(p) if p.engine.is_some())
-                        {
-                            ui.menu_button("Extract", |ui| {
-                                r.extract.menu(ui, &r.doc, &r.chapter, &r.pos)
+                                if ui
+                                    .button("Hide controls")
+                                    .on_hover_text("F9 · Esc to show controls")
+                                    .clicked()
+                                {
+                                    self.focus_mode = true;
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button("Keyboard shortcuts")
+                                    .on_hover_text("F1")
+                                    .clicked()
+                                {
+                                    self.keyboard_help = true;
+                                    ui.close_menu();
+                                }
                             });
-                        }
-                        if ui
-                            .selectable_label(self.marks_panel.open, "Bookmarks")
-                            .on_hover_text("Bookmarks, notes and highlights (Ctrl/Cmd+Shift+B)")
-                            .clicked()
-                        {
-                            self.marks_panel.toggle(r, ctx);
-                            if self.marks_panel.open {
-                                self.details = false;
+                            if page_shortcut && !matches!(r.doc, Document::Comic(_)) {
+                                self.page_actions = Some(page_actions::PageActions::open(r, ctx));
                             }
+                            if ui.available_width() > 120. {
+                                ui.separator();
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&r.title).weak())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&r.title);
+                            }
+                        } else if ui.button("Reading options").clicked() {
+                            self.options_open = true;
                         }
-                        if ui.toggle_value(&mut self.details, "Book details").changed()
-                            && self.details
-                        {
-                            self.marks_panel.open = false;
-                        }
-                        if ui
-                            .button("Hide controls")
-                            .on_hover_text("F9 · Esc to show controls")
-                            .clicked()
-                        {
-                            self.focus_mode = true;
-                        }
-                        ui.separator();
-                        ui.label(&r.title);
+                    });
+                    if let Some(opening) = &self.opening {
+                        let path = self.queued.as_ref().unwrap_or(&opening.path);
+                        ui.label(format!(
+                            "Opening {}…",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                    }
+                    if !self.error.is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, &self.error);
                     }
                 });
-                if let Some(opening) = &self.opening {
-                    let path = self.queued.as_ref().unwrap_or(&opening.path);
-                    ui.label(format!(
-                        "Opening {}…",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ));
-                }
-                if !self.error.is_empty() {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
-                }
-            });
         }
         if self.focus_mode && page_shortcut {
             if let Some(r) = &self.reader {
@@ -1212,8 +1262,14 @@ impl eframe::App for App {
         if let Document::Pdf(pdf) = &mut r.doc {
             pdf.poll_copy(ctx);
         }
-        if let Err(e) = r.metadata_editor.show(ctx, &r.path) {
-            r.warning = e;
+        match r.metadata_editor.show(ctx, &r.path, &r.statefile) {
+            Ok(Some(path)) => {
+                r.changed();
+                self.open(&path, ctx);
+                return;
+            }
+            Ok(None) => (),
+            Err(e) => r.warning = e,
         }
         if let Err(e) = r.extract.poll(ctx, &r.path, self.options.copy_with_source) {
             r.warning = e;
@@ -1289,9 +1345,18 @@ impl eframe::App for App {
         if self.details && !self.focus_mode {
             r.load_details(ctx);
             egui::SidePanel::right("details")
-                .default_width(260.)
+                .default_width(310.)
+                .width_range(190.0..=540.0)
                 .show(ctx, |ui| {
-                    ui.heading("Book details");
+                    ui.add_space(5.);
+                    ui.horizontal(|ui| {
+                        ui.heading("Book details");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Close").clicked() {
+                                self.details = false;
+                            }
+                        });
+                    });
                     if matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
                         r.extract.metadata_button(ui, &r.path);
                         r.metadata_editor.button(ui, &r.path);
@@ -1321,18 +1386,22 @@ impl eframe::App for App {
                     };
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         crate::keyboard::scroll_region(ui, "Scroll book details");
+                        let mut found = false;
                         for (k, v) in fields {
                             if !matches(k, v) {
                                 continue;
                             }
-                            ui.small(k);
+                            found = true;
+                            ui.label(egui::RichText::new(k).small().strong());
                             ui.label(v);
                             ui.add_space(8.)
                         }
                         let file = r.path.display().to_string();
                         if matches("File", &file) {
-                            ui.small("File");
+                            ui.label(egui::RichText::new("File").small().strong());
                             ui.label(file);
+                        } else if !found {
+                            ui.label("No matching fields.");
                         }
                     });
                 });
@@ -1351,25 +1420,75 @@ impl eframe::App for App {
             let mut select = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
-                    .default_width(230.)
+                    .default_width(280.)
+                    .width_range(185.0..=500.0)
                     .show(ctx, |ui| {
                         if self.find {
-                            ui.heading("Find in book");
-                            let input = ui.text_edit_singleline(&mut self.query);
+                            ui.add_space(5.);
+                            ui.horizontal(|ui| {
+                                ui.heading("Find in book");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Close").clicked() {
+                                            self.find = false;
+                                            self.search = None;
+                                            self.search_due = None;
+                                        }
+                                    },
+                                );
+                            });
+                            let input = ui.add(
+                                egui::TextEdit::singleline(&mut self.query)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Word or phrase"),
+                            );
                             if focus_find {
                                 input.request_focus();
                             }
-                            ui.checkbox(&mut self.regex_mode, "Regular expression");
+                            let toggle = ui.checkbox(&mut self.regex_mode, "Regular expression");
+                            if input.changed() || toggle.changed() {
+                                self.search = None;
+                                self.pattern = None;
+                                self.search_error.clear();
+                                self.hits.clear();
+                                self.selected_match = None;
+                                self.match_count = 0;
+                                r.fixed.clear_match();
+                                r.highlight = None;
+                                self.search_due = (!self.regex_mode
+                                    && self.query.trim().chars().take(2).count() == 2)
+                                    .then(|| {
+                                        std::time::Instant::now()
+                                            + std::time::Duration::from_millis(300)
+                                    });
+                            }
                             if self.regex_mode {
                                 ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
                             }
                             if !self.search_error.is_empty() {
                                 ui.colored_label(ui.visuals().error_fg_color, &self.search_error);
                             }
-                            if ui.button("Search").clicked()
+                            let due = self.search_due.is_some_and(|time| {
+                                let wait =
+                                    time.saturating_duration_since(std::time::Instant::now());
+                                if !wait.is_zero() {
+                                    ctx.request_repaint_after(wait);
+                                }
+                                wait.is_zero()
+                            });
+                            let submit = ui
+                                .add_enabled(
+                                    !self.query.trim().is_empty(),
+                                    egui::Button::new("Search"),
+                                )
+                                .clicked();
+                            if due
+                                || submit
                                 || (input.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                             {
+                                self.search_due = None;
                                 self.hits.clear();
                                 self.match_count = 0;
                                 self.selected_match = None;
@@ -1432,18 +1551,20 @@ impl eframe::App for App {
                                     }
                                 }
                             }
-                            if self.search.is_some() {
-                                ui.spinner();
+                            if self.search.is_some() || self.pattern.is_some() {
+                                ui.horizontal(|ui| {
+                                    if self.search.is_some() {
+                                        ui.spinner();
+                                    }
+                                    let label = match (self.match_count, self.search.is_some()) {
+                                        (0, true) => "Searching…".into(),
+                                        (0, false) => "No matches".into(),
+                                        (1, _) => "1 match".into(),
+                                        (n, _) => format!("{n} matches"),
+                                    };
+                                    ui.label(label);
+                                });
                             }
-                            ui.label(format!(
-                                "{} {}",
-                                self.match_count,
-                                if self.match_count == 1 {
-                                    "match"
-                                } else {
-                                    "matches"
-                                }
-                            ));
                             if !self.hits.is_empty() {
                                 ui.horizontal(|ui| {
                                     if ui
@@ -1667,109 +1788,108 @@ impl eframe::App for App {
             }
         }
         if !self.focus_mode {
-            egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(if r.pos.rtl {
-                            "Previous →"
-                        } else {
-                            "← Previous"
-                        })
-                        .clicked()
-                    {
-                        r.turn(false, ctx)
-                    }
-                    match &r.doc {
-                        Document::Epub(e) => {
-                            if let Some(i) = r.pos.figure {
-                                ui.label(format!(
-                                    "Illustration {} of {}",
-                                    i + 1,
-                                    r.chapter.figures.len()
-                                ));
-                            }
-                            ui.label(format!(
-                                "Chapter {} of {}   ·   Page {}",
-                                r.pos.chapter + 1,
-                                e.chapters.len(),
-                                r.pos.page + 1
-                            ));
-                            if let Some(p) = reader_core::book_percent(
-                                &r.progress,
-                                r.pos.chapter,
-                                r.pos.offset.unwrap_or(0),
-                                r.chapter.text.len(),
-                            ) {
-                                ui.label(format!("{p}% of book")).on_hover_text(
-                                    "Estimated from chapter sizes and the current passage",
-                                );
-                            }
+            let frame = egui::Frame::side_top_panel(&ctx.style())
+                .inner_margin(egui::Margin::symmetric(10, 4));
+            egui::TopBottomPanel::bottom("footer")
+                .frame(frame)
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Previous").clicked() {
+                            r.turn(false, ctx)
                         }
-                        Document::Pdf(_) | Document::Comic(_) => {
-                            let count = r.doc.page_count();
-                            let pages =
-                                visible_pages(r.pos.page, count, r.pos.spread, r.pos.pair_cover);
-                            let mut n = r.pos.page + 1;
-                            ui.label("Page");
-                            let number = ui.add(
-                                egui::DragValue::new(&mut n)
-                                    .range(1..=count)
-                                    .update_while_editing(false),
-                            );
-                            if go_to_shortcut && !printed_pages {
-                                use egui::text::{CCursor, CCursorRange};
-                                number.request_focus();
-                                let mut state =
-                                    egui::TextEdit::load_state(ctx, number.id).unwrap_or_default();
-                                state.cursor.set_char_range(Some(CCursorRange::two(
-                                    CCursor::new(0),
-                                    CCursor::new(n.to_string().len()),
-                                )));
-                                state.store(ctx, number.id);
+                        match &r.doc {
+                            Document::Epub(e) => {
+                                if let Some(i) = r.pos.figure {
+                                    ui.label(format!(
+                                        "Illustration {} of {}",
+                                        i + 1,
+                                        r.chapter.figures.len()
+                                    ));
+                                }
+                                ui.label(format!(
+                                    "Chapter {} of {}   ·   Page {}",
+                                    r.pos.chapter + 1,
+                                    e.chapters.len(),
+                                    r.pos.page + 1
+                                ));
+                                if let Some(p) = reader_core::book_percent(
+                                    &r.progress,
+                                    r.pos.chapter,
+                                    r.pos.offset.unwrap_or(0),
+                                    r.chapter.text.len(),
+                                ) {
+                                    ui.label(format!("{p}% of book")).on_hover_text(
+                                        "Estimated from chapter sizes and the current passage",
+                                    );
+                                }
                             }
-                            if number.changed() {
-                                r.jump(&Place::Page(n - 1), Vec::new(), ctx);
-                            }
-                            ui.label(if pages.len() == 2 {
-                                format!("({}–{} of {})", pages.start + 1, pages.end, count)
-                            } else {
-                                format!("of {count}")
-                            });
-                            if let Document::Pdf(pdf) = &r.doc {
-                                if let Some(engine) = &pdf.engine {
-                                    if let Some(info) = r.fixed.navigation.info(r.pos.page) {
-                                        if !info.label.is_empty()
-                                            && info.label != (r.pos.page + 1).to_string()
-                                        {
-                                            ui.label(format!("Printed {}", info.label));
+                            Document::Pdf(_) | Document::Comic(_) => {
+                                let count = r.doc.page_count();
+                                let pages = visible_pages(
+                                    r.pos.page,
+                                    count,
+                                    r.pos.spread,
+                                    r.pos.pair_cover,
+                                );
+                                let mut n = r.pos.page + 1;
+                                ui.label("Page");
+                                let number = ui.add(
+                                    egui::DragValue::new(&mut n)
+                                        .range(1..=count)
+                                        .update_while_editing(false),
+                                );
+                                if go_to_shortcut && !printed_pages {
+                                    use egui::text::{CCursor, CCursorRange};
+                                    number.request_focus();
+                                    let mut state = egui::TextEdit::load_state(ctx, number.id)
+                                        .unwrap_or_default();
+                                    state.cursor.set_char_range(Some(CCursorRange::two(
+                                        CCursor::new(0),
+                                        CCursor::new(n.to_string().len()),
+                                    )));
+                                    state.store(ctx, number.id);
+                                }
+                                if number.changed() {
+                                    r.jump(&Place::Page(n - 1), Vec::new(), ctx);
+                                }
+                                ui.label(if pages.len() == 2 {
+                                    format!("({}–{} of {})", pages.start + 1, pages.end, count)
+                                } else {
+                                    format!("of {count}")
+                                });
+                                if let Document::Pdf(pdf) = &r.doc {
+                                    if let Some(engine) = &pdf.engine {
+                                        if let Some(info) = r.fixed.navigation.info(r.pos.page) {
+                                            if !info.label.is_empty()
+                                                && info.label != (r.pos.page + 1).to_string()
+                                            {
+                                                ui.label(format!("Printed {}", info.label));
+                                            }
                                         }
+                                        if ui.button("Go to…").on_hover_text("Ctrl/Cmd+G").clicked()
+                                        {
+                                            r.fixed.navigation.open_dialog(r.pos.page);
+                                        }
+                                        r.fixed.navigation.show_dialog(ctx, engine);
                                     }
-                                    if ui.button("Go to…").on_hover_text("Ctrl/Cmd+G").clicked() {
-                                        r.fixed.navigation.open_dialog(r.pos.page);
-                                    }
-                                    r.fixed.navigation.show_dialog(ctx, engine);
                                 }
                             }
                         }
-                    }
-                    if ui
-                        .button(if r.pos.rtl { "← Next" } else { "Next →" })
-                        .clicked()
-                    {
-                        r.turn(true, ctx)
-                    }
-                    r.extract.status(ui);
-                    if r.fixed.draw_region {
-                        ui.label("Drag a rectangle on either page");
-                        if ui.button("Cancel selection").clicked() {
-                            r.fixed.cancel_selection();
+                        if ui.button("Next").clicked() {
+                            r.turn(true, ctx)
                         }
-                    }
-                    if !r.warning.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, &r.warning);
-                    }
+                        r.extract.status(ui);
+                        if r.fixed.draw_region {
+                            ui.label("Drag a rectangle on either page");
+                            if ui.button("Cancel selection").clicked() {
+                                r.fixed.cancel_selection();
+                            }
+                        }
+                        if !r.warning.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, &r.warning);
+                        }
+                    });
                 });
-            });
         }
         if self.theme != r.style().theme {
             self.theme = r.style().theme;

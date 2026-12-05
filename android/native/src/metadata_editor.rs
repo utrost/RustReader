@@ -31,12 +31,12 @@ pub extern "system" fn Java_org_rustreader_app_Native_editableFields(
 ) -> jstring {
     let result = (|| {
         let file = input(fd)?;
-        let values = if pdf != 0 {
-            reader_pdf::editing::read_pdf(file)?
+        let (values, isbn_locked) = if pdf != 0 {
+            (reader_pdf::editing::read_pdf(file)?, false)
         } else {
-            editing::read_epub(file)?
+            editing::epub_fields(file)?
         };
-        let json = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+        let json = serde_json::json!({"values":values,"isbn_locked":isbn_locked}).to_string();
         env.new_string(json)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
@@ -77,12 +77,19 @@ pub extern "system" fn Java_org_rustreader_app_Native_saveEditedBook(
         let new = fields(&mut env, new)?;
         let target: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
         let file = input(fd)?;
-        let out = File::create(target).map_err(|e| e.to_string())?;
+        let out = File::create(&target).map_err(|e| e.to_string())?;
         if pdf != 0 {
             reader_pdf::editing::write_pdf(file, out, &old, &new)
         } else {
             editing::write_epub(file, out, &old, &new)
-        }
+        }?;
+        let verified = File::open(target).map_err(|e| e.to_string())?;
+        let saved = if pdf != 0 {
+            reader_pdf::editing::read_pdf(verified)?
+        } else {
+            editing::read_epub(verified)?
+        };
+        editing::verify(&saved, &new)
     })();
     deliver(&mut env, result)
 }

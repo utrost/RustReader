@@ -6,7 +6,7 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-The desktop and Android development builds add repeat-search caching, PDF region extraction, local English/German OCR with word highlights, metadata editing into a new copy, and selection and export across page or chapter boundaries. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#development-after-030)
+The desktop and Android development builds add repeat-search caching, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
 ## Install
 
@@ -140,7 +140,7 @@ The four-book acceptance check uses the original copies identified by SHA-256 an
 
 ## Local reading state
 
-Desktop position records are small JSON files keyed by canonical file path. Each book’s bookmarks, highlights and notes live alongside its position in a separate directory. Device reading defaults live in `appearance.json` in the parent directory. The desktop copy preference is stored alongside it in `options.json`. Android keeps per-book marks and device-wide reading options in private app storage. Moving or renaming a book gives it a new record. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
+Desktop position records are small JSON files keyed by canonical file path. Each book’s bookmarks, highlights and notes live alongside its position in a separate directory. Device reading defaults live in `appearance.json` in the parent directory. The desktop copy preference is stored alongside it in `options.json`. Android keeps per-book marks and device-wide reading options in private app storage. In 0.3.0, moving or renaming a book gives it a new record. The development build retains the record when you rename through **Book details → Edit metadata**. For a long EPUB chapter, the record can also hold up to 8,192 page boundaries. RustReader reuses these when the chapter, fonts and viewport still match. Solid RAR comics may require decompressing all preceding pages on the first jump. Both desktop and Android retain up to 128 MiB of verified comic entries in the app cache for revisits. RustReader migrates 0.1.x EPUB passage records when you open them. Old scroll positions are approximate because the older format did not record the window dimensions.
 
 | Platform | Position directory |
 | --- | --- |

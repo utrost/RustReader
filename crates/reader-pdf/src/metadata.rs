@@ -214,6 +214,7 @@ mod recovery_tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/metadata-index.pdf");
         let reader = MetadataReader::new(Input::new(std::fs::File::open(path).unwrap()).unwrap());
+        assert!(reader.syntax().is_some(), "A valid classic xref must open in strict mode");
         let fields = reader.read(&[]);
         assert!(fields.contains(&("Shelf".into(), "Astronomy".into())));
         assert!(fields.contains(&("identifier".into(), "urn:rustreader:atlas".into())));

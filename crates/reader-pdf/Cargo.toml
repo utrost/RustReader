@@ -6,6 +6,6 @@ edition = "2021"
 [dependencies]
 reader-core = {path="../reader-core"}
 pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
-otf-pdf-syntax = "=0.2.0"
+otf-pdf-syntax = { path = "../../vendor/otf-pdf-syntax", version = "=0.2.0" }
 roxmltree = "0.20"
 png = "0.18"

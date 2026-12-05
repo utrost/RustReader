@@ -94,11 +94,14 @@ public final class ReaderActivity extends Activity
       Uri readable = DocumentAccess.readableHandle(this, initial);
       if (readable != null) open(readable);
       else {
+        final Uri previous = initial;
         status.setText("Select the book again to restore your place");
         new AlertDialog.Builder(this)
             .setTitle("File access expired")
             .setMessage("Select the book again to return to your saved place.")
-            .setPositiveButton("Open", (dialog, which) -> pick())
+            .setPositiveButton(
+                "Open",
+                (dialog, which) -> startActivityForResult(DocumentAccess.picker(previous), 1))
             .setNegativeButton("Cancel", null)
             .show();
       }
@@ -210,7 +213,7 @@ public final class ReaderActivity extends Activity
                     startActivity(
                         new Intent(this, FixedActivity.class)
                             .setData(selected)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                            .addFlags(DocumentAccess.grantedFlags(this, selected)));
                   });
               return;
             }
@@ -581,6 +584,24 @@ public final class ReaderActivity extends Activity
         });
   }
 
+  private void editMetadata() {
+    Uri before = uri;
+    MetadataEditor.open(
+        this,
+        worker,
+        before,
+        false,
+        export,
+        (updated, name) -> {
+          if (!before.equals(uri)) return;
+          uri = updated;
+          displayName = name;
+          if (before.toString().equals(prefs.getString("last", "")))
+            prefs.edit().putString("last", updated.toString()).apply();
+          setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
+        });
+  }
+
   private void extractContent() {
     final long handle = book;
     final int section = chapter;
@@ -596,7 +617,8 @@ public final class ReaderActivity extends Activity
             items,
             (d, i) -> {
               if (i == items.length - 1) {
-                export.range(worker, displayName, handle, false, section, chapters.length(), window);
+                export.range(
+                    worker, displayName, handle, false, section, chapters.length(), window);
                 return;
               }
               String name = "Chapter " + (section + 1) + (i == 0 ? "" : " illustration " + i);
@@ -676,7 +698,13 @@ public final class ReaderActivity extends Activity
                   window.options();
                   break;
                 case "Book details":
-                  BookDetails.show(this, displayName, fields, null, () -> export.metadata(worker, uri, displayName, false), () -> MetadataEditor.open(this,worker,uri,false,export));
+                  BookDetails.show(
+                      this,
+                      displayName,
+                      fields,
+                      null,
+                      () -> export.metadata(worker, uri, displayName, false),
+                      () -> editMetadata());
                   break;
                 case "Extract content":
                   extractContent();
