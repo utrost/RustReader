@@ -12,7 +12,8 @@ final class PageActions {
   enum Action {
     COPY,
     HIGHLIGHT,
-    NOTE
+    NOTE,
+    EXTEND
   }
 
   interface SelectionAction {
@@ -33,7 +34,12 @@ final class PageActions {
   }
 
   void text(String text, SelectionAction action) {
-    if (!text.trim().isEmpty()) add("Select passage", () -> select(text, action, true));
+    text(text, null, action);
+  }
+
+  void text(String text, String extend, SelectionAction action) {
+    if (!text.trim().isEmpty())
+      add("Select passage", () -> select(text, action, true, extend, null));
   }
 
   void show(String title) {
@@ -46,14 +52,20 @@ final class PageActions {
   }
 
   void select(String text, SelectionAction action, boolean annotations) {
+    select(text, action, annotations, null, null);
+  }
+
+  void select(
+      String text, SelectionAction action, boolean annotations, String extend, String notice) {
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Select passage")
             .setMessage(
-                annotations
-                    ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and"
-                          + " Alt+N to add a note."
-                    : "Select across the boundary with the handles or Shift+arrows.")
+                (notice == null ? "" : notice + "\n\n")
+                    + (annotations
+                        ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight"
+                              + " and Alt+N to add a note."
+                        : "Select across the boundary with the handles or Shift+arrows."))
             .setPositiveButton("Copy", null)
             .setNegativeButton(annotations ? "Highlight" : "Cancel", null)
             .setNeutralButton(annotations ? "Add note" : null, null)
@@ -81,7 +93,16 @@ final class PageActions {
     field.setMaxLines(12);
     field.setShowSoftInputOnFocus(false);
     field.setContentDescription("Page text. Use Shift and arrow keys to select.");
-    dialog.setView(field);
+    if (extend != null) {
+      android.widget.LinearLayout fields = new android.widget.LinearLayout(activity);
+      fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+      fields.addView(field, new android.widget.LinearLayout.LayoutParams(-1, -2, 1));
+      android.widget.Button more = new android.widget.Button(activity);
+      more.setText(extend);
+      more.setOnClickListener(v -> submit(dialog, field, text, action, Action.EXTEND));
+      fields.addView(more);
+      dialog.setView(fields);
+    } else dialog.setView(field);
     dialog.setOnShowListener(
         d -> {
           field.requestFocus();

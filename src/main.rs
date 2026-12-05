@@ -4,6 +4,7 @@ mod book;
 mod bookmarks;
 mod comic;
 mod epub_flow;
+mod epub_selection;
 mod extract;
 mod file_state;
 mod fixed;
@@ -148,6 +149,7 @@ struct Reader {
     marks: Bookmarks,
     highlight: Option<Range<usize>>,
     selection: Option<Range<usize>>,
+    extended: epub_selection::Selection,
     flow: epub_flow::Flow,
     figure_offsets: Vec<usize>,
     landing: Option<bool>,
@@ -246,6 +248,7 @@ impl Reader {
             back: Vec::new(),
             highlight: None,
             selection: None,
+            extended: Default::default(),
             flow: Default::default(),
             figure_offsets: Vec::new(),
             illustrations: Default::default(),
@@ -470,6 +473,13 @@ impl Reader {
         }
     }
 
+    fn extend_selection(&mut self, words: Range<usize>, ctx: &egui::Context) {
+        if let Document::Epub(book) = &self.doc {
+            self.extended.select(book, self.pos.chapter, words, ctx);
+            self.selection = None;
+        }
+    }
+
     fn copy_passage(&mut self, ctx: &egui::Context, mark: &Bookmark, with_source: bool) {
         if let (Document::Pdf(pdf), Place::Page(page)) = (&mut self.doc, &mark.place) {
             let label = self.fixed.navigation.info(*page).map(|p| p.label.as_str());
@@ -481,6 +491,12 @@ impl Reader {
                 &mark.quote,
                 with_source,
             );
+            return;
+        }
+        if with_source && !mark.fragments.is_empty() {
+            let filename = self.path.file_name().unwrap_or_default().to_string_lossy();
+            let book = reader_core::citation::bibliography(self.doc.fields(), &filename, false);
+            ctx.copy_text(format!("{}\n\n— {book} · {}", mark.quote, mark.reference));
             return;
         }
         if with_source {
@@ -902,6 +918,7 @@ impl eframe::App for App {
                     || r.illustrations.expanded.is_some()
                     || r.metadata_editor.active()
                     || r.extract.active()
+                    || r.extended.reviewing()
             });
         if !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
             self.keyboard_help = true;
@@ -965,7 +982,10 @@ impl eframe::App for App {
             self.focus_mode = false;
         }
         if !self.reader.as_ref().is_some_and(|r| {
-            r.fixed.navigation.dialog || r.metadata_editor.active() || r.extract.active()
+            r.fixed.navigation.dialog
+                || r.metadata_editor.active()
+                || r.extract.active()
+                || r.extended.reviewing()
         }) && !self.options_open
             && !self.keyboard_help
             && self.page_actions.is_none()
@@ -975,7 +995,9 @@ impl eframe::App for App {
                 .is_some_and(|r| r.illustrations.expanded.is_some())
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            if let Some(reader) = self
+            if let Some(reader) = self.reader.as_mut().filter(|r| r.extended.active()) {
+                reader.extended.clear();
+            } else if let Some(reader) = self
                 .reader
                 .as_mut()
                 .filter(|r| r.fixed.draw_region || r.fixed.select_text)
@@ -1230,10 +1252,9 @@ impl eframe::App for App {
         let options_active = self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
-            || self
-                .reader
-                .as_ref()
-                .is_some_and(|r| r.metadata_editor.active() || r.extract.active());
+            || self.reader.as_ref().is_some_and(|r| {
+                r.metadata_editor.active() || r.extract.active() || r.extended.reviewing()
+            });
         if self.keyboard_help {
             let modal = egui::Modal::new("keyboard help".into()).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() * 0.8).min(450.));
@@ -1905,6 +1926,7 @@ impl eframe::App for App {
                         if ui.button("Next").clicked() {
                             r.turn(true, ctx)
                         }
+                        r.extended.status(ui);
                         r.extract.status(ui);
                         if r.fixed.draw_region {
                             ui.label("Drag a rectangle on either page");
@@ -2235,6 +2257,20 @@ impl eframe::App for App {
             if let Some(note) = r.fixed.annotate_selection.take() {
                 let mark = r.fixed.selected.take().unwrap();
                 self.marks_panel.annotate(r, mark, note);
+            }
+        }
+        if let Err(message) = r.extended.poll() {
+            r.warning = message;
+        }
+        if let Some((mark, action)) = r.extended.preview(ctx) {
+            match action {
+                epub_selection::Action::Copy => {
+                    r.copy_passage(ctx, &mark, self.options.copy_with_source)
+                }
+                other => {
+                    self.marks_panel
+                        .annotate(r, mark, other == epub_selection::Action::Note);
+                }
             }
         }
         let epub_selection = r

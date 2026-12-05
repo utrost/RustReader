@@ -124,6 +124,8 @@ Press **F6** to switch between the page and the toolbar. Tab visits controls, Le
 
 ## Offline OCR in the development build
 
+To quote across EPUB pages, select a word and choose **Extend selection**. Turn pages or open another chapter from Contents. Select the word at the other end and choose **Finish selection**. The preview offers Copy, Highlight and Add note. Keyboard users can choose the endpoints with **F7 → Select passage** and Shift+arrows.
+
 The separate device benchmark kit includes a clipboard recipient. Copy a PDF region as an image, launch the recipient with the command below, then tap **Paste RustReader image**. It displays the decoded PNG and its pixel dimensions so you can check the crop on a tablet.
 
 ```sh

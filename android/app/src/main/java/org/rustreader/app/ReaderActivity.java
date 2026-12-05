@@ -19,6 +19,7 @@ import org.json.*;
 public final class ReaderActivity extends Activity
     implements ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
+  private EpubSelection extended;
   private BookSearch search = new BookSearch();
   private Bookmarks marks;
   private FileExport export;
@@ -67,6 +68,9 @@ public final class ReaderActivity extends Activity
     root.addView(toolbar);
     page = new ReadingPage(this, this);
     root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+    Button cancelSelection = new Button(this);
+    extended = new EpubSelection(this, cancelSelection);
+    root.addView(cancelSelection);
     LinearLayout footer = new LinearLayout(this);
     returnButton = button(footer, "Back", v -> returnToPlace());
     returnButton.setContentDescription("Back to reading position");
@@ -236,6 +240,7 @@ public final class ReaderActivity extends Activity
                   release(book);
                   book = opened;
                   search = new BookSearch();
+                  extended.clear();
                   progressIndex = null;
                   uri = selected;
                   identity = key;
@@ -464,6 +469,10 @@ public final class ReaderActivity extends Activity
 
   @Override
   public boolean dispatchKeyEvent(KeyEvent event) {
+    if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && extended != null && extended.active()) {
+      if (event.getAction() == KeyEvent.ACTION_UP) extended.clear();
+      return true;
+    }
     if (window != null && window.key(event, book != 0 && !loading)) return true;
     return super.dispatchKeyEvent(event);
   }
@@ -492,6 +501,27 @@ public final class ReaderActivity extends Activity
         .put(offset)
         .put(figure)
         .put(page.reference(section.optString(1), offset, figure));
+  }
+
+  @Override
+  public String extendAction() {
+    return extended.action();
+  }
+
+  @Override
+  public void extend(int start, int end) {
+    if (loading || book == 0) return;
+    long id = book;
+    extended.select(
+        chapter,
+        start,
+        end,
+        worker,
+        id,
+        displayName,
+        marks,
+        window,
+        () -> book == id && !isFinishing() && !isDestroyed());
   }
 
   @Override
@@ -556,7 +586,8 @@ public final class ReaderActivity extends Activity
 
   @Override
   public void onBackPressed() {
-    if (window != null && window.hidden()) window.toggle();
+    if (extended != null && extended.active()) extended.clear();
+    else if (window != null && window.hidden()) window.toggle();
     else if (!loading && !history.isEmpty()) returnToPlace();
     else super.onBackPressed();
   }

@@ -245,6 +245,16 @@ impl PageActions {
                         }
                     });
             }
+            if matches!(r.doc, Document::Epub(_))
+                && !self.selection.is_empty()
+                && ui.button(r.extended.action()).clicked()
+            {
+                r.extend_selection(
+                    self.base + self.selection.start..self.base + self.selection.end,
+                    ctx,
+                );
+                close = true;
+            }
             if !matches!(r.doc, Document::Comic(_)) && ui.button("Select across pages…").clicked()
             {
                 r.extract.open_range(&r.doc, &r.pos);

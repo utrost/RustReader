@@ -1,3 +1,4 @@
+pub mod quote;
 use crate::{Epub, Result};
 use std::{io::Write, sync::Arc};
 
@@ -14,7 +15,14 @@ impl Section {
             .ok_or("Chapter is outside this EPUB")?;
         Ok(Self {
             label: format!("Chapter {} · {title}", index + 1),
-            text: book.search_text(index)?,
+            text: {
+                let chapter = book.read_chapter(index, false)?;
+                if chapter.image_only {
+                    "".into()
+                } else {
+                    chapter.text.into()
+                }
+            },
         })
     }
 
@@ -60,12 +68,16 @@ pub struct Passage {
     pub text: String,
     pub anchors: Vec<(usize, String)>,
     pub bibliography: String,
+    pub skipped: Vec<String>,
 }
 impl Passage {
-    fn append(&mut self, text: &str, location: &str) -> Result<usize> {
-        if text.trim().is_empty() {
-            return Err(format!("{location} has no selectable text."));
+    pub fn finish(self) -> Result<Self> {
+        if self.anchors.is_empty() {
+            return Err("This range has no selectable text.".into());
         }
+        Ok(self)
+    }
+    fn append(&mut self, text: &str) -> Result<usize> {
         if self.text.len().saturating_add(text.len()).saturating_add(1) > 1024 * 1024 {
             return Err(
                 "Choose a shorter selection. Save text can export the complete range.".into(),
@@ -79,7 +91,11 @@ impl Passage {
         Ok(base)
     }
     pub fn push_page(&mut self, text: &str, location: String) -> Result<()> {
-        let start = self.append(text, &location)?;
+        if text.trim().is_empty() {
+            self.skipped.push(location);
+            return Ok(());
+        }
+        let start = self.append(text)?;
         self.anchors.push((start, location));
         Ok(())
     }
@@ -93,7 +109,11 @@ impl Passage {
                 .ok_or("Chapter is outside this EPUB")?
                 .1
         );
-        let base = self.append(&chapter.text, &name)?;
+        if chapter.image_only || chapter.text.trim().is_empty() {
+            self.skipped.push(name);
+            return Ok(());
+        }
+        let base = self.append(&chapter.text)?;
         let mut offsets = vec![0];
         let paragraphs: Vec<_> = chapter
             .text
@@ -148,6 +168,21 @@ impl Passage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blank_sections_are_reported_without_entering_the_quotation() {
+        let mut p = Passage::default();
+        p.push_page(" ", "p. 1".into()).unwrap();
+        assert!(p.finish().is_err());
+        let mut p = Passage::default();
+        p.push_page("First", "p. 1".into()).unwrap();
+        p.push_page("", "p. 2".into()).unwrap();
+        p.push_page("Last", "p. 3".into()).unwrap();
+        let p = p.finish().unwrap();
+        assert_eq!(p.skipped, ["p. 2"]);
+        assert_eq!(p.text, "First\nLast");
+        assert_eq!(p.anchors[1].0, "First\n".len());
+    }
+
     #[test]
     fn copied_range_uses_only_selected_pages() {
         let mut p = Passage {

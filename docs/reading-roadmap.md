@@ -34,6 +34,8 @@ On Linux and the Android 15 tablet emulator, a backward drag from the right PDF 
 
 The Android clipboard check used a second app to paste a 25% × 50% region. It decoded a 512 × 1024 PNG, and the centre pixel matched the chosen area of the test chart.
 
+For EPUBs, **Extend selection** and **Finish selection** pick the endpoints directly in the book or through the keyboard page actions. They work across chapter boundaries. The selection preview gives the source location and reports any intervening sections without text. Stored highlights keep separate text ranges for each chapter.
+
 ## Highest priorities
 
 1. **Find a passage quickly in the open EPUB or PDF.** Version 0.3.0 searches from the current chapter or page, wraps once, and lets the reader open a match while the search continues. It keeps a bounded in-memory text cache for repeat searches. Plain phrases now cross line breaks and match discretionary word breaks. Optional regular expressions run against the original section text, and selecting a PDF result highlights its matched glyph range.

@@ -19,7 +19,7 @@ use std::{
 
 struct Book {
     cache: Option<reader_core::search_cache::SearchCache>,
-    epub: Epub,
+    epub: std::sync::Arc<Epub>,
     view: Option<ChapterView>,
 }
 
@@ -77,7 +77,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_open(
         BOOKS.lock().map_err(|_| "Reader lock unavailable")?.insert(
             id,
             Book {
-                epub,
+                epub: std::sync::Arc::new(epub),
                 view: None,
                 cache,
             },
@@ -86,9 +86,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_open(
     })();
     deliver(&mut env, result)
 }
-fn with_book<T>(id: i64, f: impl FnOnce(&mut Epub) -> Result<T, String>) -> Result<T, String> {
-    let mut books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
-    f(&mut books.get_mut(&id).ok_or("Document is closed")?.epub)
+fn with_book<T>(id: i64, f: impl FnOnce(&Epub) -> Result<T, String>) -> Result<T, String> {
+    let epub = BOOKS
+        .lock()
+        .map_err(|_| "Reader lock unavailable")?
+        .get(&id)
+        .ok_or("Document is closed")?
+        .epub
+        .clone();
+    f(&epub)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_outline(
@@ -858,6 +864,43 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
     deliver(&mut env, result)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_epubQuotation(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    chapter_a: jint,
+    start_a: jint,
+    end_a: jint,
+    chapter_b: jint,
+    start_b: jint,
+    end_b: jint,
+    name: jni::objects::JString,
+) -> jstring {
+    use reader_core::extraction::quote::{Endpoint, Offsets, Quotation};
+    let result = (|| {
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let endpoint = |chapter, start, end| Endpoint {
+            chapter: chapter as usize,
+            words: start as usize..end as usize,
+        };
+        let json = with_book(id, |book| {
+            let quote = Quotation::between(
+                book,
+                endpoint(chapter_a, start_a, end_a),
+                endpoint(chapter_b, start_b, end_b),
+                Offsets::Utf16,
+            )?;
+            let bibliography = reader_core::citation::bibliography(&book.fields, &name, false);
+            Ok(serde_json::json!([quote, bibliography]).to_string())
+        })?;
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
     mut env: JNIEnv,
     _: JClass,
@@ -897,14 +940,20 @@ pub extern "system" fn Java_org_rustreader_app_Native_readPassage(
                 with_book(id, |b| passage.push_chapter(b, (n - 1) as usize))?;
             }
         }
+        let mut passage = passage.finish()?;
         let (mut byte, mut utf16) = (0, 0);
         for (offset, _) in &mut passage.anchors {
             utf16 += passage.text[byte..*offset].encode_utf16().count();
             byte = *offset;
             *offset = utf16;
         }
-        let json =
-            serde_json::json!([passage.text, passage.bibliography, passage.anchors]).to_string();
+        let json = serde_json::json!([
+            passage.text,
+            passage.bibliography,
+            passage.anchors,
+            passage.skipped
+        ])
+        .to_string();
         env.new_string(json)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())

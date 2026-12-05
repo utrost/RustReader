@@ -41,6 +41,17 @@ final class Native {
       long book, int page, float left, float top, float right, float bottom, String output)
       throws IOException;
 
+  static native String epubQuotation(
+      long book,
+      int chapterA,
+      int startA,
+      int endA,
+      int chapterB,
+      int startB,
+      int endB,
+      String filename)
+      throws IOException;
+
   static native String readPassage(
       long book, boolean pdf, int first, int last, String filename, boolean withSource)
       throws IOException;

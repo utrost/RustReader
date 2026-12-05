@@ -146,7 +146,13 @@ final class FileExport {
                 new org.json.JSONArray(
                     Native.readPassage(book, pdf, bounds[0], bounds[1], filename, source));
             String text = result.getString(0), bibliography = result.getString(1);
-            org.json.JSONArray anchors = result.getJSONArray(2);
+            org.json.JSONArray anchors = result.getJSONArray(2), skipped = result.getJSONArray(3);
+            java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+            for (int i = 0; i < skipped.length(); i++) missing.add(skipped.getString(i));
+            String notice =
+                missing.isEmpty()
+                    ? null
+                    : "Sections without selectable text: " + String.join(", ", missing);
             activity.runOnUiThread(
                 () -> {
                   if (activity.isDestroyed() || activity.isFinishing()) return;
@@ -165,7 +171,9 @@ final class FileExport {
                             }
                             window.copyPassage(quote).accept(ref);
                           },
-                          false);
+                          false,
+                          null,
+                          notice);
                 });
           } catch (IOException | org.json.JSONException e) {
             activity.runOnUiThread(

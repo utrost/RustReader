@@ -246,7 +246,9 @@ impl Panel {
     }
 
     pub fn annotate(&mut self, r: &mut Reader, mut mark: Bookmark, note: bool) -> bool {
-        mark.reference = r.reference(&mark.place);
+        if mark.reference.is_empty() {
+            mark.reference = r.reference(&mark.place);
+        }
         if let Some(last) = mark.facing_page() {
             mark.reference.push_str(&format!(" – Page {}", last + 1));
         }
@@ -288,6 +290,13 @@ impl Panel {
                         }
                         if ui.button("Highlight").clicked() {
                             dismiss |= self.annotate(r, mark.clone(), false);
+                        }
+                        if let Place::Passage { offset, .. } = &mark.place {
+                            if mark.fragments.is_empty() && ui.button(r.extended.action()).clicked()
+                            {
+                                r.extend_selection(*offset..*offset + mark.quote.len(), ctx);
+                                dismiss = true;
+                            }
                         }
                         if ui.button("Add note").clicked() {
                             dismiss |= self.annotate(r, mark, true);

@@ -30,6 +30,8 @@ pub struct Bookmark {
     pub boxes: Vec<[f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facing_boxes: Option<Vec<[f32; 4]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<reader_core::extraction::quote::Fragment>,
 }
 
 impl Bookmark {
@@ -42,6 +44,7 @@ impl Bookmark {
             reference: String::new(),
             boxes: Vec::new(),
             facing_boxes: None,
+            fragments: Vec::new(),
         }
     }
 
@@ -91,6 +94,12 @@ impl Bookmark {
         else {
             return None;
         };
+        if !self.fragments.is_empty() {
+            let part = self.fragments.iter().find(|f| f.spine == spine)?;
+            let excerpt = self.quote.get(part.quote.clone())?;
+            let range = part.offset..part.offset.checked_add(excerpt.len())?;
+            return (text.get(range.clone()) == Some(excerpt)).then_some(range);
+        }
         if id != spine || self.quote.is_empty() {
             return None;
         }

@@ -90,6 +90,12 @@ impl Picker {
             ui.set_width((ctx.screen_rect().width() * 0.72).min(600.));
             if let Some(passage) = &self.passage {
                 ui.heading("Select passage");
+                if !passage.skipped.is_empty() {
+                    ui.label(format!(
+                        "Sections without selectable text: {}",
+                        passage.skipped.join(", ")
+                    ));
+                }
                 if crate::page_actions::copy_selection(
                     ui,
                     &passage.text,
@@ -175,7 +181,7 @@ impl Picker {
                                         }
                                     }
                                 }
-                                Ok(passage)
+                                passage.finish()
                             }));
                         }
                         if ui.button("Save text…").clicked() {
