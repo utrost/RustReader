@@ -1,0 +1,319 @@
+use crate::{
+    keyboard,
+    search::{self, Search},
+    Document, Reader,
+};
+use eframe::egui;
+use std::sync::mpsc;
+
+#[derive(Default)]
+pub struct Panel {
+    pub open: bool,
+    query: String,
+    regex_mode: bool,
+    search_error: String,
+    search_due: Option<std::time::Instant>,
+    pub pattern: Option<reader_core::search::SearchQuery>,
+    pub selected_match: Option<(usize, usize)>,
+    search: Option<Search>,
+    pub hits: search::Hits,
+    match_count: usize,
+}
+
+impl Panel {
+    pub fn reset(&mut self) {
+        *self = Self {
+            regex_mode: self.regex_mode,
+            ..Default::default()
+        };
+    }
+    pub fn pause(&self, hidden: bool) {
+        if let Some(search) = &self.search {
+            search.pause(!self.open || hidden);
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: &mut Reader,
+        focus_find: bool,
+        mut step: Option<bool>,
+    ) -> Option<(usize, usize)> {
+        let ctx = &ui.ctx().clone();
+        let mut select = None;
+        ui.spacing_mut().item_spacing.y = 5.;
+        ui.horizontal(|ui| {
+            ui.heading("Find in book");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Close").clicked() {
+                    self.open = false;
+                }
+            });
+        });
+        ui.add_space(3.);
+        let input = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .margin(egui::Margin::symmetric(8, 6))
+                .desired_width(f32::INFINITY)
+                .hint_text("Word or phrase"),
+        );
+        if focus_find {
+            input.request_focus();
+        }
+        let toggle = ui.checkbox(&mut self.regex_mode, "Regular expression");
+        if input.changed() || toggle.changed() {
+            self.search = None;
+            self.pattern = None;
+            self.search_error.clear();
+            self.hits.clear();
+            self.selected_match = None;
+            self.match_count = 0;
+            r.fixed.clear_match();
+            r.highlight = None;
+            self.search_due = (!self.regex_mode && self.query.trim().chars().take(2).count() == 2)
+                .then(|| std::time::Instant::now() + std::time::Duration::from_millis(300));
+        }
+        if self.regex_mode {
+            ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
+        }
+        if !self.search_error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.search_error);
+        }
+        let due = self.search_due.is_some_and(|time| {
+            let wait = time.saturating_duration_since(std::time::Instant::now());
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+            }
+            wait.is_zero()
+        });
+        let submit = ui
+            .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
+            .clicked();
+        if due || submit || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            self.search_due = None;
+            self.hits.clear();
+            self.match_count = 0;
+            self.selected_match = None;
+            self.pattern = None;
+            self.search = None;
+            self.search_error.clear();
+            let term = if self.regex_mode {
+                self.query.as_str()
+            } else {
+                self.query.trim()
+            };
+            if !term.is_empty() {
+                match reader_core::search::SearchQuery::new(term, self.regex_mode) {
+                    Ok(pattern) => {
+                        self.pattern = Some(pattern.clone());
+                        r.fixed.clear_match();
+                        self.search = Some(Search::start(
+                            r.path.clone(),
+                            r.search_cache.clone(),
+                            match &r.doc {
+                                Document::Pdf(p) => search::Source::Pdf(
+                                    p.engine.clone(),
+                                    r.extract.ocr_pages.clone(),
+                                ),
+                                Document::Epub(e) => search::Source::Epub(e.clone()),
+                                Document::Comic(_) => unreachable!(),
+                            },
+                            if matches!(r.doc, Document::Pdf(_)) {
+                                r.pos.page
+                            } else {
+                                r.pos.chapter
+                            },
+                            pattern,
+                            ctx.clone(),
+                        ))
+                    }
+                    Err(err) => self.search_error = err,
+                }
+            }
+        }
+        if let Some(rx) = &self.search {
+            loop {
+                match rx.results.try_recv() {
+                    Ok(Ok(hits)) => {
+                        for mut hit in hits {
+                            hit.preceding = self.match_count;
+                            self.match_count += hit.count;
+                            self.hits.push(hit);
+                        }
+                    }
+                    Ok(Err(err)) => r.warning = err,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.search = None;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if self.search.is_some() || self.pattern.is_some() {
+            ui.horizontal(|ui| {
+                if self.search.is_some() {
+                    ui.spinner();
+                }
+                let mut label = match self.match_count {
+                    0 if self.search.is_some() => "Searching…".into(),
+                    0 => "No matches".into(),
+                    1 => "1 match".into(),
+                    n => format!("{n} matches"),
+                };
+                if let Some(job) = &self.search {
+                    let total = match &r.doc {
+                        Document::Epub(e) => e.chapters.len(),
+                        Document::Pdf(p) => p.count,
+                        _ => 0,
+                    };
+                    label.push_str(&format!(" · {} / {total}", job.scanned().min(total)));
+                }
+                if let Some((i, n)) = self.selected_match {
+                    if let Some(hit) = self.hits.get(i) {
+                        label = format!(
+                            "Match {} of {}{}",
+                            hit.preceding + n + 1,
+                            self.match_count,
+                            if self.search.is_some() { " so far" } else { "" }
+                        );
+                    }
+                }
+                ui.label(label);
+            });
+        }
+        if !self.hits.is_empty() {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Previous match")
+                    .on_hover_text("Shift+F3")
+                    .clicked()
+                {
+                    step = Some(false);
+                }
+                if ui.button("Next match").on_hover_text("F3").clicked() {
+                    step = Some(true);
+                }
+            });
+            if let Some(forward) = step {
+                select = search::step(&self.hits, self.selected_match, forward);
+            }
+        }
+        if !self.hits.is_empty() {
+            ui.separator();
+        }
+        let max_height = ui.available_height();
+        let row_height = ui.text_style_height(&egui::TextStyle::Small)
+            + 2. * ui.text_style_height(&egui::TextStyle::Body)
+            + 13.;
+        let stride = row_height + ui.spacing().item_spacing.y;
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("matches")
+            .max_height(max_height);
+        if let Some((index, _)) = select {
+            let id = ui.make_persistent_id(egui::Id::new("matches"));
+            let offset =
+                egui::scroll_area::State::load(ctx, id).map_or(0.0, |state| state.offset.y);
+            let top = index as f32 * stride;
+            let height = max_height.max(stride);
+            if top < offset {
+                scroll = scroll.vertical_scroll_offset(top);
+            } else if top + stride > offset + height {
+                scroll = scroll.vertical_scroll_offset(top + stride - height);
+            }
+        }
+        scroll.show_rows(ui, row_height, self.hits.len(), |ui, range| {
+            keyboard::scroll_region(ui, "Scroll search results");
+            for index in range {
+                let hit = &self.hits[index];
+                let active = select
+                    .or(self.selected_match)
+                    .is_some_and(|(row, _)| row == index);
+                if result_row(ui, hit, active, row_height).clicked() {
+                    select = Some((index, 0));
+                }
+            }
+        });
+        select
+    }
+}
+
+fn result_row(ui: &mut egui::Ui, hit: &search::Hit, active: bool, height: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    let label = if hit.count > 1 {
+        format!("{} · {} matches", hit.label, hit.count)
+    } else {
+        hit.label.clone()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            active,
+            format!("{label} · {}", hit.snippet),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let ink = visuals.text_color();
+        let accent = visuals.selection.stroke.color;
+        if active || response.hovered() {
+            let fill = if active {
+                visuals.selection.bg_fill
+            } else {
+                visuals.widgets.hovered.weak_bg_fill
+            };
+            ui.painter().rect_filled(rect, 4., fill);
+        }
+        if active {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    rect.min + egui::vec2(0., 4.),
+                    egui::vec2(3., height - 8.),
+                ),
+                2.,
+                accent,
+            );
+        }
+        if response.has_focus() {
+            ui.painter()
+                .rect_stroke(rect, 4., visuals.selection.stroke, egui::StrokeKind::Inside);
+        }
+        let text_rect = rect.shrink2(egui::vec2(9., 4.));
+        let normal = egui::TextFormat {
+            font_id: egui::TextStyle::Body.resolve(ui.style()),
+            color: ink,
+            ..Default::default()
+        };
+        let matched = egui::TextFormat {
+            color: accent,
+            underline: egui::Stroke::new(1.0_f32, accent),
+            ..normal.clone()
+        };
+        let meta = egui::TextFormat {
+            font_id: egui::TextStyle::Small.resolve(ui.style()),
+            color: ink,
+            ..Default::default()
+        };
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = text_rect.width();
+        job.wrap.max_rows = 1;
+        job.append(&label, 0., meta);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        let origin = text_rect.min + egui::vec2(0., galley.size().y + 3.);
+        ui.painter().galley(text_rect.min, galley, ink);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = text_rect.width();
+        job.wrap.max_rows = 2;
+        job.append(&hit.snippet[..hit.emphasis.start], 0., normal.clone());
+        job.append(&hit.snippet[hit.emphasis.clone()], 0., matched);
+        job.append(&hit.snippet[hit.emphasis.end..], 0., normal);
+        ui.painter()
+            .galley(origin, ui.fonts(|f| f.layout_job(job)), ink);
+    }
+    response.on_hover_text(&hit.snippet)
+}

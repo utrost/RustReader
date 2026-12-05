@@ -14,6 +14,7 @@ use std::{
 };
 
 pub struct Hit {
+    pub preceding: usize,
     pub ocr: bool,
     pub section: usize,
     pub range: std::ops::Range<usize>,
@@ -163,6 +164,7 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
             .map_or(text.len(), |i| range.start + i + 1);
         let (snippet, emphasis) = excerpt(text, range.clone());
         hits.push(Hit {
+            preceding: 0,
             ocr: false,
             section: index,
             range,

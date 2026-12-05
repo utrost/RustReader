@@ -8,6 +8,10 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 The desktop and Android development builds add repeat-search caching, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
+![Development build showing the active Find result, surrounding text and the selected PDF passage](docs/screenshots/development-find.png)
+
+*Find in the desktop development build. Type a phrase, then use F3 or Shift+F3 to move between occurrences. In a narrow window, opening Book details makes room by closing the Find panel. Reopening Find brings back the query and its results.*
+
 ## Install
 
 Download the package for your system from [GitHub Releases](https://github.com/utrost/RustReader/releases). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.

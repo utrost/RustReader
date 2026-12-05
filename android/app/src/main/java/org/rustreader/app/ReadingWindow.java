@@ -60,31 +60,75 @@ final class ReadingWindow {
     applyStyle();
   }
 
+  static android.widget.Button control(Activity activity, String label, Runnable action) {
+    android.widget.Button b = new android.widget.Button(activity);
+    float density = activity.getResources().getDisplayMetrics().density;
+    int touch = Math.round(48 * density), pad = Math.round(10 * density);
+    b.setText(label);
+    b.setAllCaps(false);
+    b.setSingleLine(true);
+    b.setTextSize(15);
+    b.setMinWidth(touch);
+    b.setMinimumWidth(touch);
+    b.setMinHeight(touch);
+    b.setMinimumHeight(touch);
+    b.setPadding(pad, 0, pad, 0);
+    b.setStateListAnimator(null);
+    b.setOnClickListener(v -> action.run());
+    return b;
+  }
+
   void applyStyle() {
-    int paper = style.paper(), ink = style.ink();
-    top.setBackgroundColor(paper);
-    bottom.setBackgroundColor(paper);
-    int buttonColor = new int[] {0xffece9df, 0xffe3ce9e, 0xff37383b, 0xffe8e8e8}[style.theme()];
-    colorControls((ViewGroup) top, ink, buttonColor);
-    colorControls((ViewGroup) bottom, ink, buttonColor);
+    int theme = style.theme(), ink = style.ink();
+    int chrome = new int[] {0xfff7f9f6, 0xfff3e8d1, 0xff232826, 0xffffffff}[theme];
+    int accent = new int[] {0xff285e57, 0xff695021, 0xffa2d9c9, 0xff000000}[theme];
+    int tint = new int[] {0xffdcece5, 0xffe3ce9f, 0xff344c47, 0xffdadada}[theme];
+    top.setBackgroundColor(chrome);
+    bottom.setBackgroundColor(chrome);
+    colorControls((ViewGroup) top, ink, accent, tint);
+    colorControls((ViewGroup) bottom, ink, accent, tint);
+    if (bottom.getParent() instanceof View) ((View) bottom.getParent()).setBackgroundColor(chrome);
+    View decor = activity.getWindow().getDecorView();
+    int lights = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    int flags = decor.getSystemUiVisibility();
+    decor.setSystemUiVisibility(theme == ReadingStyle.DARK ? flags & ~lights : flags | lights);
+    activity.getWindow().setStatusBarColor(chrome);
+    activity.getWindow().setNavigationBarColor(chrome);
     activity.setTheme(
-        style.theme() == ReadingStyle.DARK
+        theme == ReadingStyle.DARK
             ? android.R.style.Theme_Material_NoActionBar
             : android.R.style.Theme_Material_Light_NoActionBar);
     listener.styleChanged(style);
   }
 
-  private static void colorControls(ViewGroup bar, int ink, int paper) {
+  private static void colorControls(ViewGroup bar, int ink, int accent, int tint) {
+    int[] focused = {android.R.attr.state_focused};
+    int[] pressed = {android.R.attr.state_pressed};
+    int[] normal = {};
     for (int i = 0; i < bar.getChildCount(); i++) {
       View view = bar.getChildAt(i);
-      if (view instanceof TextView) ((TextView) view).setTextColor(ink);
+      if (view instanceof TextView)
+        ((TextView) view)
+            .setTextColor(
+                new android.content.res.ColorStateList(
+                    new int[][] {{-android.R.attr.state_enabled}, normal},
+                    new int[] {(ink & 0x00ffffff) | 0x80000000, ink}));
       if (view instanceof android.widget.Button) {
-        view.setBackgroundTintList(
-            new android.content.res.ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_focused}, new int[] {}},
-                new int[] {
-                  android.graphics.Color.luminance(ink) > 0.5 ? 0xff325276 : 0xff99c7f5, paper
-                }));
+        android.graphics.drawable.StateListDrawable background =
+            new android.graphics.drawable.StateListDrawable();
+        android.graphics.drawable.GradientDrawable focus =
+            new android.graphics.drawable.GradientDrawable();
+        int scale = Math.max(1, Math.round(view.getResources().getDisplayMetrics().density));
+        focus.setCornerRadius(5 * scale);
+        focus.setStroke(2 * scale, accent);
+        focus.setColor(tint);
+        background.addState(focused, focus);
+        background.addState(pressed, new android.graphics.drawable.ColorDrawable(tint));
+        background.addState(
+            normal,
+            new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        view.setBackgroundTintList(null);
+        view.setBackground(background);
       }
     }
   }

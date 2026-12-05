@@ -19,6 +19,7 @@ import org.json.*;
 public final class ReaderActivity extends Activity
     implements ReadingPage.Listener, ReadingWindow.Listener {
   private ReadingWindow window;
+  private ReaderToolbar toolbar;
   private EpubSelection extended;
   private BookSearch search = new BookSearch();
   private Bookmarks marks;
@@ -56,15 +57,14 @@ public final class ReaderActivity extends Activity
               insets.getSystemWindowInsetBottom());
           return insets;
         });
-    LinearLayout bar = new LinearLayout(this);
-    button(bar, "Open", v -> pick());
-    controls.add(button(bar, "Contents", v -> contents()));
-    controls.add(button(bar, "Aa", v -> typeSize()));
-    controls.add(button(bar, "Find", v -> findInBook()));
-    controls.add(button(bar, "More", v -> more()));
-    android.widget.HorizontalScrollView toolbar = new android.widget.HorizontalScrollView(this);
-    toolbar.setHorizontalScrollBarEnabled(false);
-    toolbar.addView(bar);
+    toolbar = new ReaderToolbar(this);
+    toolbar.add("Open", "Open book", 0, this::pick);
+    controls.add(toolbar.add("Contents", "Contents", 3, this::contents));
+    controls.add(toolbar.add("Find", "Find in book", 1, this::findInBook));
+    controls.add(toolbar.add("Extract", "Extract content", 2, this::extractContent));
+    controls.add(toolbar.add("Aa", "Appearance", 4, this::typeSize));
+    controls.add(toolbar.add("Book details", "Book details", 5, this::details));
+    toolbar.more(this::more);
     root.addView(toolbar);
     page = new ReadingPage(this, this);
     root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -72,17 +72,21 @@ public final class ReaderActivity extends Activity
     extended = new EpubSelection(this, cancelSelection);
     root.addView(cancelSelection);
     LinearLayout footer = new LinearLayout(this);
-    returnButton = button(footer, "Back", v -> returnToPlace());
+    returnButton = button(footer, "Back", this::returnToPlace);
     returnButton.setContentDescription("Back to reading position");
     controls.add(returnButton);
-    controls.add(button(footer, "‹", v -> turn(false)));
+    Button previousPage = button(footer, "‹", () -> turn(false));
+    previousPage.setContentDescription("Previous page");
+    controls.add(previousPage);
     status = new TextView(this);
     status.setGravity(Gravity.CENTER);
     footer.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-    controls.add(button(footer, "›", v -> turn(true)));
+    Button next = button(footer, "›", () -> turn(true));
+    next.setContentDescription("Next page");
+    controls.add(next);
     root.addView(footer);
     setContentView(root);
-    window = new ReadingWindow(this, bar, footer, page, this);
+    window = new ReadingWindow(this, toolbar, footer, page, this);
     setReady(false);
     status.setText("Open an EPUB, PDF or comic");
     Uri initial = getIntent().getData();
@@ -120,15 +124,8 @@ public final class ReaderActivity extends Activity
     if (intent.getData() != null) open(intent.getData());
   }
 
-  private Button button(LinearLayout row, String label, View.OnClickListener action) {
-    Button b = new Button(this);
-    b.setText(label);
-    b.setAllCaps(false);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
-    b.setOnClickListener(action);
+  private Button button(LinearLayout row, String label, Runnable action) {
+    Button b = ReadingWindow.control(this, label, action);
     row.addView(b);
     return b;
   }
@@ -252,6 +249,7 @@ public final class ReaderActivity extends Activity
                   chapters = outline.optJSONArray("chapters");
                   contents = outline.optJSONArray("contents");
                   fields = outline.optJSONArray("fields");
+                  toolbar.title(bookTitle());
                   String spine = position.getString("spine", "");
                   int target = 0;
                   for (int i = 0; i < chapters.length(); i++)
@@ -635,6 +633,7 @@ public final class ReaderActivity extends Activity
           if (!before.equals(uri)) return;
           uri = updated;
           displayName = name;
+          toolbar.title(bookTitle());
           if (before.toString().equals(prefs.getString("last", "")))
             prefs.edit().putString("last", updated.toString()).apply();
           setIntent(new Intent(getIntent()).setDataAndType(updated, getIntent().getType()));
@@ -696,63 +695,39 @@ public final class ReaderActivity extends Activity
     contents();
   }
 
+  private String bookTitle() {
+    for (int i = 0; fields != null && i < fields.length(); i++) {
+      JSONArray pair = fields.optJSONArray(i);
+      if (pair != null && "title".equalsIgnoreCase(pair.optString(0))) return pair.optString(1);
+    }
+    return displayName;
+  }
+
+  private void details() {
+    BookDetails.show(
+        this,
+        displayName,
+        fields,
+        null,
+        () -> export.metadata(worker, uri, displayName, false),
+        this::editMetadata);
+  }
+
   private void more() {
-    ArrayList<String> actions =
-        new ArrayList<>(
-            java.util.Arrays.asList(
-                "Book details",
-                "Page actions",
-                "Keyboard controls",
-                "Find in book",
-                "Extract content",
-                "Hide controls",
-                "Reading options",
-                "Bookmarks",
-                "Notes & highlights"));
-    if (!history.isEmpty()) actions.add("Back to reading position");
-    new AlertDialog.Builder(this)
-        .setItems(
-            actions.toArray(new String[0]),
-            (d, i) -> {
-              switch (actions.get(i)) {
-                case "Page actions":
-                  pageActions();
-                  break;
-                case "Keyboard controls":
-                  window.help();
-                  break;
-                case "Bookmarks":
-                  bookmarks(false);
-                  break;
-                case "Notes & highlights":
-                  bookmarks(true);
-                  break;
-                case "Back to reading position":
-                  returnToPlace();
-                  break;
-                case "Hide controls":
-                  toggleControls();
-                  break;
-                case "Reading options":
-                  window.options();
-                  break;
-                case "Book details":
-                  BookDetails.show(
-                      this,
-                      displayName,
-                      fields,
-                      null,
-                      () -> export.metadata(worker, uri, displayName, false),
-                      () -> editMetadata());
-                  break;
-                case "Extract content":
-                  extractContent();
-                  break;
-                case "Find in book":
-                  findInBook();
-              }
-            })
-        .show();
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    if (book != 0 && !loading) {
+      items.put("Bookmarks", () -> bookmarks(false));
+      items.put("Notes & highlights", () -> bookmarks(true));
+      items.put("Book details", this::details);
+      items.put("Extract content", this::extractContent);
+      items.put("Find in book", this::findInBook);
+      items.put("Page actions", this::pageActions);
+      if (!history.isEmpty()) items.put("Back to reading position", this::returnToPlace);
+      items.put("Hide controls", this::toggleControls);
+    }
+    items.put("Reading options", window::options);
+    items.put("Keyboard controls", window::help);
+    toolbar.showMore(items);
   }
 
   @Override

@@ -7,6 +7,7 @@ mod epub_flow;
 mod epub_selection;
 mod extract;
 mod file_state;
+mod find_panel;
 mod fixed;
 mod illustrations;
 mod keyboard;
@@ -31,7 +32,6 @@ use eframe::egui::{self, Color32};
 use pagination::Pages;
 use reader_core::comic::Comic;
 use reader_core::{Chapter, Epub};
-use search::Search;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::{
@@ -776,16 +776,7 @@ struct App {
     details_filter: String,
     contents: bool,
     marks_panel: marks_panel::Panel,
-    find: bool,
-    query: String,
-    regex_mode: bool,
-    search_error: String,
-    search_due: Option<std::time::Instant>,
-    pattern: Option<reader_core::search::SearchQuery>,
-    selected_match: Option<(usize, usize)>,
-    search: Option<Search>,
-    hits: search::Hits,
-    match_count: usize,
+    find: find_panel::Panel,
 }
 impl App {
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
@@ -843,16 +834,8 @@ impl App {
                 self.page_actions = None;
                 self.reader = Some(r);
                 self.error.clear();
-                self.hits.clear();
-                self.match_count = 0;
-                self.selected_match = None;
-                self.pattern = None;
-                self.search = None;
-                self.search_due = None;
-                self.query.clear();
-                self.search_error.clear();
+                self.find.reset();
                 self.details_filter.clear();
-                self.find = false;
                 self.marks_panel = Default::default();
                 self.contents = false
             }
@@ -909,6 +892,9 @@ impl eframe::App for App {
             keyboard::focus_ring(ctx);
         }
         self.pointer.draw(ctx);
+        let left_was_open = self.contents
+            || self.find.open
+            || self.reader.as_ref().is_some_and(|r| r.previews.open);
         let busy = self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
@@ -948,7 +934,7 @@ impl eframe::App for App {
                 .is_some_and(|r| !matches!(r.doc, Document::Comic(_)));
         let mut focus_find =
             searchable && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-        let mut step = searchable
+        let step = searchable
             .then(|| {
                 ctx.input_mut(|i| {
                     if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
@@ -961,9 +947,9 @@ impl eframe::App for App {
             })
             .flatten();
         if focus_find || step.is_some() {
-            self.find = true;
+            self.find.open = true;
             self.contents = false;
-            focus_find |= self.hits.is_empty();
+            focus_find |= self.find.hits.is_empty();
         }
         if !busy
             && self.reader.is_some()
@@ -1009,8 +995,8 @@ impl eframe::App for App {
                 self.focus_mode = false;
             } else if self.marks_panel.open {
                 self.marks_panel.open = false;
-            } else if self.find {
-                self.find = false;
+            } else if self.find.open {
+                self.find.open = false;
             } else if self.reader.as_ref().is_some_and(|r| r.previews.open) {
                 self.reader.as_mut().unwrap().previews.toggle();
             } else if self.contents {
@@ -1032,11 +1018,13 @@ impl eframe::App for App {
         let mut open = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if !self.focus_mode {
             let frame = egui::Frame::side_top_panel(&ctx.style())
-                .inner_margin(egui::Margin::symmetric(10, 5));
+                .fill(self.theme.chrome())
+                .inner_margin(egui::Margin::symmetric(12, 7));
             egui::TopBottomPanel::top("bar")
                 .frame(frame)
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                         let open_button = ui.button("Open…");
                         if focus_toolbar {
                             open_button.request_focus();
@@ -1056,9 +1044,9 @@ impl eframe::App for App {
                             .map(PathBuf::from)
                         }
                         if let Some(r) = &mut self.reader {
-                            if !r.back.is_empty()
+                            if (ctx.screen_rect().width() > 730. || !r.back.is_empty())
                                 && ui
-                                    .button("Back")
+                                    .add_enabled(!r.back.is_empty(), egui::Button::new("Back"))
                                     .on_hover_text("Back to reading position (Alt+Left)")
                                     .clicked()
                             {
@@ -1071,7 +1059,7 @@ impl eframe::App for App {
                                 if ui.selectable_label(self.contents, "Contents").clicked() {
                                     self.contents = !self.contents;
                                     if self.contents {
-                                        self.find = false;
+                                        self.find.open = false;
                                         if r.previews.open {
                                             r.previews.toggle();
                                         }
@@ -1080,12 +1068,12 @@ impl eframe::App for App {
                             }
                             if !matches!(r.doc, Document::Comic(_))
                                 && ui
-                                    .selectable_label(self.find, "Find")
+                                    .selectable_label(self.find.open, "Find")
                                     .on_hover_text("Find in this book (Ctrl/Cmd+F)")
                                     .clicked()
                             {
-                                self.find = !self.find;
-                                if self.find {
+                                self.find.open = !self.find.open;
+                                if self.find.open {
                                     self.contents = false;
                                     if r.previews.open {
                                         r.previews.toggle();
@@ -1178,7 +1166,7 @@ impl eframe::App for App {
                                     if ui.button("Page thumbnails").clicked() {
                                         r.previews.toggle();
                                         if r.previews.open {
-                                            self.find = false;
+                                            self.find.open = false;
                                             self.contents = false;
                                         }
                                         ui.close_menu();
@@ -1221,7 +1209,7 @@ impl eframe::App for App {
                             if ui.available_width() > 120. {
                                 ui.separator();
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(&r.title).weak())
+                                    egui::Label::new(egui::RichText::new(&r.title).strong())
                                         .truncate(),
                                 )
                                 .on_hover_text(&r.title);
@@ -1377,12 +1365,31 @@ impl eframe::App for App {
                 self.marks_panel.add_place(r, r.place());
             }
         }
+        // A narrow window has room for the open book and one sidebar. Keep the newly opened one.
+        let width = ctx.screen_rect().width();
+        if width < 940.
+            && (self.find.open || self.contents || r.previews.open)
+            && (self.details || self.marks_panel.open)
+        {
+            if !left_was_open || focus_find || step.is_some() {
+                self.details = false;
+                self.marks_panel.open = false;
+            } else {
+                self.find.open = false;
+                self.contents = false;
+                if r.previews.open {
+                    r.previews.toggle();
+                }
+            }
+        }
+        let max_side_width = (width * 0.48).clamp(164., 540.);
         self.marks_panel.show(ctx, r, self.focus_mode);
         if self.details && !self.focus_mode {
             r.load_details(ctx);
             egui::SidePanel::right("details")
-                .default_width(310.)
-                .width_range(190.0..=540.0)
+                .frame(self.theme.side_panel(ctx))
+                .default_width(315_f32.min(max_side_width))
+                .width_range(160.0..=max_side_width)
                 .show(ctx, |ui| {
                     ui.add_space(5.);
                     ui.horizontal(|ui| {
@@ -1447,10 +1454,8 @@ impl eframe::App for App {
                 p.load_contents(ctx);
             }
         }
-        if let Some(search) = &self.search {
-            search.pause(!self.find || self.focus_mode);
-        }
-        if (self.contents || self.find) && !self.focus_mode {
+        self.find.pause(self.focus_mode);
+        if (self.contents || self.find.open) && !self.focus_mode {
             let mut to = None;
             let mut fragment = None;
             let mut highlight = None;
@@ -1459,241 +1464,12 @@ impl eframe::App for App {
             let mut select = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
-                    .default_width(280.)
-                    .width_range(185.0..=500.0)
+                    .frame(self.theme.side_panel(ctx))
+                    .default_width(300_f32.min(max_side_width))
+                    .width_range(160.0..=max_side_width)
                     .show(ctx, |ui| {
-                        if self.find {
-                            ui.add_space(5.);
-                            ui.horizontal(|ui| {
-                                ui.heading("Find in book");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Close").clicked() {
-                                            self.find = false;
-                                        }
-                                    },
-                                );
-                            });
-                            let input = ui.add(
-                                egui::TextEdit::singleline(&mut self.query)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("Word or phrase"),
-                            );
-                            if focus_find {
-                                input.request_focus();
-                            }
-                            let toggle = ui.checkbox(&mut self.regex_mode, "Regular expression");
-                            if input.changed() || toggle.changed() {
-                                self.search = None;
-                                self.pattern = None;
-                                self.search_error.clear();
-                                self.hits.clear();
-                                self.selected_match = None;
-                                self.match_count = 0;
-                                r.fixed.clear_match();
-                                r.highlight = None;
-                                self.search_due = (!self.regex_mode
-                                    && self.query.trim().chars().take(2).count() == 2)
-                                    .then(|| {
-                                        std::time::Instant::now()
-                                            + std::time::Duration::from_millis(300)
-                                    });
-                            }
-                            if self.regex_mode {
-                                ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
-                            }
-                            if !self.search_error.is_empty() {
-                                ui.colored_label(ui.visuals().error_fg_color, &self.search_error);
-                            }
-                            let due = self.search_due.is_some_and(|time| {
-                                let wait =
-                                    time.saturating_duration_since(std::time::Instant::now());
-                                if !wait.is_zero() {
-                                    ctx.request_repaint_after(wait);
-                                }
-                                wait.is_zero()
-                            });
-                            let submit = ui
-                                .add_enabled(
-                                    !self.query.trim().is_empty(),
-                                    egui::Button::new("Search"),
-                                )
-                                .clicked();
-                            if due
-                                || submit
-                                || (input.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                            {
-                                self.search_due = None;
-                                self.hits.clear();
-                                self.match_count = 0;
-                                self.selected_match = None;
-                                self.pattern = None;
-                                self.search = None;
-                                self.search_error.clear();
-                                let term = if self.regex_mode {
-                                    self.query.as_str()
-                                } else {
-                                    self.query.trim()
-                                };
-                                if !term.is_empty() {
-                                    match reader_core::search::SearchQuery::new(
-                                        term,
-                                        self.regex_mode,
-                                    ) {
-                                        Ok(pattern) => {
-                                            self.pattern = Some(pattern.clone());
-                                            r.fixed.clear_match();
-                                            self.search = Some(Search::start(
-                                                r.path.clone(),
-                                                r.search_cache.clone(),
-                                                match &r.doc {
-                                                    Document::Pdf(p) => search::Source::Pdf(
-                                                        p.engine.clone(),
-                                                        r.extract.ocr_pages.clone(),
-                                                    ),
-                                                    Document::Epub(e) => {
-                                                        search::Source::Epub(e.clone())
-                                                    }
-                                                    Document::Comic(_) => unreachable!(),
-                                                },
-                                                if matches!(r.doc, Document::Pdf(_)) {
-                                                    r.pos.page
-                                                } else {
-                                                    r.pos.chapter
-                                                },
-                                                pattern,
-                                                ctx.clone(),
-                                            ))
-                                        }
-                                        Err(err) => self.search_error = err,
-                                    }
-                                }
-                            }
-                            if let Some(rx) = &self.search {
-                                loop {
-                                    match rx.results.try_recv() {
-                                        Ok(Ok(hits)) => {
-                                            self.match_count +=
-                                                hits.iter().map(|h| h.count).sum::<usize>();
-                                            self.hits.extend(hits);
-                                        }
-                                        Ok(Err(err)) => r.warning = err,
-                                        Err(mpsc::TryRecvError::Disconnected) => {
-                                            self.search = None;
-                                            break;
-                                        }
-                                        Err(mpsc::TryRecvError::Empty) => break,
-                                    }
-                                }
-                            }
-                            if self.search.is_some() || self.pattern.is_some() {
-                                ui.horizontal(|ui| {
-                                    if self.search.is_some() {
-                                        ui.spinner();
-                                    }
-                                    let mut label = match self.match_count {
-                                        0 if self.search.is_some() => "Searching…".into(),
-                                        0 => "No matches".into(),
-                                        1 => "1 match".into(),
-                                        n => format!("{n} matches"),
-                                    };
-                                    if let Some(job) = &self.search {
-                                        let total = match &r.doc {
-                                            Document::Epub(e) => e.chapters.len(),
-                                            Document::Pdf(p) => p.count,
-                                            _ => 0,
-                                        };
-                                        label.push_str(&format!(
-                                            " · {} / {total}",
-                                            job.scanned().min(total)
-                                        ));
-                                    }
-                                    ui.label(label);
-                                });
-                            }
-                            if !self.hits.is_empty() {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button("Previous match")
-                                        .on_hover_text("Shift+F3")
-                                        .clicked()
-                                    {
-                                        step = Some(false);
-                                    }
-                                    if ui.button("Next match").on_hover_text("F3").clicked() {
-                                        step = Some(true);
-                                    }
-                                });
-                                if let Some(forward) = step {
-                                    select = search::step(&self.hits, self.selected_match, forward);
-                                }
-                            }
-                            let max_height = if self.contents {
-                                ui.available_height() * 0.5
-                            } else {
-                                ui.available_height()
-                            };
-                            let row_height = ui.text_style_height(&egui::TextStyle::Small)
-                                + ui.spacing().item_spacing.y
-                                + ui.spacing().interact_size.y;
-                            let stride = row_height + ui.spacing().item_spacing.y;
-                            let mut scroll = egui::ScrollArea::vertical()
-                                .id_salt("matches")
-                                .max_height(max_height);
-                            if let Some((index, _)) = select {
-                                let id = ui.make_persistent_id(egui::Id::new("matches"));
-                                let offset = egui::scroll_area::State::load(ctx, id)
-                                    .map_or(0.0, |state| state.offset.y);
-                                let top = index as f32 * stride;
-                                let height = max_height.max(stride);
-                                if top < offset {
-                                    scroll = scroll.vertical_scroll_offset(top);
-                                } else if top + stride > offset + height {
-                                    scroll = scroll.vertical_scroll_offset(top + stride - height);
-                                }
-                            }
-                            scroll.show_rows(ui, row_height, self.hits.len(), |ui, range| {
-                                keyboard::scroll_region(ui, "Scroll search results");
-                                for index in range {
-                                    let hit = &self.hits[index];
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(&hit.label).small())
-                                            .truncate(),
-                                    );
-                                    let normal = egui::TextFormat {
-                                        font_id: egui::TextStyle::Body.resolve(ui.style()),
-                                        color: ui.visuals().text_color(),
-                                        ..Default::default()
-                                    };
-                                    let matched = egui::TextFormat {
-                                        underline: egui::Stroke::new(1.0_f32, normal.color),
-                                        ..normal.clone()
-                                    };
-                                    let mut line = egui::text::LayoutJob::default();
-                                    line.append(
-                                        &hit.snippet[..hit.emphasis.start],
-                                        0.,
-                                        normal.clone(),
-                                    );
-                                    line.append(&hit.snippet[hit.emphasis.clone()], 0., matched);
-                                    line.append(&hit.snippet[hit.emphasis.end..], 0., normal);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(line).truncate().selected(
-                                                select
-                                                    .or(self.selected_match)
-                                                    .is_some_and(|(row, _)| row == index),
-                                            ),
-                                        )
-                                        .on_hover_text(&hit.snippet)
-                                        .clicked()
-                                    {
-                                        select = Some((index, 0));
-                                    }
-                                }
-                            });
+                        if self.find.open {
+                            select = self.find.show(ui, r, focus_find, step);
                         }
                         if let Document::Epub(e) = &r.doc {
                             if self.contents {
@@ -1768,13 +1544,13 @@ impl eframe::App for App {
                     });
             }
             if let Some((row, number)) = select {
-                let hit = &self.hits[row];
-                self.selected_match = select;
+                let hit = &self.find.hits[row];
+                self.find.selected_match = select;
                 to = Some((hit.section, hit.range.start));
                 highlight = Some(hit.range.clone());
                 if hit.ocr {
                     if let (Some(page), Some(query)) =
-                        (r.extract.ocr_pages.get(hit.section), &self.pattern)
+                        (r.extract.ocr_pages.get(hit.section), &self.find.pattern)
                     {
                         ocr_match = query
                             .occurrence(&page.text, hit.range.clone(), number)
@@ -1805,11 +1581,11 @@ impl eframe::App for App {
                     r.load(ctx);
                 }
                 if let (Document::Epub(_), Some((row, number)), Some(pattern)) =
-                    (&r.doc, select, &self.pattern)
+                    (&r.doc, select, &self.find.pattern)
                 {
                     let matched = pattern
-                        .occurrence(&r.chapter.text, self.hits[row].range.clone(), number)
-                        .unwrap_or_else(|| self.hits[row].range.clone());
+                        .occurrence(&r.chapter.text, self.find.hits[row].range.clone(), number)
+                        .unwrap_or_else(|| self.find.hits[row].range.clone());
                     r.pos.offset = Some(matched.start);
                     highlight = Some(matched);
                 }
@@ -1818,7 +1594,7 @@ impl eframe::App for App {
                     r.fixed.reveal(c, ocr_match.unwrap_or_default());
                 }
                 if let (Document::Pdf(pdf), Some((range, number)), Some(query)) =
-                    (&r.doc, pdf_match, &self.pattern)
+                    (&r.doc, pdf_match, &self.find.pattern)
                 {
                     if let Some(engine) = &pdf.engine {
                         r.fixed
@@ -1837,6 +1613,7 @@ impl eframe::App for App {
         }
         if !self.focus_mode {
             let frame = egui::Frame::side_top_panel(&ctx.style())
+                .fill(self.theme.chrome())
                 .inner_margin(egui::Margin::symmetric(10, 4));
             egui::TopBottomPanel::bottom("footer")
                 .frame(frame)

@@ -108,19 +108,16 @@ impl SearchQuery {
     }
 }
 
-/// Keep each result one line tall without changing where the underlying match starts.
+/// Make a short excerpt on word boundaries. Match offsets always refer to the unmodified source.
 pub fn excerpt(text: &str, range: Range<usize>) -> (String, Range<usize>) {
-    let before = &text[..range.start];
-    let left = before.char_indices().rev().nth(9).map_or(0, |(i, _)| i);
-    let mut snippet = String::new();
-    let mut push = |s: &str, limit: usize| {
-        for ch in s.chars().take(limit) {
+    fn append(out: &mut String, s: &str) {
+        for ch in s.chars() {
             if ch.is_whitespace() {
-                if !snippet.ends_with(' ') {
-                    snippet.push(' ');
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
                 }
             } else if !matches!(ch, '\u{ad}' | '\x02') {
-                snippet.push(
+                out.push(
                     if ch.is_control() || matches!(ch, '\u{ffff}' | '\u{fffe}') {
                         char::REPLACEMENT_CHARACTER
                     } else {
@@ -129,11 +126,50 @@ pub fn excerpt(text: &str, range: Range<usize>) -> (String, Range<usize>) {
                 );
             }
         }
-        snippet.len()
-    };
-    let start = push(&before[left..], 10);
-    let end = push(&text[range.clone()], 65);
-    push(&text[range.end..], 45);
+    }
+    let before = &text[..range.start];
+    let left = before.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
+    let mut prefix = &before[left..];
+    let mut clipped = left > 0;
+    if let Some((_, line)) = prefix.rsplit_once(['\n', '\r']) {
+        clipped = false;
+        prefix = line;
+    } else if left > 0 && !before[..left].ends_with(char::is_whitespace) {
+        if let Some(space) = prefix.find(char::is_whitespace) {
+            prefix = prefix[space..].trim_start();
+        }
+    }
+    let mut snippet = String::new();
+    if clipped && !prefix.trim().is_empty() {
+        snippet.push('…');
+    }
+    append(&mut snippet, prefix);
+    let start = snippet.len();
+    let matched = &text[range.clone()];
+    let stop = matched
+        .char_indices()
+        .nth(65)
+        .map_or(matched.len(), |(n, _)| n);
+    append(&mut snippet, &matched[..stop]);
+    if stop < matched.len() {
+        snippet.push('…');
+    }
+    let end = snippet.len();
+    let after = &text[range.end..];
+    let right = after.char_indices().nth(58).map_or(after.len(), |(n, _)| n);
+    let tail = &after[..right];
+    if let Some((line, _)) = tail.split_once(['\r', '\n']) {
+        append(&mut snippet, line);
+    } else if right < after.len() {
+        let until = tail
+            .rfind(char::is_whitespace)
+            .filter(|n| *n > 0)
+            .unwrap_or(right);
+        append(&mut snippet, &tail[..until]);
+        snippet.push('…');
+    } else {
+        append(&mut snippet, tail);
+    }
     (snippet, start..end)
 }
 
@@ -164,6 +200,25 @@ mod tests {
         assert_eq!(matches("E-Mail", false, "E-\r\nMail"), ["E-\r\nMail"]);
         assert_eq!(matches("a.b", false, "acb a.b"), ["a.b"]);
     }
+    #[test]
+    fn snippet_keeps_match_boundaries_and_starts_at_a_complete_line_or_word() {
+        let text = "An entirely different line of text.\nÜber die grünen\r\nÄpfel und Böden.";
+        let range = SearchQuery::new("grünen Äpfel", false)
+            .unwrap()
+            .ranges(text, 0)
+            .next()
+            .unwrap();
+        let (shown, matched) = excerpt(text, range);
+        assert_eq!(shown, "Über die grünen Äpfel und Böden.");
+        assert_eq!(&shown[matched], "grünen Äpfel");
+        let text = "This is much more context than fits before the word Garten.";
+        let start = text.find("Garten").unwrap();
+        let (shown, matched) = excerpt(text, start..start + 6);
+        assert!(shown.starts_with("…"));
+        assert!(!shown.starts_with("…ts"));
+        assert_eq!(&shown[matched], "Garten");
+    }
+
     #[test]
     fn regex_uses_source_text_boundaries_and_skips_empty_matches() {
         let text = "Öl.\r\nÖl2";

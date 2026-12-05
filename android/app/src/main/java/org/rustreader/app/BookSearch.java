@@ -276,7 +276,7 @@ final class BookSearch {
           });
       dialog.show();
       dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submit());
+      dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> submitFromKeyboard());
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> more());
       list.setOnItemClickListener((parent, view, index, id) -> visit(index));
       term.addTextChangedListener(
@@ -296,7 +296,7 @@ final class BookSearch {
                 || (event != null
                     && event.getAction() == KeyEvent.ACTION_DOWN
                     && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
-              submit();
+              submitFromKeyboard();
               return true;
             }
             return false;
@@ -308,6 +308,13 @@ final class BookSearch {
         if (direction > 0 && results.hits.size() >= results.limit) more();
         else resume();
       } else changed();
+    }
+
+    private void submitFromKeyboard() {
+      android.view.inputmethod.InputMethodManager keyboard =
+          activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+      if (keyboard != null) keyboard.hideSoftInputFromWindow(term.getWindowToken(), 0);
+      submit();
     }
 
     void visit(int index) {

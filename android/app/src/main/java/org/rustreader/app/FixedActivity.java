@@ -19,7 +19,8 @@ public final class FixedActivity extends Activity
   private PdfTools tools;
   private SpreadView view;
   private TextView status;
-  private Button find, toggle, returnButton, previous, next;
+  private ReaderToolbar toolbar;
+  private Button find, extract, toggle, returnButton, previous, next;
   private FixedPosition position;
   private volatile int ticket;
   private boolean ready;
@@ -62,132 +63,17 @@ public final class FixedActivity extends Activity
               i.getSystemWindowInsetBottom());
           return i;
         });
-    LinearLayout top = new LinearLayout(this);
-    android.widget.HorizontalScrollView toolbar = new android.widget.HorizontalScrollView(this);
-    toolbar.setHorizontalScrollBarEnabled(false);
-    toolbar.addView(top);
+    toolbar = new ReaderToolbar(this);
     root.addView(toolbar);
-    if (fileManager) button(top, "Open", this::pick);
-    else button(top, "Books", this::finish);
-    toggle =
-        button(
-            top,
-            "Spread",
-            () -> {
-              if (document != null) {
-                position.autoSpread = false;
-                position.spread = !position.spread;
-                position.resetPan();
-                render();
-              }
-            });
-    button(top, "Fit width", () -> view.fit(false));
-    find = button(top, "Find", this::findText);
-    find.setVisibility(android.view.View.GONE);
-
-    button(
-        top,
-        "Details",
-        () -> {
-          if (tools != null) tools.inspect(false, document.name);
-          else if (document != null) inspectComic();
-        });
-    button(
-        top,
-        "More",
-        () -> {
-          if (document == null) return;
-          java.util.ArrayList<String> choices =
-              new java.util.ArrayList<>(
-                  java.util.Arrays.asList(
-                      "Fit page",
-                      "Hide controls",
-                      "Reading options",
-                      "Bookmarks",
-                      "Notes & highlights"));
-          choices.add("Page layout");
-          choices.add("Keyboard controls");
-          if (tools != null) choices.add("Page actions");
-          choices.add("Page thumbnails");
-          if (tools != null) {
-            choices.add("Contents");
-            choices.add("Find in PDF");
-            choices.add("Extract content");
-            choices.add("Select PDF text");
-            choices.add("Select PDF region");
-          }
-          if (!history.isEmpty()) choices.add("Back to reading position");
-          new AlertDialog.Builder(this)
-              .setItems(
-                  choices.toArray(new String[0]),
-                  (dialog, i) -> {
-                    switch (choices.get(i)) {
-                      case "Page actions":
-                        pageActions();
-                        break;
-                      case "Keyboard controls":
-                        window.help();
-                        break;
-                      case "Fit page":
-                        view.fit(true);
-                        break;
-                      case "Hide controls":
-                        window.toggle();
-                        break;
-                      case "Reading options":
-                        window.options();
-                        break;
-                      case "Page layout":
-                        layoutOptions();
-                        break;
-                      case "Page thumbnails":
-                        new PageThumbnails(this, document, worker, this::goToPage)
-                            .show(position.page);
-                        break;
-                      case "Bookmarks":
-                        bookmarks(false);
-                        break;
-                      case "Notes & highlights":
-                        bookmarks(true);
-                        break;
-                      case "Back to reading position":
-                        back();
-                        break;
-                      case "Select PDF region":
-                        drawRegion();
-                        break;
-                      case "Select PDF text":
-                        view.selectText(true);
-                        Toast.makeText(
-                                this,
-                                "Drag from the first to the last word on the spread",
-                                Toast.LENGTH_LONG)
-                            .show();
-                        break;
-                      case "Contents":
-                        tools.inspect(true, document.name);
-                        break;
-                      case "Extract content":
-                        int first = position.start(), end = position.end();
-                        if (end == first + 1)
-                          tools.extract(first, position.count, document.name, export);
-                        else
-                          new AlertDialog.Builder(this)
-                              .setTitle("Extract from page")
-                              .setItems(
-                                  new String[] {"Page " + (first + 1), "Page " + (first + 2)},
-                                  (dialog2, index) ->
-                                      tools.extract(
-                                          first + index, position.count, document.name, export))
-                              .show();
-                        break;
-                      case "Find in PDF":
-                        findText();
-                        break;
-                    }
-                  })
-              .show();
-        });
+    toolbar.add("Open", "Open book", 0, this::pick);
+    toggle = toolbar.add("Two pages", null, 3, this::toggleSpread);
+    toolbar.add("Fit width", "Fit width", 5, () -> view.fit(false));
+    find = toolbar.add("Find", "Find in PDF", 1, this::findText);
+    extract = toolbar.add("Extract", "Extract content", 2, this::extractContent);
+    toolbar.available(find, false);
+    toolbar.available(extract, false);
+    toolbar.add("Book details", "Book details", 4, this::details);
+    toolbar.more(this::more);
     view = new SpreadView(this, this);
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout bottom = new LinearLayout(this);
@@ -205,7 +91,7 @@ public final class FixedActivity extends Activity
     next = button(bottom, "›", () -> turn(true));
     next.setContentDescription("Next page");
     setContentView(root);
-    window = new ReadingWindow(this, top, bottom, view, this);
+    window = new ReadingWindow(this, toolbar, bottom, view, this);
     if (state != null && state.getBoolean("focus")) window.toggle();
     status.setText("Opening…");
   }
@@ -239,6 +125,7 @@ public final class FixedActivity extends Activity
             // last book. An expired grant or corrupt download is recoverable.
             Positions.app(this).edit().putString("last", uri.toString()).apply();
             document = book;
+            toolbar.title(book.name);
             position = restored;
             marks =
                 new Bookmarks(this, book.identity, worker, () -> view.highlights(marks.entries()));
@@ -247,7 +134,8 @@ public final class FixedActivity extends Activity
             android.os.ParcelFileDescriptor textFd = book.takeTextDescriptor();
             if (textFd != null) {
               tools = new PdfTools(this, textFd);
-              find.setVisibility(android.view.View.VISIBLE);
+              toolbar.available(find, true);
+              toolbar.available(extract, true);
             }
             openingImages = images;
             openingSize = size;
@@ -337,14 +225,74 @@ public final class FixedActivity extends Activity
     state.putParcelableArrayList("history", new java.util.ArrayList<>(history));
   }
 
+  private void toggleSpread() {
+    if (document == null) return;
+    position.autoSpread = false;
+    position.spread = !position.spread;
+    position.resetPan();
+    render();
+  }
+
+  private void details() {
+    if (document == null) return;
+    if (tools != null) tools.inspect(false, document.name);
+    else inspectComic();
+  }
+
+  private void extractContent() {
+    if (tools == null || document == null) return;
+    int first = position.start();
+    if (position.end() == first + 1) {
+      tools.extract(first, position.count, document.name, export);
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Extract from page")
+        .setItems(
+            new String[] {"Page " + (first + 1), "Page " + (first + 2)},
+            (dialog, index) -> tools.extract(first + index, position.count, document.name, export))
+        .show();
+  }
+
+  private void more() {
+    java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
+    if (!Intent.ACTION_VIEW.equals(getIntent().getAction()))
+      items.put("Back to EPUB reader", this::finish);
+    if (document != null) {
+      items.put("Fit page", () -> view.fit(true));
+      items.put("Hide controls", window::toggle);
+      items.put("Bookmarks", () -> bookmarks(false));
+      items.put("Notes & highlights", () -> bookmarks(true));
+      items.put("Page layout", this::layoutOptions);
+      items.put(
+          "Page thumbnails",
+          () -> new PageThumbnails(this, document, worker, this::goToPage).show(position.page));
+      items.put("Book details", this::details);
+      if (tools != null) {
+        items.put("Page actions", this::pageActions);
+        items.put("Contents", () -> tools.inspect(true, document.name));
+        items.put("Find in PDF", this::findText);
+        items.put("Extract content", this::extractContent);
+        items.put(
+            "Select PDF text",
+            () -> {
+              view.selectText(true);
+              Toast.makeText(
+                      this, "Drag from the first to the last word on the spread", Toast.LENGTH_LONG)
+                  .show();
+            });
+        items.put("Select PDF region", this::drawRegion);
+      }
+      if (!history.isEmpty()) items.put("Back to reading position", this::back);
+    }
+    items.put("Reading options", window::options);
+    items.put("Keyboard controls", window::help);
+    toolbar.showMore(items);
+  }
+
   private Button button(LinearLayout row, String text, Runnable run) {
-    Button b = new Button(this);
-    b.setText(text);
-    b.setAllCaps(false);
-    b.setMinWidth(0);
-    b.setMinimumWidth(0);
+    Button b = ReadingWindow.control(this, text, run);
     row.addView(b);
-    b.setOnClickListener(v -> run.run());
     return b;
   }
 

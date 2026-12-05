@@ -62,7 +62,9 @@ impl Panel {
                 _ => true,
             };
             egui::SidePanel::right("bookmarks")
-                .default_width(260.)
+                .frame(r.style().theme.side_panel(ctx))
+                .default_width(280.)
+                .width_range(160.0..=(ctx.screen_rect().width() * 0.48).clamp(164., 480.))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.notes, false, "Bookmarks");
