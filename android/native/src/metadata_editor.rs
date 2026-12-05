@@ -4,7 +4,7 @@ use jni::{
     sys::{jboolean, jint, jstring},
     JNIEnv,
 };
-use reader_core::editing::{self, Values};
+use reader_core::editing::{self, Metadata};
 use std::{fs::File, os::fd::BorrowedFd};
 
 fn input(fd: jint) -> Result<File, String> {
@@ -17,7 +17,7 @@ fn input(fd: jint) -> Result<File, String> {
         .map(File::from)
         .map_err(|e| e.to_string())
 }
-fn fields(env: &mut JNIEnv, json: JString) -> Result<Values, String> {
+fn fields(env: &mut JNIEnv, json: JString) -> Result<Metadata, String> {
     let json: String = env.get_string(&json).map_err(|e| e.to_string())?.into();
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
@@ -36,7 +36,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_editableFields(
         } else {
             editing::epub_fields(file)?
         };
-        let json = serde_json::json!({"values":values,"isbn_locked":isbn_locked}).to_string();
+        let json = serde_json::json!({"metadata":values,"isbn_locked":isbn_locked}).to_string();
         env.new_string(json)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
@@ -50,12 +50,23 @@ pub extern "system" fn Java_org_rustreader_app_Native_metadataFilename(
     pdf: jboolean,
     old: JString,
     new: JString,
+    order: jint,
 ) -> jstring {
     let result = (|| {
         let old = fields(&mut env, old)?;
         let new = fields(&mut env, new)?;
-        editing::validate(&old, &new)?;
-        let name = editing::filename(&new, if pdf != 0 { "pdf" } else { "epub" })?;
+        let checked = new.checked(&old, pdf != 0)?;
+        let order = match order {
+            0 => editing::FilenameOrder::TitleAuthor,
+            1 => editing::FilenameOrder::AuthorTitle,
+            2 => editing::FilenameOrder::Title,
+            _ => return Err("Unknown filename format.".into()),
+        };
+        let name = editing::filename(
+            &checked.values,
+            if pdf != 0 { "pdf" } else { "epub" },
+            order,
+        )?;
         env.new_string(name)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
@@ -89,7 +100,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_saveEditedBook(
         } else {
             editing::read_epub(verified)?
         };
-        editing::verify(&saved, &new)
+        saved.verify(&new.checked(&old, pdf != 0)?)
     })();
     deliver(&mut env, result)
 }

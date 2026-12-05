@@ -1,7 +1,7 @@
 use crate::pdf_navigation::task;
 use eframe::egui;
 use reader_core::{
-    editing::{self, Values, LABELS},
+    editing::{self, Credit, FilenameOrder, Metadata, LABELS},
     Result,
 };
 use std::{
@@ -16,7 +16,7 @@ fn extension(path: &Path) -> Result<&str> {
         .ok_or_else(|| "Missing book extension".into())
 }
 #[cfg(test)]
-fn read(path: &Path) -> Result<Values> {
+fn read(path: &Path) -> Result<Metadata> {
     let source = File::open(path).map_err(|e| e.to_string())?;
     if extension(path)?.eq_ignore_ascii_case("epub") {
         editing::read_epub(source)
@@ -39,8 +39,8 @@ fn revision(file: &File) -> Result<Revision> {
     })
 }
 struct Draft {
-    old: Values,
-    values: Values,
+    old: Metadata,
+    values: Metadata,
     revision: Revision,
     isbn_locked: bool,
 }
@@ -82,8 +82,8 @@ fn replace_book(temp: tempfile::NamedTempFile, destination: &Path) -> Result<()>
 fn write_copy(
     source: &Path,
     dest: &Path,
-    old: &Values,
-    new: &Values,
+    old: &Metadata,
+    new: &Metadata,
     stamp: &Revision,
     replace_state: Option<&Path>,
 ) -> Result<()> {
@@ -118,7 +118,7 @@ fn write_copy(
     } else {
         reader_pdf::editing::read_pdf(tmp.reopen().map_err(|e| e.to_string())?)?
     };
-    editing::verify(&checked, new)?;
+    checked.verify(&new.checked(old, ext.eq_ignore_ascii_case("pdf"))?)?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     if let Some(state) = replace_state {
         let now = File::open(source).map_err(|e| e.to_string())?;
@@ -139,12 +139,130 @@ fn write_copy(
     }
     Ok(())
 }
+fn credit_rows(ui: &mut egui::Ui, credits: &mut Vec<Credit>, saved: usize, label: &str) {
+    let mut remove = None;
+    for (i, p) in credits.iter_mut().enumerate() {
+        ui.push_id((label, i), |ui| {
+            let role = match p.role.as_str() {
+                "aut" => "Author",
+                "edt" => "Editor",
+                "trl" => "Translator",
+                other => other,
+            };
+            let name = if role.is_empty() {
+                format!("{label} {}", i + 1)
+            } else {
+                format!("{label} {} · {role}", i + 1)
+            };
+            let caption = ui.label(name);
+            ui.horizontal(|ui| {
+                let width = if i >= saved {
+                    ui.available_width() - 68.0
+                } else {
+                    ui.available_width()
+                };
+                ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(width.max(80.0)))
+                    .labelled_by(caption.id);
+                if i >= saved && ui.button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        credits.remove(i);
+    }
+}
+
+fn contributors(ui: &mut egui::Ui, draft: &mut Draft, pdf: bool) {
+    let count = draft.values.creators.len() + draft.values.contributors.len();
+    egui::CollapsingHeader::new(format!("Contributors ({count})")).id_salt("credit list").show(ui,|ui|{
+        if pdf {
+            ui.label("The PDF author field and XMP credits can differ. Matching author names update together.");
+        }
+        credit_rows(ui, &mut draft.values.creators, draft.old.creators.len(), if pdf {"XMP creator"} else {"Additional creator"});
+        credit_rows(ui, &mut draft.values.contributors,draft.old.contributors.len(), if pdf {"XMP contributor"} else {"Contributor"});
+        ui.menu_button("Add credit…",|ui|{
+            for (label,is_creator,role) in [("Creator",true,""),("Contributor",false,""),("Editor",false,"edt"),("Translator",false,"trl")] {
+                if pdf && !role.is_empty(){continue;}
+                if ui.button(label).clicked(){
+                    let list=if is_creator {&mut draft.values.creators} else {&mut draft.values.contributors};
+                    list.push(Credit { name:String::new(),role:role.into() });
+                    ui.close_menu();
+                }
+            }
+        });
+    });
+}
+
+struct DestinationCheck {
+    path: PathBuf,
+    since: std::time::Instant,
+    pending: Option<Receiver<std::io::Result<bool>>>,
+    result: Option<std::io::Result<bool>>,
+}
+impl DestinationCheck {
+    fn show(check: &mut Option<Self>, ui: &mut egui::Ui, path: &Path, original: &Path) -> bool {
+        if path == original {
+            *check = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if check.as_ref().is_none_or(|c| c.path != path) {
+            *check = Some(Self {
+                path: path.to_owned(),
+                since: now,
+                pending: None,
+                result: None,
+            });
+        }
+        let check = check.as_mut().unwrap();
+        if let Some(result) = check.pending.as_ref().and_then(|job| job.try_recv().ok()) {
+            check.pending = None;
+            check.result = Some(result);
+        }
+        if check.pending.is_none() && check.result.is_none() {
+            let pause = std::time::Duration::from_millis(250);
+            let elapsed = now - check.since;
+            if elapsed < pause {
+                ui.ctx().request_repaint_after(pause - elapsed);
+            } else {
+                let name = check.path.clone();
+                check.pending = Some(task(ui.ctx(), move || {
+                    match std::fs::symlink_metadata(name) {
+                        Ok(_) => Ok(true),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                        Err(e) => Err(e),
+                    }
+                }));
+            }
+        }
+        let exists = matches!(check.result, Some(Ok(true)));
+        let warning = match &check.result {
+            Some(Ok(true)) => Some("A file already has this name in the book’s folder.".to_owned()),
+            Some(Err(e)) => Some(format!("Could not check the proposed name: {e}")),
+            _ => None,
+        };
+        if let Some(message) = warning {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(message);
+                if ui.button("Check again").clicked() {
+                    check.result = None;
+                    ui.ctx().request_repaint();
+                }
+            });
+        }
+        exists
+    }
+}
+
 #[derive(Default)]
 pub struct Editor {
     loading: Option<Receiver<Result<Draft>>>,
     draft: Option<Draft>,
     saving: Option<Receiver<Result<(PathBuf, bool)>>>,
     message: String,
+    destination: Option<DestinationCheck>,
 }
 impl Editor {
     pub fn active(&self) -> bool {
@@ -159,6 +277,7 @@ impl Editor {
             .clicked()
         {
             self.message.clear();
+            self.destination = None;
             let path = path.to_owned();
             self.loading = Some(task(ui.ctx(), move || load(&path)));
         }
@@ -174,6 +293,7 @@ impl Editor {
         ctx: &egui::Context,
         path: &Path,
         state: &Path,
+        options: &mut crate::options::Options,
     ) -> Result<Option<PathBuf>> {
         if let Some(result) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
             self.loading = None;
@@ -196,46 +316,86 @@ impl Editor {
             return Ok(None);
         };
         let mut close = false;
+        let pdf = extension(path)?.eq_ignore_ascii_case("pdf");
         let modal = egui::Modal::new("metadata editor".into()).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() * 0.76).min(520.));
             ui.heading("Edit book metadata");
             ui.label(path.file_name().unwrap_or_default().to_string_lossy());
             ui.separator();
             ui.add_enabled_ui(self.saving.is_none(), |ui| {
-                egui::Grid::new("metadata fields")
-                    .num_columns(2)
-                    .spacing([12., 8.])
+                egui::ScrollArea::vertical()
+                    .id_salt("metadata form")
+                    .max_height((ctx.screen_rect().height() - 272.).max(96.))
                     .show(ui, |ui| {
-                        for (i, (label, value)) in
-                            LABELS.iter().zip(draft.values.iter_mut()).enumerate()
-                        {
-                            let locked = i == editing::ISBN && draft.isbn_locked;
-                            let caption =
-                                ui.label(if locked { "ISBN (package ID)" } else { *label });
-                            let mut field = egui::TextEdit::singleline(value)
-                                .desired_width(ui.available_width());
-                            if i == editing::YEAR {
-                                field = field.hint_text("YYYY, YYYY-MM or YYYY-MM-DD");
-                            }
-                            if locked {
-                                field = field.interactive(false);
-                            }
-                            ui.add(field).labelled_by(caption.id);
-                            ui.end_row();
-                        }
+                        egui::Grid::new("metadata fields")
+                            .num_columns(2)
+                            .spacing([12., 8.])
+                            .show(ui, |ui| {
+                                for (i, (label, value)) in LABELS
+                                    .iter()
+                                    .zip(draft.values.values.iter_mut())
+                                    .enumerate()
+                                {
+                                    let locked = i == editing::ISBN && draft.isbn_locked;
+                                    let caption =
+                                        ui.label(if locked { "ISBN (package ID)" } else { *label });
+                                    let mut field = egui::TextEdit::singleline(value)
+                                        .desired_width(ui.available_width());
+                                    if i == editing::YEAR {
+                                        field = field.hint_text("YYYY, YYYY-MM or YYYY-MM-DD");
+                                    }
+                                    if locked {
+                                        field = field.interactive(false);
+                                    }
+                                    ui.add(field).labelled_by(caption.id);
+                                    ui.end_row();
+                                }
+                            });
+                        contributors(ui, draft, pdf);
                     });
                 ui.separator();
-                let suggested = editing::validate(&draft.old, &draft.values)
-                    .and_then(|_| editing::filename(&draft.values, extension(path)?));
+                let mut order = options.filename_order;
+                ui.horizontal_wrapped(|ui| {
+                    let caption = ui.label("Filename format");
+                    egui::ComboBox::from_id_salt("filename order")
+                        .selected_text(order.label())
+                        .show_ui(ui, |ui| {
+                            for format in [
+                                FilenameOrder::TitleAuthor,
+                                FilenameOrder::AuthorTitle,
+                                FilenameOrder::Title,
+                            ] {
+                                ui.selectable_value(&mut order, format, format.label());
+                            }
+                        })
+                        .response
+                        .labelled_by(caption.id);
+                });
+                if order != options.filename_order {
+                    if let Err(e) = options.set_filename_order(order) {
+                        self.message = format!("Could not save filename format: {e}");
+                    }
+                }
+                let checked = draft.values.checked(&draft.old, pdf);
+                let valid = checked.is_ok();
+                let suggested = checked.and_then(|m| {
+                    editing::filename(&m.values, extension(path)?, options.filename_order)
+                });
+                let mut occupied = false;
                 if let Ok(name) = &suggested {
                     ui.strong("Suggested filename");
                     ui.label(name);
+                    occupied = DestinationCheck::show(
+                        &mut self.destination,
+                        ui,
+                        &path.with_file_name(name),
+                        path,
+                    );
                 } else if let Err(err) = &suggested {
                     ui.label(err);
                 }
                 let changed = draft.values != draft.old;
                 ui.horizontal_wrapped(|ui| {
-                    let valid = editing::validate(&draft.old, &draft.values).is_ok();
                     let apply = ui
                         .add_enabled(changed && valid, egui::Button::new("Save to open book"))
                         .clicked();
@@ -281,7 +441,7 @@ impl Editor {
                         let dest = path.with_file_name(name);
                         if ui
                             .add_enabled(
-                                !changed && dest != path,
+                                !changed && !occupied && dest != path,
                                 egui::Button::new("Rename open file"),
                             )
                             .on_disabled_hover_text(
@@ -292,6 +452,13 @@ impl Editor {
                             let (source, state, stamp) =
                                 (path.to_owned(), state.to_owned(), draft.revision.clone());
                             self.saving = Some(task(ctx, move || {
+                                if revision(&File::open(&source).map_err(|e| e.to_string())?)?
+                                    != stamp
+                                {
+                                    return Err(
+                                        "The file changed. Reopen the metadata editor.".into()
+                                    );
+                                }
                                 crate::file_state::rename(&source, &dest, &state, &stamp.id)
                                     .map_err(|e| e.to_string())?;
                                 Ok((dest, true))
@@ -328,15 +495,37 @@ mod tests {
                 .join(format!("{i}.{}", extension(&path).unwrap()));
             let loaded = load(&path).unwrap();
             let mut fields = loaded.old.clone();
-            fields[editing::TITLE] = "Edited verification title".into();
-            fields[editing::PUBLISHER] = "Test Verlag".into();
-            fields[editing::YEAR] = "2019-05".into();
-            fields[editing::AUTHOR] = "Verification author".into();
+            let pdf = extension(&path).unwrap().eq_ignore_ascii_case("pdf");
+            if let Some(person) = fields.contributors.first_mut() {
+                person.name = "Verification contributor & Co.".into();
+            }
+            fields.creators.push(Credit {
+                name: "Additional verification author".into(),
+                role: String::new(),
+            });
+            fields.contributors.push(Credit {
+                name: "Additional credit".into(),
+                role: if pdf { String::new() } else { "trl".into() },
+            });
+            fields.values[editing::TITLE] = "Edited verification title".into();
+            fields.values[editing::PUBLISHER] = "Test Verlag".into();
+            fields.values[editing::YEAR] = "2019-05".into();
+            fields.values[editing::AUTHOR] = "Verification author".into();
             if !loaded.isbn_locked {
-                fields[editing::ISBN] = "978-0-19-870210-8".into();
+                fields.values[editing::ISBN] = "978-0-19-870210-8".into();
             }
             write_copy(&path, &dest, &loaded.old, &fields, &loaded.revision, None).unwrap();
-            editing::verify(&read(&dest).unwrap(), &fields).unwrap();
+            read(&dest)
+                .unwrap()
+                .verify(
+                    &fields
+                        .checked(
+                            &loaded.old,
+                            extension(&path).unwrap().eq_ignore_ascii_case("pdf"),
+                        )
+                        .unwrap(),
+                )
+                .unwrap();
             assert_eq!(read(&path).unwrap(), loaded.old);
             if extension(&path).unwrap().eq_ignore_ascii_case("pdf") {
                 let library = Path::new("target/release")
@@ -388,7 +577,7 @@ mod tests {
         let d = load(&b).unwrap();
         let open_reader = File::open(&b).unwrap();
         let mut new = d.old.clone();
-        new[editing::TITLE] = "Another title".into();
+        new.values[editing::TITLE] = "Another title".into();
         write_copy(&b, &b, &d.old, &new, &d.revision, Some(&state)).unwrap();
         assert_eq!(read(&b).unwrap(), new);
         assert_eq!(editing::read_epub(open_reader).unwrap(), d.old);
@@ -403,8 +592,8 @@ mod tests {
             let dest = dir.path().join(name);
             let old = read(&src).unwrap();
             let mut new = old.clone();
-            new[editing::TITLE] = "Märchen & more".into();
-            new[editing::YEAR] = "2019-05".into();
+            new.values[editing::TITLE] = "Märchen & more".into();
+            new.values[editing::YEAR] = "2019-05".into();
             write_copy(&src, &dest, &old, &new, &load(&src).unwrap().revision, None).unwrap();
             assert_eq!(read(&dest).unwrap(), new);
             assert!(

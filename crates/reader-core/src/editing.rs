@@ -9,6 +9,96 @@ use std::{
 use zip::{ZipArchive, ZipWriter};
 
 pub type Values = [String; 5];
+/// One source credit is one name, including any punctuation within it.
+/// Existing EPUB roles are retained even when the name changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Credit {
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Metadata {
+    pub values: Values,
+    /// EPUB keeps the primary creator in the Author field. PDF keeps every XMP creator here.
+    pub creators: Vec<Credit>,
+    pub contributors: Vec<Credit>,
+}
+
+impl Metadata {
+    pub fn checked(&self, old: &Self, pdf: bool) -> Result<Self> {
+        validate(&old.values, &self.values)?;
+        for (original, edited) in [
+            (&old.creators, &self.creators),
+            (&old.contributors, &self.contributors),
+        ] {
+            if edited.len() < original.len() {
+                return Err("Existing credits must be preserved.".into());
+            }
+            for (i, person) in edited.iter().enumerate() {
+                let prior = original.get(i);
+                if prior == Some(person) {
+                    continue;
+                }
+                if person.name.trim().is_empty()
+                    || person
+                        .name
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+                    || person.name.len() > 4096
+                {
+                    return Err(
+                        "Enter a name of up to 4096 bytes for each new or changed credit.".into(),
+                    );
+                }
+                if prior.is_some_and(|p| p.role != person.role)
+                    || (prior.is_none()
+                        && !(person.role.is_empty()
+                            || (!pdf && matches!(person.role.as_str(), "aut" | "edt" | "trl"))))
+                {
+                    return Err("Unsupported change to a contributor role.".into());
+                }
+            }
+        }
+        let mut result = self.clone();
+        if pdf {
+            let previous = old.creators.first().map(|p| p.name.as_str());
+            if let Some(first) = result.creators.first_mut() {
+                if previous == Some(old.values[AUTHOR].as_str()) {
+                    if first.name == old.values[AUTHOR] {
+                        first.name.clone_from(&self.values[AUTHOR]);
+                    } else if old.values[AUTHOR] == self.values[AUTHOR] {
+                        result.values[AUTHOR].clone_from(&first.name);
+                    }
+                } else if old.values[AUTHOR].is_empty()
+                    && previous.is_none()
+                    && result.values[AUTHOR].is_empty()
+                {
+                    result.values[AUTHOR].clone_from(&first.name);
+                }
+            } else if old.values[AUTHOR] != self.values[AUTHOR] && !self.values[AUTHOR].is_empty() {
+                result.creators.push(Credit {
+                    name: self.values[AUTHOR].clone(),
+                    role: String::new(),
+                });
+            }
+        } else if self.creators.len() > old.creators.len() && self.values[AUTHOR].trim().is_empty()
+        {
+            return Err("Enter the primary author before adding another creator.".into());
+        }
+        Ok(result)
+    }
+
+    pub fn verify(&self, expected: &Self) -> Result<()> {
+        verify(&self.values, &expected.values)?;
+        if self.creators != expected.creators || self.contributors != expected.contributors {
+            return Err("The saved contributors could not be verified.".into());
+        }
+        Ok(())
+    }
+}
+
 pub const TITLE: usize = 0;
 pub const AUTHOR: usize = 1;
 pub const YEAR: usize = 2;
@@ -99,21 +189,37 @@ pub fn verify(saved: &Values, requested: &Values) -> Result<()> {
     }
     Ok(())
 }
-pub fn filename(v: &Values, ext: &str) -> Result<String> {
-    if v[TITLE].trim().is_empty() {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FilenameOrder {
+    #[default]
+    TitleAuthor,
+    AuthorTitle,
+    Title,
+}
+impl FilenameOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TitleAuthor => "Title - Author (Year)",
+            Self::AuthorTitle => "Author - Title (Year)",
+            Self::Title => "Title (Year)",
+        }
+    }
+}
+pub fn filename(v: &Values, ext: &str, order: FilenameOrder) -> Result<String> {
+    let title = v[TITLE].trim();
+    if title.is_empty() {
         return Err("Enter a title to generate a filename.".into());
     }
-    let mut name = v[TITLE].trim().to_owned();
-    if !v[AUTHOR].trim().is_empty() {
-        name.push_str(" - ");
-        name.push_str(v[AUTHOR].trim());
-    }
-    if !v[YEAR].is_empty() {
-        name.push_str(&format!(
-            " ({})",
-            publication_date(&v[YEAR]).get(..4).unwrap_or(&v[YEAR])
-        ));
-    }
+    let author = v[AUTHOR].trim();
+    let name = match order {
+        FilenameOrder::TitleAuthor if !author.is_empty() => format!("{title} - {author}"),
+        FilenameOrder::AuthorTitle if !author.is_empty() => format!("{author} - {title}"),
+        _ => title.into(),
+    };
+    let year = publication_date(&v[YEAR])
+        .get(..4)
+        .map(|year| format!(" ({year})"))
+        .unwrap_or_default();
     let mut stem = String::new();
     for c in name.chars() {
         let c = if c.is_control() || "<>:\"/\\|?*".contains(c) {
@@ -121,7 +227,7 @@ pub fn filename(v: &Values, ext: &str) -> Result<String> {
         } else {
             c
         };
-        if stem.len() + c.len_utf8() > 240 {
+        if stem.len() + c.len_utf8() + year.len() > 240 {
             break;
         }
         stem.push(c);
@@ -145,7 +251,10 @@ pub fn filename(v: &Values, ext: &str) -> Result<String> {
     if !["epub", "pdf"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
         return Err("Unsupported filename extension.".into());
     }
-    Ok(format!("{}{stem}.{ext}", if reserved { "_" } else { "" }))
+    Ok(format!(
+        "{}{stem}{year}.{ext}",
+        if reserved { "_" } else { "" }
+    ))
 }
 
 pub fn escape(s: &str) -> String {
@@ -307,7 +416,105 @@ fn opf_node<'a>(meta: Node<'a, 'a>, i: usize) -> Option<Node<'a, 'a>> {
         _ => true,
     })
 }
-fn parse_fields(xml: &str) -> Result<(Values, bool)> {
+fn credit_nodes<'a>(meta: Node<'a, 'a>, tag: &'static str) -> Vec<Node<'a, 'a>> {
+    let primary = opf_node(meta, AUTHOR);
+    fields(meta, tag)
+        .filter(|n| Some(*n) != primary && !n.children().any(|c| c.is_element()))
+        .collect()
+}
+fn epub_credits(meta: Option<Node<'_, '_>>, tag: &'static str) -> Vec<Credit> {
+    let Some(meta) = meta else { return Vec::new() };
+    credit_nodes(meta, tag)
+        .into_iter()
+        .map(|n| Credit {
+            name: n
+                .children()
+                .filter(Node::is_text)
+                .filter_map(|c| c.text())
+                .collect(),
+            role: n
+                .attribute((OPF, "role"))
+                .or_else(|| refines(meta, n, "role"))
+                .unwrap_or("")
+                .into(),
+        })
+        .collect()
+}
+
+fn insert_fields(xml: &str, root: Node<'_, '_>, fields: &str) -> Result<Patch> {
+    if let Some(meta) = root.children().find(|c| {
+        c.tag_name().name() == "metadata" && c.tag_name().namespace() == root.tag_name().namespace()
+    }) {
+        return body(xml, meta, fields, true);
+    }
+    let prefix = root
+        .lookup_prefix(OPF)
+        .map(|p| format!("{p}:"))
+        .unwrap_or_default();
+    let insert = format!("<{prefix}metadata>{fields}</{prefix}metadata>");
+    if let Some(child) = root.children().find(Node::is_element) {
+        Ok((child.range().start..child.range().start, insert))
+    } else {
+        body(xml, root, &insert, true)
+    }
+}
+
+fn change_epub_credits(xml: &mut String, old: &Metadata, new: &Metadata) -> Result<()> {
+    if old.creators == new.creators && old.contributors == new.contributors {
+        return Ok(());
+    }
+    let doc = xml_doc(xml)?;
+    let root = doc.root_element();
+    let meta = metadata(&doc);
+    let version3 = root
+        .attribute("version")
+        .is_some_and(|s| s.starts_with('3'));
+    let mut ids: std::collections::HashSet<String> = doc
+        .descendants()
+        .filter_map(|n| n.attribute("id").map(String::from))
+        .collect();
+    let mut next = 1;
+    let mut patches = Vec::new();
+    let mut added = String::new();
+    for (tag, before, after) in [
+        ("creator", &old.creators, &new.creators),
+        ("contributor", &old.contributors, &new.contributors),
+    ] {
+        let nodes = meta.map(|m| credit_nodes(m, tag)).unwrap_or_default();
+        if nodes.len() != before.len() {
+            return Err("The EPUB contributor list changed. Reopen the editor.".into());
+        }
+        for ((n, was), now) in nodes.iter().zip(before).zip(after) {
+            if was.name != now.name {
+                patches.push(body(xml, *n, &escape(&now.name), false)?);
+            }
+        }
+        for person in &after[before.len()..] {
+            let name = escape(&person.name);
+            if person.role.is_empty() {
+                added.push_str(&format!(r#"<dc:{tag} xmlns:dc="{DC}">{name}</dc:{tag}>"#));
+            } else if version3 {
+                let id = loop {
+                    let id = format!("rustreader-credit-{next}");
+                    next += 1;
+                    if ids.insert(id.clone()) {
+                        break id;
+                    }
+                };
+                added.push_str(&format!(r##"<dc:{tag} xmlns:dc="{DC}" id="{id}">{name}</dc:{tag}><meta xmlns="{OPF}" refines="#{id}" property="role" scheme="marc:relators">{}</meta>"##,escape(&person.role)));
+            } else {
+                added.push_str(&format!(r#"<dc:{tag} xmlns:dc="{DC}" xmlns:opf="{OPF}" opf:role="{}">{name}</dc:{tag}>"#,escape(&person.role)));
+            }
+        }
+    }
+    if !added.is_empty() {
+        patches.push(insert_fields(xml, root, &added)?);
+    }
+    apply(xml, patches);
+    Ok(())
+}
+
+fn parse_fields(xml: &str) -> Result<(Metadata, bool)> {
     let doc = xml_doc(xml)?;
     let meta = metadata(&doc);
     let root = doc.root_element();
@@ -334,24 +541,37 @@ fn parse_fields(xml: &str) -> Result<(Values, bool)> {
             || (is_isbn(&values[ISBN])
                 && isbn_digits(p.text().unwrap_or("")) == isbn_digits(&values[ISBN]))
     });
-    Ok((values, isbn_locked))
+    Ok((
+        Metadata {
+            values,
+            creators: epub_credits(meta, "creator"),
+            contributors: epub_credits(meta, "contributor"),
+        },
+        isbn_locked,
+    ))
 }
-pub fn epub_fields(file: File) -> Result<(Values, bool)> {
+pub fn epub_fields(file: File) -> Result<(Metadata, bool)> {
     let mut zip = ZipArchive::new(file).map_err(|e| e.to_string())?;
     parse_fields(&package(&mut zip)?.1)
 }
-pub fn read_epub(file: File) -> Result<Values> {
+pub fn read_epub(file: File) -> Result<Metadata> {
     epub_fields(file).map(|(values, _)| values)
 }
-pub fn write_epub(file: File, out: impl Write + Seek, old: &Values, new: &Values) -> Result<()> {
-    validate(old, new)?;
+pub fn write_epub(
+    file: File,
+    out: impl Write + Seek,
+    before: &Metadata,
+    after: &Metadata,
+) -> Result<()> {
+    let checked = after.checked(before, false)?;
+    let (old, new) = (&before.values, &checked.values);
     let mut zip = ZipArchive::new(file).map_err(|e| e.to_string())?;
     let (path, mut xml) = package(&mut zip)?;
     let (observed, isbn_locked) = parse_fields(&xml)?;
     if isbn_locked && old[ISBN] != new[ISBN] {
         return Err("The EPUB package primary identifier must be preserved.".into());
     }
-    if &observed != old {
+    if &observed != before {
         return Err("Book metadata changed. Reopen the editor.".into());
     }
     if zip.index_for_name("META-INF/signatures.xml").is_some() {
@@ -401,23 +621,11 @@ pub fn write_epub(file: File, out: impl Write + Seek, old: &Values, new: &Values
                 escape(&new[i])
             };
             let field = format!("<dc:{tag} xmlns:dc=\"{DC}\">{v}</dc:{tag}>");
-            if let Some(meta) = meta {
-                body(&xml, meta, &field, true)?
-            } else {
-                let prefix = root
-                    .lookup_prefix(OPF)
-                    .map(|p| format!("{p}:"))
-                    .unwrap_or_default();
-                let insert = format!("<{prefix}metadata>{field}</{prefix}metadata>");
-                if let Some(child) = root.children().find(Node::is_element) {
-                    (child.range().start..child.range().start, insert)
-                } else {
-                    body(&xml, root, &insert, true)?
-                }
-            }
+            insert_fields(&xml, root, &field)?
         };
         apply(&mut xml, vec![patch]);
     }
+    change_epub_credits(&mut xml, before, &checked)?;
     let doc = xml_doc(&xml)?;
     if doc
         .root_element()
@@ -469,6 +677,74 @@ pub fn write_epub(file: File, out: impl Write + Seek, old: &Values, new: &Values
 #[cfg(test)]
 mod date_tests {
     use super::*;
+    #[test]
+    fn credits_preserve_repeated_people_refinements_and_distinct_roles() {
+        for version in ["1.0", "2.0", "3.0"] {
+            let mut xml = format!(
+                r##"<package xmlns="{OPF}" xmlns:d="{DC}" version="{version}"><metadata><d:creator id="rustreader-credit-1">First</d:creator><d:creator id="extra">Doe, Jane</d:creator><d:contributor id="tool">Format &amp; Co.</d:contributor><meta refines="#tool" property="role">bkp</meta><meta refines="#extra" property="file-as">Prior sort</meta></metadata></package>"##
+            );
+            let (old, _) = parse_fields(&xml).unwrap();
+            assert_eq!(old.creators[0].name, "Doe, Jane");
+            assert_eq!(old.contributors[0].role, "bkp");
+            let mut edited = old.clone();
+            edited.creators[0].name = "Müller & Wolf".into();
+            edited.contributors.push(Credit {
+                name: "L. Author".into(),
+                role: "trl".into(),
+            });
+            change_epub_credits(&mut xml, &old, &edited).unwrap();
+            let (saved, _) = parse_fields(&xml).unwrap();
+            assert_eq!(saved, edited);
+            assert!(xml.contains("Prior sort"));
+            if version == "3.0" {
+                assert!(xml.contains("rustreader-credit-2"));
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_author_aliases_link_only_when_the_sources_agree() {
+        let mut old = Metadata::default();
+        old.values[AUTHOR] = "One, Inc.".into();
+        old.creators.push(Credit {
+            name: "One, Inc.".into(),
+            role: String::new(),
+        });
+        let mut draft = old.clone();
+        draft.creators[0].name = "Edited name".into();
+        assert_eq!(
+            draft.checked(&old, true).unwrap().values[AUTHOR],
+            "Edited name"
+        );
+        old.values[AUTHOR] = "A separate statement".into();
+        draft = old.clone();
+        draft.values[AUTHOR] = "Other author".into();
+        assert_eq!(draft.checked(&old, true).unwrap().creators, old.creators);
+    }
+
+    #[test]
+    fn filename_order_uses_the_same_year_and_portable_filename_rules() {
+        let v = ["A: Book", "J. Author", "2019-05", "", ""].map(str::to_string);
+        assert_eq!(
+            filename(&v, "pdf", FilenameOrder::TitleAuthor).unwrap(),
+            "A_ Book - J. Author (2019).pdf"
+        );
+        assert_eq!(
+            filename(&v, "epub", FilenameOrder::AuthorTitle).unwrap(),
+            "J. Author - A_ Book (2019).epub"
+        );
+        assert_eq!(
+            filename(&v, "epub", FilenameOrder::Title).unwrap(),
+            "A_ Book (2019).epub"
+        );
+        let mut v = v;
+        v[AUTHOR].clear();
+        v[TITLE] = "Ü".repeat(165);
+        let name = filename(&v, "epub", FilenameOrder::AuthorTitle).unwrap();
+        assert!(name.len() <= 245 && name.ends_with(" (2019).epub"));
+        v[TITLE] = "".into();
+        assert!(filename(&v, "pdf", FilenameOrder::Title).is_err());
+    }
     #[test]
     fn publication_precision_is_explicit() {
         for date in ["2019", "2019-05", "2024-02-29"] {

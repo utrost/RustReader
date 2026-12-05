@@ -1,10 +1,12 @@
 //! Write an incremental PDF revision, retaining the original page streams and object numbers.
+mod credits;
+
 use crate::{input::Input, metadata::text, Result};
 use otf_pdf_syntax::{
     serialize::to_bytes, Dict, File as Pdf, Name, ObjId, Object, OpenOptions, PdfString, Stream,
     Strictness,
 };
-use reader_core::editing::{self as edit, Values, AUTHOR, DC, ISBN, PUBLISHER, TITLE, YEAR};
+use reader_core::editing::{self as edit, Metadata, AUTHOR, DC, ISBN, PUBLISHER, TITLE, YEAR};
 use roxmltree::Node;
 use std::{
     fs::File,
@@ -72,7 +74,7 @@ struct Data {
     info: Dict,
     xml: String,
     stream: Dict,
-    values: Values,
+    values: Metadata,
 }
 impl Data {
     fn open(source: &File) -> Result<Self> {
@@ -179,6 +181,11 @@ impl Data {
                 _ => v,
             }
         });
+        let values = Metadata {
+            values,
+            creators: credits::read(&doc, "creator"),
+            contributors: credits::read(&doc, "contributor"),
+        };
         Ok(Self {
             file,
             root,
@@ -190,7 +197,7 @@ impl Data {
         })
     }
 }
-pub fn read_pdf(file: File) -> Result<Values> {
+pub fn read_pdf(file: File) -> Result<Metadata> {
     Ok(Data::open(&file)?.values)
 }
 
@@ -278,10 +285,11 @@ fn change_xmp(xml: &mut String, i: usize, new: &str) -> Result<()> {
 pub fn write_pdf(
     mut source: File,
     mut out: impl Write + Seek,
-    old: &Values,
-    new: &Values,
+    before: &Metadata,
+    after: &Metadata,
 ) -> Result<()> {
-    edit::validate(old, new)?;
+    let checked = after.checked(before, true)?;
+    let (old, new) = (&before.values, &checked.values);
     let Data {
         file,
         root,
@@ -291,7 +299,7 @@ pub fn write_pdf(
         mut stream,
         values,
     } = Data::open(&source)?;
-    if &values != old {
+    if &values != before {
         return Err("Book metadata changed. Reopen the editor.".into());
     }
     for i in 0..new.len() {
@@ -308,8 +316,17 @@ pub fn write_pdf(
             .chain(new[i].encode_utf16().flat_map(u16::to_be_bytes))
             .collect::<Vec<_>>();
         info.insert(key, Object::String(PdfString::hex(bytes)));
-        change_xmp(&mut xml, i, &new[i])?;
+        if i != AUTHOR {
+            change_xmp(&mut xml, i, &new[i])?;
+        }
     }
+    credits::change(&mut xml, "creator", &before.creators, &checked.creators)?;
+    credits::change(
+        &mut xml,
+        "contributor",
+        &before.contributors,
+        &checked.contributors,
+    )?;
     edit::xml_doc(&xml)?;
     let size = file
         .trailer()

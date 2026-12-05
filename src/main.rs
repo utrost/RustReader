@@ -1286,7 +1286,10 @@ impl eframe::App for App {
         if let Document::Pdf(pdf) = &mut r.doc {
             pdf.poll_copy(ctx);
         }
-        match r.metadata_editor.show(ctx, &r.path, &r.statefile) {
+        match r
+            .metadata_editor
+            .show(ctx, &r.path, &r.statefile, &mut self.options)
+        {
             Ok(Some(path)) => {
                 r.changed();
                 self.open(&path, ctx);

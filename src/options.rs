@@ -1,5 +1,6 @@
 use directories::ProjectDirs;
 use eframe::egui;
+use reader_core::editing::FilenameOrder;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Options {
     pub copy_with_source: bool,
+    pub filename_order: FilenameOrder,
 }
 
 impl Options {
@@ -25,6 +27,20 @@ impl Options {
             .unwrap_or_default()
     }
 
+    fn update(&mut self, change: impl FnOnce(&mut Self)) -> io::Result<()> {
+        let path = Self::path()?;
+        let _lock = crate::file_state::lock(&path)?;
+        let mut saved = Self::load();
+        change(&mut saved);
+        crate::appearance::save(&path, &saved)?;
+        *self = saved;
+        Ok(())
+    }
+
+    pub fn set_filename_order(&mut self, order: FilenameOrder) -> io::Result<()> {
+        self.update(|opts| opts.filename_order = order)
+    }
+
     pub fn dialog(&mut self, ctx: &egui::Context, error: &mut String, help: &mut bool) -> bool {
         let modal = egui::Modal::new("reader options".into()).show(ctx, |ui| {
             ui.set_max_width(360.);
@@ -33,7 +49,8 @@ impl Options {
                 .checkbox(&mut self.copy_with_source, "Copy with source reference")
                 .changed()
             {
-                if let Err(e) = Self::path().and_then(|p| crate::appearance::save(&p, self)) {
+                let new = self.copy_with_source;
+                if let Err(e) = self.update(|o| o.copy_with_source = new) {
                     self.copy_with_source = !self.copy_with_source;
                     *error = format!("Could not save reading options: {e}");
                 }

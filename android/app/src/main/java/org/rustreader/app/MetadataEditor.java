@@ -27,8 +27,8 @@ final class MetadataEditor {
         () -> {
           try (ParcelFileDescriptor fd = DocumentAccess.open(activity, source, false)) {
             JSONObject draft = new JSONObject(Native.editableFields(fd.getFd(), pdf));
-            JSONArray fields = draft.getJSONArray("values");
-            String old = fields.toString();
+            JSONObject metadata = draft.getJSONObject("metadata");
+            String old = metadata.toString();
             boolean isbnLocked = draft.getBoolean("isbn_locked");
             boolean canRename = DocumentAccess.canRename(activity, source);
             String currentName = DocumentAccess.name(activity, source);
@@ -43,7 +43,7 @@ final class MetadataEditor {
                         pdf,
                         export,
                         old,
-                        fields,
+                        metadata,
                         isbnLocked,
                         canRename,
                         currentName,
@@ -64,7 +64,7 @@ final class MetadataEditor {
       boolean pdf,
       FileExport export,
       String old,
-      JSONArray fields,
+      JSONObject metadata,
       boolean isbnLocked,
       boolean canRename,
       String currentName,
@@ -77,6 +77,7 @@ final class MetadataEditor {
     form.setOrientation(LinearLayout.VERTICAL);
     form.setFocusableInTouchMode(true);
     scroll.addView(form);
+    JSONArray fields = metadata.optJSONArray("values");
     EditText[] inputs = new EditText[LABELS.length];
     for (int i = 0; i < inputs.length; i++) {
       TextView label = new TextView(activity);
@@ -96,6 +97,15 @@ final class MetadataEditor {
       form.addView(field);
       inputs[i] = field;
     }
+    ContributorFields credits = new ContributorFields(activity, form, metadata, pdf);
+    final String[] formats = {"Title - Author (Year)", "Author - Title (Year)", "Title (Year)"};
+    android.content.SharedPreferences prefs = Positions.app(activity);
+    final int[] order = {
+      Math.max(0, Math.min(formats.length - 1, prefs.getInt("filename-format", 0)))
+    };
+    Button format = new Button(activity);
+    format.setAllCaps(false);
+    form.addView(format);
     TextView preview = new TextView(activity);
     preview.setTextIsSelectable(true);
     form.addView(preview);
@@ -114,18 +124,39 @@ final class MetadataEditor {
           Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
           Runnable update =
               () -> {
+                format.setText("Filename format · " + formats[order[0]]);
                 try {
-                  String name = Native.metadataFilename(pdf, old, values(inputs));
+                  String name =
+                      Native.metadataFilename(pdf, old, credits.metadata(inputs), order[0]);
                   preview.setText("Suggested filename\n" + name);
                   save.setEnabled(true);
                   rename.setEnabled(
-                      canRename && unchanged(fields, inputs) && !name.equals(currentName));
+                      canRename
+                          && !credits.changed()
+                          && unchanged(fields, inputs)
+                          && !name.equals(currentName));
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   save.setEnabled(false);
                   rename.setEnabled(false);
                 }
               };
+          format.setOnClickListener(
+              v ->
+                  new AlertDialog.Builder(activity)
+                      .setTitle("Filename format")
+                      .setSingleChoiceItems(
+                          formats,
+                          order[0],
+                          (choice, index) -> {
+                            order[0] = index;
+                            prefs.edit().putInt("filename-format", index).apply();
+                            choice.dismiss();
+                            update.run();
+                          })
+                      .setNegativeButton("Cancel", null)
+                      .show());
+          credits.onChange(update);
           for (EditText input : inputs)
             input.addTextChangedListener(
                 new TextWatcher() {
@@ -142,7 +173,7 @@ final class MetadataEditor {
               v -> {
                 final String name;
                 try {
-                  name = Native.metadataFilename(pdf, old, old);
+                  name = Native.metadataFilename(pdf, old, old, order[0]);
                 } catch (IOException e) {
                   preview.setText(e.getMessage());
                   return;
@@ -216,9 +247,9 @@ final class MetadataEditor {
               });
           save.setOnClickListener(
               v -> {
-                String changed = values(inputs);
+                String changed = credits.metadata(inputs);
                 try {
-                  String name = Native.metadataFilename(pdf, old, changed);
+                  String name = Native.metadataFilename(pdf, old, changed, order[0]);
                   dialog.dismiss();
                   export.extract(
                       worker,
@@ -243,11 +274,5 @@ final class MetadataEditor {
     for (int i = 0; i < inputs.length; i++)
       if (!original.optString(i).contentEquals(inputs[i].getText())) return false;
     return true;
-  }
-
-  private static String values(EditText[] inputs) {
-    JSONArray values = new JSONArray();
-    for (EditText input : inputs) values.put(input.getText().toString());
-    return values.toString();
   }
 }
