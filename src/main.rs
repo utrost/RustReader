@@ -11,6 +11,7 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marks_panel;
+mod metadata_editor;
 mod metadata_report;
 mod options;
 mod page_actions;
@@ -18,6 +19,7 @@ mod pagination;
 mod passage;
 mod pdf_navigation;
 mod search;
+mod search_cache;
 mod thumbnails;
 use appearance::{Overrides, ReadingStyle, Theme};
 use book::Pdf;
@@ -130,6 +132,8 @@ struct ReturnPlace {
 }
 
 struct Reader {
+    search_cache: Option<search_cache::SearchCache>,
+    metadata_editor: metadata_editor::Editor,
     path: PathBuf,
     doc: Document,
     title: String,
@@ -173,6 +177,7 @@ impl Reader {
             .and_then(|b| serde_json::from_slice(&b).ok());
         let fresh = saved.is_none();
         let mut pos = saved.unwrap_or_default();
+        let search_cache = search_cache::SearchCache::open(&path, dirs.cache_dir());
         let doc = match path
             .extension()
             .and_then(|s| s.to_str())
@@ -214,6 +219,8 @@ impl Reader {
         pos.appearance_version = 1;
         pos.zoom = pos.zoom.clamp(0.25, 4.);
         let mut r = Self {
+            search_cache,
+            metadata_editor: Default::default(),
             path,
             doc,
             title,
@@ -870,10 +877,12 @@ impl eframe::App for App {
             || self.keyboard_help
             || self.page_actions.is_some()
             || self.marks_panel.editing()
-            || self
-                .reader
-                .as_ref()
-                .is_some_and(|r| r.fixed.navigation.dialog || r.illustrations.expanded.is_some());
+            || self.reader.as_ref().is_some_and(|r| {
+                r.fixed.navigation.dialog
+                    || r.illustrations.expanded.is_some()
+                    || r.metadata_editor.active()
+                    || r.extract.active()
+            });
         if !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
             self.keyboard_help = true;
         }
@@ -934,11 +943,9 @@ impl eframe::App for App {
         if focus_find || step.is_some() || open_shortcut {
             self.focus_mode = false;
         }
-        if !self
-            .reader
-            .as_ref()
-            .is_some_and(|r| r.fixed.navigation.dialog)
-            && !self.options_open
+        if !self.reader.as_ref().is_some_and(|r| {
+            r.fixed.navigation.dialog || r.metadata_editor.active() || r.extract.active()
+        }) && !self.options_open
             && !self.keyboard_help
             && self.page_actions.is_none()
             && !self
@@ -1105,7 +1112,7 @@ impl eframe::App for App {
                             || matches!(&r.doc,Document::Pdf(p) if p.engine.is_some())
                         {
                             ui.menu_button("Extract", |ui| {
-                                r.extract.menu(ui, &r.doc, &r.chapter, &r.pos)
+                                r.extract.menu(ui, &r.doc, &r.chapter, &r.pos, &r.path)
                             });
                         }
                         if ui
@@ -1153,7 +1160,13 @@ impl eframe::App for App {
                 }
             }
         }
-        let options_active = self.options_open || self.keyboard_help || self.page_actions.is_some();
+        let options_active = self.options_open
+            || self.keyboard_help
+            || self.page_actions.is_some()
+            || self
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.metadata_editor.active() || r.extract.active());
         if self.keyboard_help {
             let modal = egui::Modal::new("keyboard help".into()).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() * 0.8).min(450.));
@@ -1197,8 +1210,14 @@ impl eframe::App for App {
         if let Document::Pdf(pdf) = &mut r.doc {
             pdf.poll_copy(ctx);
         }
+        if let Err(e) = r.metadata_editor.show(ctx, &r.path) {
+            r.warning = e;
+        }
         if let Err(e) = r.extract.poll(ctx, &r.path) {
             r.warning = e;
+        }
+        if let (Document::Pdf(pdf), Some((page, text))) = (&mut r.doc, r.extract.copied.take()) {
+            pdf.copy_passage(ctx, page, None, &text, self.options.copy_with_source);
         }
         if let Err(e) = r.marks.poll(ctx) {
             r.warning = format!("Could not read bookmarks: {e}");
@@ -1269,6 +1288,7 @@ impl eframe::App for App {
                     ui.heading("Book details");
                     if matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
                         r.extract.metadata_button(ui, &r.path);
+                        r.metadata_editor.button(ui, &r.path);
                     }
                     match &r.doc {
                         Document::Pdf(p) if !p.details_loaded => {
@@ -1364,10 +1384,12 @@ impl eframe::App for App {
                                             r.fixed.clear_match();
                                             self.search = Some(Search::start(
                                                 r.path.clone(),
+                                                r.search_cache.clone(),
                                                 match &r.doc {
-                                                    Document::Pdf(p) => {
-                                                        search::Source::Pdf(p.engine.clone())
-                                                    }
+                                                    Document::Pdf(p) => search::Source::Pdf(
+                                                        p.engine.clone(),
+                                                        r.extract.ocr_pages.clone(),
+                                                    ),
                                                     Document::Epub(e) => {
                                                         search::Source::Epub(e.clone())
                                                     }
@@ -1574,7 +1596,7 @@ impl eframe::App for App {
                 self.selected_match = select;
                 to = Some((hit.section, hit.range.start));
                 highlight = Some(hit.range.clone());
-                pdf_match = Some((hit.range.clone(), number));
+                pdf_match = (!hit.ocr).then(|| (hit.range.clone(), number));
             }
             if let Some((c, p)) = to {
                 r.remember();

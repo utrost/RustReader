@@ -95,6 +95,47 @@ impl Document {
         result.ok_or_else(|| "Image is no longer available".into())
     }
 
+    /// Bounds use the displayed page orientation and a top-left origin.
+    pub fn region_text(&self, index: usize, region: [f32; 4]) -> Result<String> {
+        validate_region(region)?;
+        let page = self.page(index)?;
+        let (config, w, h) = Self::coordinates(&page);
+        let point = |x: f32, y: f32| {
+            page.pixels_to_points((x * w).round() as i32, (y * h).round() as i32, &config)
+                .map_err(|e| e.to_string())
+        };
+        let (x1, y1) = point(region[0], region[1])?;
+        let (x2, y2) = point(region[2], region[3])?;
+        let bounds = PdfRect::new_from_values(
+            y1.value.min(y2.value),
+            x1.value.min(x2.value),
+            y1.value.max(y2.value),
+            x1.value.max(x2.value),
+        );
+        let text = page.text().map_err(|e| e.to_string())?;
+        Ok(text.inside_rect(bounds))
+    }
+
+    pub fn region(&self, index: usize, region: [f32; 4]) -> Result<super::Raster> {
+        validate_region(region)?;
+        let page = self.render(index, 2048)?;
+        let left = (region[0] * page.width as f32).floor() as usize;
+        let right = (region[2] * page.width as f32).ceil() as usize;
+        let top = (region[1] * page.height as f32).floor() as usize;
+        let bottom = (region[3] * page.height as f32).ceil() as usize;
+        let (width, height) = (right - left, bottom - top);
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for row in top..bottom {
+            let start = (row * page.width + left) * 4;
+            rgba.extend_from_slice(&page.rgba[start..start + width * 4]);
+        }
+        Ok(super::Raster {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     pub fn page_png(&self, page: usize) -> Result<Vec<u8>> {
         let raster = self.render(page, 2048)?;
         encode(
@@ -102,6 +143,25 @@ impl Document {
             raster.height as u32,
             png::ColorType::Rgba,
             &raster.rgba,
+        )
+    }
+}
+
+fn validate_region([l, t, r, b]: [f32; 4]) -> Result<()> {
+    if [l, t, r, b].iter().all(|n| (0.0..=1.0).contains(n)) && l < r && t < b {
+        Ok(())
+    } else {
+        Err("Select a rectangle inside the page".into())
+    }
+}
+
+impl super::Raster {
+    pub fn png(&self) -> Result<Vec<u8>> {
+        encode(
+            self.width as u32,
+            self.height as u32,
+            png::ColorType::Rgba,
+            &self.rgba,
         )
     }
 }

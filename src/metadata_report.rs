@@ -106,27 +106,12 @@ fn extract(file: File, path: &Path, mode: Mode) -> Result<Record, String> {
     Ok(record)
 }
 fn ocr(record: &mut Record, source: Source, image: Result<Vec<u8>, String>) {
-    let result = image.and_then(|bytes| {
-        let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        let child = std::process::Command::new("tesseract")
-            .arg(file.path())
-            .args([
-                "stdout",
-                "--psm",
-                if matches!(source, Source::EpubFrontMatter { .. }) {
-                    "3"
-                } else {
-                    "6"
-                },
-            ])
-            .output()
-            .map_err(|e| format!("Running Tesseract: {e}"))?;
-        if !child.status.success() {
-            return Err(String::from_utf8_lossy(&child.stderr).trim().into());
-        }
-        String::from_utf8(child.stdout).map_err(|e| e.to_string())
-    });
+    let psm = if matches!(source, Source::EpubFrontMatter { .. }) {
+        "3"
+    } else {
+        "6"
+    };
+    let result = image.and_then(|bytes| recognize(&bytes, None, psm));
     let mut field = Occurrence::new(
         source,
         Name::new(None, "ocr_text"),
@@ -138,6 +123,23 @@ fn ocr(record: &mut Record, source: Source, image: Result<Vec<u8>, String>) {
     }
     record.push(field);
 }
+pub fn recognize(bytes: &[u8], language: Option<&str>, psm: &str) -> Result<String, String> {
+    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new("tesseract");
+    cmd.arg(file.path()).args(["stdout", "--psm", psm]);
+    if let Some(lang) = language {
+        cmd.args(["-l", lang]);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Could not run Tesseract: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+}
+
 pub fn run() -> Result<(), String> {
     let mut files = std::env::args_os().skip(2).peekable();
     let mode = match files.peek().and_then(|s| s.to_str()) {

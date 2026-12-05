@@ -1,9 +1,34 @@
 # Reading experience after 0.2.0
 
+## Desktop work in progress after 0.3.0
+
+| Issue | Available in the development branch | Remaining work |
+| --- | --- | --- |
+| [#18 · Repeat searches](https://github.com/utrost/RustReader/issues/18) | Find reuses extracted chapter and page text after reopening an EPUB or PDFium-backed PDF. The local cache fills during searches and checks file revision and entry integrity. | Android integration and measurements on the other target systems. |
+| [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | In **Extract**, choose the page of a spread and **Select rectangular region**. Drag on the preview or edit its four percentage bounds. Copy the rendered image, save a PNG, or copy embedded text with the current source-reference setting. | On-page and Android touch selection. |
+| [#20 · Metadata editor](https://github.com/utrost/RustReader/issues/20) | **Book details → Edit metadata** previews a filename from the title, author and year. **Save edited copy** writes the entered title, author, publication year, ISBN and publisher to a new EPUB or PDF. An existing destination is protected. | In-place rename with reading-state migration, month precision and Android document-provider support. |
+| [#21 · Scanned PDF text](https://github.com/utrost/RustReader/issues/21) | **Extract → Recognize page text (OCR)** runs local Tesseract for the chosen page in English or German. Copy the recognized text or run Find across embedded text and recognized scan pages. Install Tesseract and the desired language data on the desktop. | Word highlights, recognition of ranges, cancellation, reuse after reopening and Android. |
+| [#22 · Multi-page quotations and export](https://github.com/utrost/RustReader/issues/22) | **Extract → Export text range** writes inclusive physical PDF pages or EPUB spine chapters in order. A scanned page contributes its recognized text or an explicit missing-text marker. | Continuous selection across boundaries, a single citation for the selected range and Android export. |
+
+### Local search timings
+
+One optimized Linux x64 run per book, measured from starting Find until the first result batch and until all results arrived. Each second search opened a fresh document handle and reused the first search’s disk cache. The operating system’s file cache remained warm. Document opening and UI painting are outside this measurement.
+
+| Sample | Matches on both runs | First hit, empty cache | First hit, reopened | Full search, empty cache | Full search, reopened |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 389-page PDF | 388 | 3.85 ms | 0.15 ms | 643.63 ms | 12.26 ms |
+| EPUB | 359 | 1.09 ms | 0.20 ms | 20.06 ms | 4.11 ms |
+
+To repeat with a local book, set `RUSTREADER_SEARCH_BOOK` and `RUSTREADER_SEARCH_TERM` to a file and a term present in it. For PDFs, place the platform PDFium library in `target/release`.
+
+```sh
+cargo test --release --bin rustreader reopened_search_timings -- --ignored --nocapture
+```
+
 ## Highest priorities
 
-1. **Find a passage quickly in the open EPUB or PDF.** The development build searches from the current chapter or page, wraps once, and lets the reader open a match while the search continues. It keeps a bounded in-memory text cache for repeat searches. Plain phrases now cross line breaks and match discretionary word breaks. Optional regular expressions run against the original section text, and selecting a PDF result highlights its matched glyph range.
-2. **Take useful content out of the book.** Copy a selected passage with an optional source reference, or save chapter text, page text, original EPUB illustrations and embedded PDF images. A PDF page can also be saved as PNG for charts and scans. Next, let readers select and copy a rectangular region of a PDF and choose a range of pages or chapters for text export.
+1. **Find a passage quickly in the open EPUB or PDF.** Version 0.3.0 searches from the current chapter or page, wraps once, and lets the reader open a match while the search continues. It keeps a bounded in-memory text cache for repeat searches. Plain phrases now cross line breaks and match discretionary word breaks. Optional regular expressions run against the original section text, and selecting a PDF result highlights its matched glyph range.
+2. **Take useful content out of the book.** Copy a selected passage with an optional source reference, or save chapter text, page text, original EPUB illustrations and embedded PDF images. A PDF page can also be saved as PNG for charts and scans. The development branch adds region selection and range export.
 
 These priorities concern the open file. Books open directly from their folders, with local reading positions and preferences.
 

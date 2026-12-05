@@ -76,6 +76,32 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
     for (page, word, occurrence) in [(1, "Nordlicht", 0), (2, "comet", 1)] {
         let bounds = pdf.match_bounds(page, word, occurrence).unwrap()[0];
         let [l, t, r, b] = bounds;
+        let region = [
+            (l - 0.003).max(0.),
+            (t - 0.003).max(0.),
+            (r + 0.003).min(1.),
+            (b + 0.003).min(1.),
+        ];
+        assert!(pdf
+            .region_text(page, region)
+            .unwrap()
+            .to_lowercase()
+            .contains(&word.to_lowercase()));
+        let crop = pdf.region(page, region).unwrap();
+        let full = pdf.render(page, 2048).unwrap();
+        let (x, y) = (
+            (region[0] * full.width as f32).floor() as usize,
+            (region[1] * full.height as f32).floor() as usize,
+        );
+        for row in 0..crop.height {
+            let start = 4 * ((row + y) * full.width + x);
+            assert_eq!(
+                crop.rgba[row * crop.width * 4..(row + 1) * crop.width * 4],
+                full.rgba[start..start + crop.width * 4]
+            );
+        }
+        assert!(crop.png().unwrap().starts_with(b"\x89PNG"));
+        assert!(pdf.region(page, [0.9, 0.2, 0.1, 0.4]).is_err());
         let (from, to) = if page == 1 {
             (
                 [l + (r - l) * 0.02, (t + b) / 2.],

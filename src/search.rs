@@ -1,4 +1,7 @@
+use crate::search_cache::SearchCache;
 use eframe::egui;
+use std::collections::BTreeMap;
+pub type OcrPages = Arc<BTreeMap<usize, Arc<str>>>;
 use reader_core::search::{excerpt, SearchQuery};
 use reader_core::{Epub, Result};
 use std::{
@@ -12,6 +15,7 @@ use std::{
 };
 
 pub struct Hit {
+    pub ocr: bool,
     pub section: usize,
     pub range: std::ops::Range<usize>,
     pub count: usize,
@@ -51,7 +55,7 @@ struct Cancellation {
 
 pub enum Source {
     Epub(Arc<Epub>),
-    Pdf(Option<Arc<Mutex<reader_pdf::Document>>>),
+    Pdf(Option<Arc<Mutex<reader_pdf::Document>>>, OcrPages),
 }
 
 pub struct Search {
@@ -71,6 +75,7 @@ impl Drop for Search {
 impl Search {
     pub fn start(
         path: PathBuf,
+        cache: Option<SearchCache>,
         source: Source,
         start: usize,
         pattern: SearchQuery,
@@ -92,9 +97,11 @@ impl Search {
                 delivered
             };
             let result = match source {
-                Source::Pdf(Some(engine)) => search_native_pdf(&engine, start, &pattern, &emit),
-                Source::Pdf(None) => search_pdf(&path, &pattern, &task, &emit),
-                Source::Epub(book) => search_epub(&book, start, &pattern, &emit),
+                Source::Pdf(Some(engine), ocr) => {
+                    search_native_pdf(&engine, &ocr, cache.as_ref(), start, &pattern, &emit)
+                }
+                Source::Pdf(None, _) => search_pdf(&path, &pattern, &task, &emit),
+                Source::Epub(book) => search_epub(&book, cache.as_ref(), start, &pattern, &emit),
             };
             if let Err(e) = result {
                 emit(Err(e));
@@ -122,6 +129,7 @@ fn lines(text: &str, index: usize, label: &str, pattern: &SearchQuery) -> Hits {
             .map_or(text.len(), |i| range.start + i + 1);
         let (snippet, emphasis) = excerpt(text, range.clone());
         hits.push(Hit {
+            ocr: false,
             section: index,
             range,
             count: 1,
@@ -140,14 +148,18 @@ fn reading_order(start: usize, count: usize) -> impl Iterator<Item = usize> {
 
 fn search_epub(
     book: &Epub,
+    cache: Option<&SearchCache>,
     start: usize,
     pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     for index in reading_order(start, book.chapters.len()) {
-        let hits = book
-            .search_text(index)
-            .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
+        let extract = || book.search_text(index);
+        let hits = match cache {
+            Some(c) => c.text(index, extract),
+            None => extract(),
+        }
+        .map(|chapter| lines(&chapter, index, &book.chapters[index].1, pattern));
         if !emit(hits) {
             break;
         }
@@ -157,14 +169,36 @@ fn search_epub(
 
 fn search_native_pdf(
     engine: &Mutex<reader_pdf::Document>,
+    ocr: &OcrPages,
+    cache: Option<&SearchCache>,
     start: usize,
     pattern: &SearchQuery,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
     for index in reading_order(start, count) {
-        let text = engine.lock().map_err(|e| e.to_string())?.search_text(index);
-        let hits = text.map(|s| lines(&s, index, &format!("Page {}", index + 1), pattern));
+        let extract = || engine.lock().map_err(|e| e.to_string())?.search_text(index);
+        let text = match cache {
+            Some(c) => c.text(index, extract),
+            None => extract(),
+        };
+        let hits = text.map(|s| {
+            if s.trim().is_empty() {
+                if let Some(recognized) = ocr.get(&index) {
+                    let mut hits = lines(
+                        recognized,
+                        index,
+                        &format!("Page {} · OCR", index + 1),
+                        pattern,
+                    );
+                    for hit in &mut hits {
+                        hit.ocr = true;
+                    }
+                    return hits;
+                }
+            }
+            lines(&s, index, &format!("Page {}", index + 1), pattern)
+        });
         if !emit(hits) {
             break;
         }
@@ -238,6 +272,90 @@ fn search_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires packaged PDFium and local English and German Tesseract data"]
+    fn find_on_scanned_and_embedded_pages() {
+        let path = PathBuf::from("tests/fixtures/mixed-scan.pdf");
+        let lib = Path::new("target/release")
+            .join(reader_pdf::desktop_library().unwrap().file_name().unwrap());
+        let doc =
+            reader_pdf::Document::from_file(std::fs::File::open(&path).unwrap(), &lib).unwrap();
+        assert!(doc.text(0).unwrap().trim().is_empty());
+        let png = doc.page_png(0).unwrap();
+        let english = crate::metadata_report::recognize(&png, Some("eng"), "3").unwrap();
+        assert!(english.contains("The garden is green"), "{english}");
+        let german = crate::metadata_report::recognize(&png, Some("deu"), "3").unwrap();
+        assert!(german.contains("zwölf große Bäume"), "{german}");
+        let ocr = Arc::new([(0, Arc::from(german))].into_iter().collect());
+        let source = Source::Pdf(Some(Arc::new(Mutex::new(doc))), ocr);
+        let search = Search::start(
+            path,
+            None,
+            source,
+            0,
+            SearchQuery::new("Garten", false).unwrap(),
+            Default::default(),
+        );
+        let hits: Vec<_> = search
+            .results
+            .iter()
+            .flat_map(|r| r.unwrap())
+            .map(|h| (h.section, h.ocr))
+            .collect();
+        assert_eq!(hits, [(0, true), (1, false)]);
+    }
+
+    #[test]
+    #[ignore = "set RUSTREADER_SEARCH_BOOK and RUSTREADER_SEARCH_TERM to benchmark a local EPUB or PDF"]
+    fn reopened_search_timings() {
+        let path = PathBuf::from(std::env::var_os("RUSTREADER_SEARCH_BOOK").unwrap())
+            .canonicalize()
+            .unwrap();
+        let term = std::env::var("RUSTREADER_SEARCH_TERM").unwrap();
+        let query = SearchQuery::new(&term, false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut counts = Vec::new();
+        for run in ["cold", "reopened"] {
+            let cache = SearchCache::open(&path, dir.path()).unwrap();
+            let source = if path.extension().unwrap().eq_ignore_ascii_case("pdf") {
+                let lib = Path::new("target/release")
+                    .join(reader_pdf::desktop_library().unwrap().file_name().unwrap());
+                Source::Pdf(
+                    Some(Arc::new(Mutex::new(
+                        reader_pdf::Document::from_file(std::fs::File::open(&path).unwrap(), &lib)
+                            .unwrap(),
+                    ))),
+                    Default::default(),
+                )
+            } else {
+                Source::Epub(Arc::new(Epub::open(&path).unwrap()))
+            };
+            let now = std::time::Instant::now();
+            let search = Search::start(
+                path.clone(),
+                Some(cache),
+                source,
+                0,
+                query.clone(),
+                Default::default(),
+            );
+            let mut first = None;
+            let mut count = 0;
+            for batch in search.results.iter() {
+                let hits = batch.unwrap();
+                first.get_or_insert_with(|| now.elapsed());
+                count += hits.iter().map(|h| h.count).sum::<usize>();
+            }
+            println!(
+                "{run}: first hit {:?}, full search {:?}, {count} hits",
+                first.unwrap(),
+                now.elapsed()
+            );
+            counts.push(count);
+        }
+        assert_eq!(counts[0], counts[1]);
+    }
+
     #[test]
     fn search_visits_the_open_section_first_and_wraps_once() {
         assert_eq!(reading_order(2, 5).collect::<Vec<_>>(), [2, 3, 4, 0, 1]);

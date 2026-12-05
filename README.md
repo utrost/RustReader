@@ -6,6 +6,8 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+The desktop development branch adds repeat-search caching, PDF region extraction, local English/German page OCR, metadata editing into a new copy, and text range export. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#desktop-work-in-progress-after-030)
+
 ## Install
 
 Download the package for your system from [GitHub Releases](https://github.com/utrost/RustReader/releases). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.

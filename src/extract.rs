@@ -1,11 +1,11 @@
+mod range;
+mod region;
+use crate::pdf_navigation::task as worker;
 use crate::{book::Engine, visible_pages, Chapter, Document, Position};
 use eframe::egui;
 use reader_core::Result;
-use std::{
-    io::Write,
-    path::Path,
-    sync::mpsc::{self, Receiver},
-};
+use std::sync::Arc;
+use std::{io::Write, path::Path, sync::mpsc::Receiver};
 
 struct FileContent {
     name: String,
@@ -14,6 +14,12 @@ struct FileContent {
 type Images = (usize, Result<Vec<[i32; 2]>>);
 #[derive(Default)]
 pub struct Extract {
+    region: Option<region::Region>,
+    bounds: Option<[usize; 2]>,
+    pub ocr_pages: crate::search::OcrPages,
+    recognizing: Option<(usize, Receiver<Result<String>>)>,
+    recognized: Option<usize>,
+    pub copied: Option<(usize, String)>,
     listing: Option<Receiver<Images>>,
     spread_page: Option<usize>,
     images: Option<Images>,
@@ -21,20 +27,11 @@ pub struct Extract {
     writing: Option<Receiver<Result<()>>>,
 }
 
-fn worker<T: Send + 'static>(
-    ctx: &egui::Context,
-    job: impl FnOnce() -> T + Send + 'static,
-) -> Receiver<T> {
-    let ctx = ctx.clone();
-    let (send, recv) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(job());
-        ctx.request_repaint();
-    });
-    recv
-}
-
 impl Extract {
+    pub fn active(&self) -> bool {
+        self.region.is_some() || self.recognized.is_some()
+    }
+
     pub fn metadata_button(&mut self, ui: &mut egui::Ui, path: &Path) {
         if ui
             .add_enabled(
@@ -56,9 +53,25 @@ impl Extract {
         }
     }
 
-    pub fn menu(&mut self, ui: &mut egui::Ui, doc: &Document, chapter: &Chapter, pos: &Position) {
+    pub fn menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        chapter: &Chapter,
+        pos: &Position,
+        path: &Path,
+    ) {
         if self.content.is_some() || self.writing.is_some() {
             ui.label("Saving…");
+            return;
+        }
+        let current = if matches!(doc, Document::Pdf(_)) {
+            pos.page
+        } else {
+            pos.chapter
+        };
+        if let Some(job) = range::menu(ui, doc, path, &self.ocr_pages, &mut self.bounds, current) {
+            self.writing = Some(job);
             return;
         }
         match doc {
@@ -130,6 +143,40 @@ impl Extract {
             self.listing = None;
         }
         let number = page + 1;
+        if ui.button("Select rectangular region…").clicked() {
+            self.region = Some(region::Region::new(ui.ctx(), engine, page));
+            ui.close_menu();
+        }
+        if self.recognizing.is_some() {
+            ui.label("Recognizing page…");
+        } else {
+            ui.menu_button("Recognize page text (OCR)", |ui| {
+                if self.ocr_pages.contains_key(&page) && ui.button("Show recognized text").clicked()
+                {
+                    self.recognized = Some(page);
+                    ui.close_menu();
+                }
+                for (label, lang) in [("English", "eng"), ("German", "deu")] {
+                    if ui.button(label).clicked() {
+                        let engine = engine.clone();
+                        self.recognizing = Some((
+                            page,
+                            worker(ui.ctx(), move || {
+                                let png =
+                                    engine.lock().map_err(|e| e.to_string())?.page_png(page)?;
+                                let text =
+                                    crate::metadata_report::recognize(&png, Some(lang), "3")?;
+                                if text.trim().is_empty() {
+                                    return Err("OCR found no text on this page.".into());
+                                }
+                                Ok(text)
+                            }),
+                        ));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
         let mut choice = None;
         if ui.button("Save page text…").clicked() {
             choice = Some(("txt", None));
@@ -204,11 +251,61 @@ impl Extract {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context, book: &Path) -> Result<()> {
+        if let Some((page, result)) = self
+            .recognizing
+            .as_ref()
+            .and_then(|(p, r)| Some((*p, r.try_recv().ok()?)))
+        {
+            self.recognizing = None;
+            Arc::make_mut(&mut self.ocr_pages).insert(page, result?.into());
+            self.recognized = Some(page);
+        }
+        if let Some(page) = self.recognized {
+            let text = self.ocr_pages[&page].as_ref();
+            let modal = egui::Modal::new("recognized text".into()).show(ctx, |ui| {
+                ui.heading(format!("Recognized text · Page {}", page + 1));
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.screen_rect().height() * 0.5)
+                    .show(ui, |ui| {
+                        ui.set_max_width(520.);
+                        ui.label(text);
+                    });
+                if ui.button("Copy page text").clicked() {
+                    self.copied = Some((page, text.to_owned()));
+                    return true;
+                }
+                ui.button("Close").clicked()
+            });
+            if modal.inner || modal.should_close() {
+                self.recognized = None;
+            }
+        }
+        let mut region_file = None;
+        if let Some(region) = &mut self.region {
+            match region.show(ctx) {
+                Ok(region::Event::Pending) => (),
+                Ok(region::Event::Close) => self.region = None,
+                Ok(region::Event::Output(output)) => {
+                    self.region = None;
+                    match output {
+                        region::Output::File(file) => region_file = Some(Ok(file)),
+                        region::Output::Image(image) => ctx.copy_image(image),
+                        region::Output::Text(page, text) => self.copied = Some((page, text)),
+                    }
+                }
+                Err(err) => {
+                    self.region = None;
+                    return Err(err);
+                }
+            }
+        }
         if let Some(status) = self.writing.as_ref().and_then(|job| job.try_recv().ok()) {
             self.writing = None;
             status?;
         }
-        let Some(result) = self.content.as_ref().and_then(|job| job.try_recv().ok()) else {
+        let Some(result) =
+            region_file.or_else(|| self.content.as_ref().and_then(|job| job.try_recv().ok()))
+        else {
             return Ok(());
         };
         self.content = None;
