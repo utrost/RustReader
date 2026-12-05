@@ -103,11 +103,7 @@ impl Document {
         ocr: &reader_core::ocr::Pages,
     ) -> Result<()> {
         let text = self.search_text(index)?;
-        let recognized = if text.trim().is_empty() {
-            ocr.get(index)
-        } else {
-            None
-        };
+        let recognized = ocr.active(index, !text.trim().is_empty());
         let label = self.page_info(index)?.label;
         let mut location = reader_core::citation::pdf_location(index, &label, self.contents());
         if !label.trim().is_empty() && label.trim() != (index + 1).to_string() {
@@ -119,6 +115,33 @@ impl Document {
                 .map_or(text.as_ref(), |page| page.text.as_str()),
             location,
         )
+    }
+
+    pub fn active_ocr(
+        &self,
+        index: usize,
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<Option<std::sync::Arc<reader_core::ocr::Page>>> {
+        let Some(recognized) = ocr.get(index) else {
+            return Ok(None);
+        };
+        let active =
+            recognized.use_for_embedded == Some(true) || self.search_text(index)?.trim().is_empty();
+        Ok(active.then_some(recognized))
+    }
+
+    pub fn region_passage(
+        &self,
+        index: usize,
+        bounds: [f32; 4],
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<String> {
+        validate_region(bounds)?;
+        if let Some(page) = self.active_ocr(index, ocr)? {
+            Ok(page.region(bounds))
+        } else {
+            self.region_text(index, bounds)
+        }
     }
 
     pub fn region_text(&self, index: usize, region: [f32; 4]) -> Result<String> {

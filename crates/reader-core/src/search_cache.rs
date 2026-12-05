@@ -114,6 +114,10 @@ impl SearchCache {
             recent: Default::default(),
         }
     }
+    pub(crate) fn available(&self) -> bool {
+        self.directory.is_dir()
+    }
+
     fn entry(&self, section: usize) -> (PathBuf, [u8; 32]) {
         let mut hash = Sha256::new();
         hash.update(self.revision);

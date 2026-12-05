@@ -176,15 +176,10 @@ impl Region {
                         self.job = Some(worker(ctx, move || {
                             let doc = engine.lock().map_err(|e| e.to_string())?;
                             if matches!(action, Action::CopyText) {
-                                let mut text = doc.region_text(page, bounds)?;
-                                if text.trim().is_empty() {
-                                    if let Some(scanned) = ocr.get(page) {
-                                        text = scanned.region(bounds);
-                                    }
-                                }
+                                let text = doc.region_passage(page, bounds, &ocr)?;
                                 if text.trim().is_empty() {
                                     return Err(
-                                        "The selected region contains no embedded text.".into()
+                                        "The selected region contains no selectable text.".into()
                                     );
                                 }
                                 return Ok(Output::Text(page, text));

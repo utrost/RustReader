@@ -231,6 +231,13 @@ impl Panel {
                 ui.label(label);
             });
         }
+        if self.pattern.is_some()
+            && self.search.is_none()
+            && self.match_count == 0
+            && self.missing.count == 0
+        {
+            r.extract.recognize_page_images(ui, &r.doc, r.pos.page);
+        }
         if !self.hits.is_empty() {
             ui.horizontal(|ui| {
                 if ui

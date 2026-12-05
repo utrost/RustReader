@@ -20,7 +20,8 @@ final class PdfOcr {
     this.activity = activity;
   }
 
-  void show(long id, int firstPage, int lastPage, int count, boolean fromFind) {
+  void show(
+      long id, int firstPage, int lastPage, int count, boolean fromFind, boolean includeEmbedded) {
     if (job != null) {
       job.showProgress();
       return;
@@ -40,10 +41,16 @@ final class PdfOcr {
       if (codes[i].equals(saved)) languages.check(option.getId());
     }
     range.addView(languages);
+    CheckBox include = new CheckBox(activity);
+    include.setText("Use OCR on pages with embedded text");
+    include.setChecked(includeEmbedded);
+    range.addView(include);
+    ScrollView scroll = new ScrollView(activity);
+    scroll.addView(range);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Recognize scanned pages")
-            .setView(range)
+            .setView(scroll)
             .setPositiveButton("Recognize", null)
             .setNegativeButton("Cancel", null)
             .create();
@@ -60,7 +67,7 @@ final class PdfOcr {
                           languages.findViewById(languages.getCheckedRadioButtonId());
                       String lang = chosen == null ? "eng" : (String) chosen.getTag();
                       prefs.edit().putString("ocr-language", lang).apply();
-                      job = new Job(id, bounds[0], bounds[1], lang, fromFind);
+                      job = new Job(id, bounds[0], bounds[1], lang, fromFind, include.isChecked());
                       job.showProgress();
                       new Thread(job, "PDF OCR").start();
                     }));
@@ -102,18 +109,19 @@ final class PdfOcr {
     final long id;
     final int first, last;
     final String language;
-    final boolean fromFind;
+    final boolean fromFind, includeEmbedded;
     final AtomicBoolean cancelled = new AtomicBoolean();
     volatile int current;
     AlertDialog progress;
     TessBaseAPI running;
 
-    Job(long id, int first, int last, String lang, boolean fromFind) {
+    Job(long id, int first, int last, String lang, boolean fromFind, boolean includeEmbedded) {
       this.id = id;
       this.first = current = first;
       this.last = last;
       language = lang;
       this.fromFind = fromFind;
+      this.includeEmbedded = includeEmbedded;
     }
 
     synchronized void cancel() {
@@ -159,7 +167,7 @@ final class PdfOcr {
                 if (progress != null && progress.isShowing())
                   progress.setMessage("Page " + current + " of " + last);
               });
-          if (first != last && !Native.needsOcr(id, page, language)) {
+          if (first != last && !Native.needsOcr(id, page, language, includeEmbedded)) {
             skipped++;
             continue;
           }
@@ -180,7 +188,7 @@ final class PdfOcr {
               continue;
             }
             try {
-              text = Native.storeOcr(id, page, hocr, language);
+              text = Native.storeOcr(id, page, hocr, language, includeEmbedded);
               recognized++;
             } catch (IOException e) {
               if ("OCR found no words on this page.".equals(e.getMessage())) blank++;

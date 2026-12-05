@@ -4,22 +4,25 @@ use std::{
     collections::VecDeque,
     ops::Range,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Word {
     start: usize,
     end: usize,
     bounds: [f32; 4],
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Page {
     pub text: String,
     pub language: String,
+    /// Present on recognized pages that also have embedded text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_for_embedded: Option<bool>,
     words: Vec<Word>,
 }
 
@@ -61,6 +64,7 @@ impl Page {
             text: String::new(),
             language: language.into(),
             words: Vec::new(),
+            use_for_embedded: None,
         };
         let mut line_id = None;
         for node in root.descendants().filter(|n| class(*n, "ocrx_word")) {
@@ -173,11 +177,16 @@ pub struct Pages {
     cache: Option<SearchCache>,
     recent: Arc<Mutex<VecDeque<(usize, Arc<Page>)>>>,
     revision: Arc<AtomicU64>,
+    available: Arc<AtomicBool>,
 }
 impl Pages {
     pub fn new(cache: Option<&SearchCache>) -> Self {
+        let cache = cache.map(SearchCache::for_ocr);
         Self {
-            cache: cache.map(SearchCache::for_ocr),
+            available: Arc::new(AtomicBool::new(
+                cache.as_ref().is_some_and(SearchCache::available),
+            )),
+            cache,
             ..Default::default()
         }
     }
@@ -197,12 +206,52 @@ impl Pages {
             }
         }
         self.remember(index, Arc::new(page));
+        self.available.store(true, Ordering::Release);
         self.revision.fetch_add(1, Ordering::Release);
     }
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
     }
+    pub fn active(&self, index: usize, has_embedded: bool) -> Option<Arc<Page>> {
+        self.get(index)
+            .filter(|p| !has_embedded || p.use_for_embedded == Some(true))
+    }
+
+    pub fn text(&self, index: usize, embedded: Arc<str>) -> Arc<str> {
+        self.active(index, !embedded.trim().is_empty())
+            .map_or(embedded, |p| Arc::from(p.text.as_str()))
+    }
+
+    pub fn set_source(&self, index: usize, use_recognized: bool) -> Result<()> {
+        let page = self.get(index).ok_or("Recognize this page first.")?;
+        let previous = page
+            .use_for_embedded
+            .ok_or("This page has no alternative embedded text.")?;
+        if previous != use_recognized {
+            let mut changed = (*page).clone();
+            changed.use_for_embedded = Some(use_recognized);
+            self.put(index, changed);
+        }
+        Ok(())
+    }
+
+    pub fn needs_recognition(
+        &self,
+        index: usize,
+        has_embedded: bool,
+        language: &str,
+        include_embedded: bool,
+    ) -> bool {
+        (!has_embedded || include_embedded)
+            && self.get(index).is_none_or(|p| {
+                p.language != language || has_embedded && p.use_for_embedded != Some(true)
+            })
+    }
+
     pub fn get(&self, index: usize) -> Option<Arc<Page>> {
+        if !self.available.load(Ordering::Acquire) {
+            return None;
+        }
         if let Some(p) = self
             .recent
             .lock()
@@ -227,6 +276,33 @@ impl Pages {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognized_layer_preference_survives_reopen_and_switching_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hybrid.pdf");
+        std::fs::write(&path, "illustrated fixture").unwrap();
+        let cache = SearchCache::open(&path, dir.path()).unwrap();
+        let pages = Pages::new(Some(&cache));
+        let html = r#"<div class="ocr_page" title="bbox 0 0 20 20"><b class="ocrx_word" title="bbox 2 3 19 10">Gärten</b></div>"#;
+        let mut page = Page::from_hocr(html, "deu").unwrap();
+        page.use_for_embedded = Some(true);
+        pages.put(0, page);
+        let reopened = Pages::new(Some(&cache));
+        assert_eq!(&*reopened.text(0, "Running header".into()), "Gärten");
+        assert!(!reopened.needs_recognition(0, true, "deu", true));
+        reopened.set_source(0, false).unwrap();
+        let restored = Pages::new(Some(&cache));
+        assert_eq!(
+            &*restored.text(0, "Running header".into()),
+            "Running header"
+        );
+        assert_eq!(&*restored.text(0, "".into()), "Gärten");
+        assert!(restored.needs_recognition(0, true, "eng", true));
+        assert!(!restored.needs_recognition(0, true, "eng", false));
+        restored.set_source(0, true).unwrap();
+        assert_eq!(restored.active(0, true).unwrap().bounds(0..7).len(), 1);
+    }
+
     #[test]
     fn word_coordinates_and_utf8_offsets_survive_reopening() {
         let dir = tempfile::tempdir().unwrap();

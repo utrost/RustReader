@@ -248,19 +248,20 @@ fn search_native_pdf(
             None => extract(),
         };
         let hits = text.map(|s| {
-            if s.trim().is_empty() {
-                if let Some(recognized) = ocr.get(index) {
-                    let mut hits = lines(
-                        &recognized.text,
-                        index,
-                        &format!("Page {} · OCR", index + 1),
-                        pattern,
-                    );
-                    for hit in &mut hits {
-                        hit.ocr = true;
-                    }
-                    return hits;
+            let has_embedded = !s.trim().is_empty();
+            if let Some(recognized) = ocr.active(index, has_embedded) {
+                let mut hits = lines(
+                    &recognized.text,
+                    index,
+                    &format!("Page {} · OCR", index + 1),
+                    pattern,
+                );
+                for hit in &mut hits {
+                    hit.ocr = true;
                 }
+                return hits;
+            }
+            if !has_embedded {
                 missing.lock().unwrap().page(index);
             }
             lines(&s, index, &format!("Page {}", index + 1), pattern)

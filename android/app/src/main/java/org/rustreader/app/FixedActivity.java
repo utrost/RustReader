@@ -251,6 +251,10 @@ public final class FixedActivity extends Activity
       tools.range(position.start(), position.count, document.name, export);
   }
 
+  void clearTextMatch() {
+    view.clearMatch();
+  }
+
   private void extractContent() {
     if (tools == null || document == null) return;
     int first = position.start();

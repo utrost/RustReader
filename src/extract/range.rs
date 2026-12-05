@@ -31,14 +31,14 @@ impl Sections {
             match self {
                 Self::Epub(book) => reader_core::extraction::Section::chapter(book, index),
                 Self::Pdf(engine, _, ocr) => {
-                    let text = engine.lock().map_err(|e| e.to_string())?.text(index)?;
-                    let text = if text.trim().is_empty() {
-                        ocr.get(index)
-                            .map(|p| Arc::from(p.text.as_str()))
-                            .unwrap_or_else(|| "[No embedded text on this page]".into())
-                    } else {
-                        text.into()
-                    };
+                    let embedded = engine
+                        .lock()
+                        .map_err(|e| e.to_string())?
+                        .search_text(index)?;
+                    let mut text = ocr.text(index, embedded);
+                    if text.trim().is_empty() {
+                        text = "[No embedded text on this page]".into();
+                    }
                     Ok(reader_core::extraction::Section::page(index, text))
                 }
             }

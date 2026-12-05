@@ -22,6 +22,7 @@ pub struct Extract {
     pub ocr_pages: crate::search::OcrPages,
     recognition: ocr::Recognition,
     recognized: Option<usize>,
+    source_change: Option<Receiver<Result<()>>>,
     pub copied: Option<(usize, String)>,
     listing: Option<Receiver<Images>>,
     spread_page: Option<usize>,
@@ -59,8 +60,22 @@ impl Extract {
     ) {
         if let Document::Pdf(pdf) = doc {
             if let Some(engine) = &pdf.engine {
+                self.recognition.button(
+                    ui,
+                    engine,
+                    missing.first,
+                    missing.last,
+                    pdf.count,
+                    ocr::Entry::MissingPages,
+                );
+            }
+        }
+    }
+    pub fn recognize_page_images(&mut self, ui: &mut egui::Ui, doc: &Document, page: usize) {
+        if let Document::Pdf(pdf) = doc {
+            if let Some(engine) = &pdf.engine {
                 self.recognition
-                    .button(ui, engine, missing.first, missing.last, pdf.count, false);
+                    .button(ui, engine, page, page, pdf.count, ocr::Entry::PageImages);
             }
         }
     }
@@ -212,10 +227,29 @@ impl Extract {
             ));
             ui.close_menu();
         }
-        self.recognition.button(ui, engine, page, page, count, true);
-        if self.ocr_pages.get(page).is_some() && ui.button("Show recognized text").clicked() {
-            self.recognized = Some(page);
-            ui.close_menu();
+        self.recognition
+            .button(ui, engine, page, page, count, ocr::Entry::Extract);
+        if let Some(recognized) = self.ocr_pages.get(page) {
+            if ui.button("Show recognized text").clicked() {
+                self.recognized = Some(page);
+                ui.close_menu();
+            }
+            if let Some(selected) = recognized.use_for_embedded {
+                let action = if selected {
+                    "Use embedded text for this page"
+                } else {
+                    "Use recognized text for this page"
+                };
+                if ui
+                    .add_enabled(self.source_change.is_none(), egui::Button::new(action))
+                    .clicked()
+                {
+                    let pages = self.ocr_pages.clone();
+                    self.source_change =
+                        Some(worker(ui.ctx(), move || pages.set_source(page, !selected)));
+                    ui.close_menu();
+                }
+            }
         }
         let mut choice = None;
         if ui.button("Save page text…").clicked() {
@@ -275,13 +309,13 @@ impl Extract {
                         doc.image_png(page, index)?,
                     )
                 } else if ext == "txt" {
-                    let mut text = doc.text(page)?;
+                    let text = ocr.text(page, doc.search_text(page)?);
                     if text.trim().is_empty() {
-                        text = ocr.get(page).map(|p| p.text.clone()).ok_or(
-                            "This page has no text to save. Recognize it or save it as PNG.",
-                        )?;
+                        return Err(
+                            "This page has no text to save. Recognize it or save it as PNG.".into(),
+                        );
                     }
-                    (format!("Page {number}.txt"), text.into_bytes())
+                    (format!("Page {number}.txt"), text.as_bytes().to_vec())
                 } else {
                     (format!("Page {number}.png"), doc.page_png(page)?)
                 };
@@ -298,6 +332,14 @@ impl Extract {
             .is_some_and(|r| r.show(ctx, book, with_source, &mut self.range_write))
         {
             self.range = None;
+        }
+        if let Some(update) = self
+            .source_change
+            .as_ref()
+            .and_then(|job| job.try_recv().ok())
+        {
+            self.source_change = None;
+            update?;
         }
         if let Some(done) = self.range_write.as_ref().and_then(progress::Job::poll) {
             self.range_write = None;

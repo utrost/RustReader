@@ -6,7 +6,7 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-The desktop and Android development builds add repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. In a 389-page PDF search, the first match took 9 ms on Linux and 60 ms on the Android 15 emulator. A new search after reopening scanned the complete book in 18 ms and 102 ms respectively. The roadmap includes the cold scans and measurement details. [Development roadmap](docs/reading-roadmap.md#development-after-030)
+The desktop and Android development builds add repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. In a 389-page PDF search, the first match took 9 ms on Linux and 60 ms on the Android 15 emulator. A new search after reopening scanned the complete book in 18 ms and 102 ms respectively. The roadmap includes the cold scans and measurement details. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
 ## Install
 
@@ -96,7 +96,7 @@ On desktop, tab to a scroll area and use arrows or Page Up / Page Down to browse
 
 - **Find nearby first.** Press Ctrl+F (Command+F on Mac), enter a word or phrase and press Enter. EPUB and bundled-engine PDF searches start with the open chapter or page, continue to the end and wrap to the beginning. Open a result as it appears, or use F3 and Shift+F3. Repeat searches reuse text held in memory while this book is open.
 - **Search across lines.** A space in a plain query matches whitespace, including a real line break. Searching for `winter garden` finds “winter” at the end of one line and “garden” on the next. Searching for `Sommerzeit` also finds `Sommer-` followed by `zeit` on the next line. EPUB screen wrapping has no effect on search.
-- **Search with a pattern.** In **Find**, enable **Regular expression**. For example, `Kapitel\s+\d+` finds “Kapitel” and a number even on separate lines. Searches are case-insensitive by default. Use `(?-i:ABC)` for exact case, `(?m)^` for line starts and `(?s)` to let a dot span lines. Both platforms use Rust regex syntax. Lookaround and backreferences are unsupported. Results require a nonempty match within one EPUB chapter or one PDF page. PDFs need embedded text.
+- **Search with a pattern.** In **Find**, enable **Regular expression**. For example, `Kapitel\s+\d+` finds “Kapitel” and a number even on separate lines. Searches are case-insensitive by default. Select **Match case** or **Whole words** in Find (under **Options** on Android). Use `(?-i:ABC)` for exact case within a pattern, `(?m)^` for line starts and `(?s)` to let a dot span lines. Both platforms use Rust regex syntax. Lookaround and backreferences are unsupported. Results require a nonempty match within one EPUB chapter or one PDF page. On the development branch, Find also searches pages you have recognized with OCR.
 
 ### Copy passages and extract images
 

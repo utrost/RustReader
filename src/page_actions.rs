@@ -16,6 +16,7 @@ enum Link {
 }
 
 struct Content {
+    ocr: Option<std::sync::Arc<reader_core::ocr::Page>>,
     text: Arc<str>,
     links: Vec<(String, Link)>,
 }
@@ -77,13 +78,14 @@ impl PageActions {
                     ));
                 }
                 this.content = Some(Content {
+                    ocr: None,
                     text: r.chapter.text[a..b].into(),
                     links,
                 });
             }
             Document::Pdf(pdf) => {
                 if let Some(engine) = &pdf.engine {
-                    this.load(ctx, engine, this.page);
+                    this.load(ctx, engine, this.page, r.extract.ocr_pages.clone());
                 } else {
                     this.error = "PDF text requires the bundled PDF engine.".into();
                 }
@@ -93,7 +95,13 @@ impl PageActions {
         this
     }
 
-    fn load(&mut self, ctx: &egui::Context, engine: &Engine, page: usize) {
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &Engine,
+        page: usize,
+        pages: reader_core::ocr::Pages,
+    ) {
         self.page = page;
         self.content = None;
         self.selection = 0..0;
@@ -102,7 +110,11 @@ impl PageActions {
         let engine = engine.clone();
         self.loading = Some(crate::pdf_navigation::task(ctx, move || {
             engine.lock().map_err(|e| e.to_string()).and_then(|doc| {
-                let text = doc.search_text(page)?;
+                let embedded = doc.search_text(page)?;
+                let ocr = pages.active(page, !embedded.trim().is_empty());
+                let text = ocr
+                    .as_ref()
+                    .map_or(embedded, |p| std::sync::Arc::from(p.text.as_str()));
                 let links = doc
                     .page_info(page)?
                     .links
@@ -115,7 +127,7 @@ impl PageActions {
                         )
                     })
                     .collect();
-                Ok(Content { text, links })
+                Ok(Content { text, links, ocr })
             })
         }));
     }
@@ -153,7 +165,7 @@ impl PageActions {
                                     .clicked()
                                     && page != self.page
                                 {
-                                    self.load(ctx, engine, page);
+                                    self.load(ctx, engine, page, r.extract.ocr_pages.clone());
                                 }
                             }
                         });
@@ -188,7 +200,7 @@ impl PageActions {
                     } else {
                         Place::Page(self.page)
                     };
-                    let mark = Bookmark::quotation(place, quote.to_owned());
+                    let mut mark = Bookmark::quotation(place, quote.to_owned());
                     close = match action {
                         Action::Copy => {
                             r.copy_passage(ctx, &mark, with_source);
@@ -196,7 +208,10 @@ impl PageActions {
                         }
                         Action::Highlight | Action::Note => {
                             let note = action == Action::Note;
-                            if let Document::Pdf(pdf) = &r.doc {
+                            if let Some(ocr) = &content.ocr {
+                                mark.boxes = ocr.bounds(range);
+                                marks.annotate(r, mark, note)
+                            } else if let Document::Pdf(pdf) = &r.doc {
                                 if let Some(engine) = &pdf.engine {
                                     let start = content.text[..range.start].encode_utf16().count();
                                     r.fixed.select_range(

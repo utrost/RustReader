@@ -324,16 +324,20 @@ impl Document {
         to: Option<[f32; 2]>,
         ocr: Option<&reader_core::ocr::Pages>,
     ) -> Result<Option<Selection>> {
+        if let Some(ocr) = ocr {
+            if let Some(recognized) = self.active_ocr(index, ocr)? {
+                return Ok(recognized
+                    .selected_words(from, to)
+                    .map(|(text, boxes)| Selection {
+                        text: text.to_owned(),
+                        boxes,
+                    }));
+            }
+        }
         let page = self.page(index)?;
         let text = page.text().map_err(|e| e.to_string())?;
         if text.is_empty() {
-            let recognized = ocr.and_then(|pages| pages.get(index));
-            return Ok(recognized.and_then(|p| {
-                p.selected_words(from, to).map(|(text, boxes)| Selection {
-                    text: text.to_owned(),
-                    boxes,
-                })
-            }));
+            return Ok(None);
         }
         let chars = text.chars();
         let (config, width, height) = Self::coordinates(&page);

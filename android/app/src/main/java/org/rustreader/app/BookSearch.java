@@ -34,7 +34,7 @@ final class BookSearch {
   }
 
   interface Recognition {
-    void open(int firstPage, int lastPage, int count);
+    void open(int firstPage, int lastPage, int count, boolean includeEmbedded);
   }
 
   private final Recognition recognition;
@@ -271,7 +271,9 @@ final class BookSearch {
         ocrButton.setOnClickListener(
             v -> {
               if (results != null && results.missing > 0)
-                recognition.open(results.firstMissing, results.lastMissing, count);
+                recognition.open(results.firstMissing, results.lastMissing, count, false);
+              else if (results != null && results.scanned == count && results.hits.isEmpty())
+                recognition.open(first, first, count, true);
             });
       }
       list = new ListView(activity);
@@ -479,7 +481,11 @@ final class BookSearch {
     void resume() {
       if (scanning || results == null || !current.getAsBoolean()) return;
       Results r = results;
-      ocrButton.setVisibility(r.missing > 0 && recognition != null ? View.VISIBLE : View.GONE);
+      boolean noMatches = r.scanned == count && r.hits.isEmpty();
+      ocrButton.setText(
+          r.missing > 0 ? "Recognize scanned pages…" : "Recognize text in page images…");
+      ocrButton.setVisibility(
+          (r.missing > 0 || noMatches) && recognition != null ? View.VISIBLE : View.GONE);
       boolean pending = r.scanned < count && r.hits.size() < r.limit;
       boolean paused = r.scanned < count && !pending;
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(paused ? View.VISIBLE : View.GONE);

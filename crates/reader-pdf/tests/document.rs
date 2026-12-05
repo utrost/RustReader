@@ -45,6 +45,43 @@ fn bundled_engine_reads_metadata_outline_text_and_color() {
             );
         }
     }
+    // The scan has a real text header and an image of the body on the same page.
+    let hybrid = Document::from_file(
+        File::open(root.join("tests/fixtures/hybrid-scan.pdf")).unwrap(),
+        &library,
+    )
+    .unwrap();
+    let layers = reader_core::ocr::Pages::default();
+    let mut recognized=reader_core::ocr::Page::from_hocr(r#"<div class="ocr_page" title="bbox 0 0 100 100"><span class="ocrx_word" title="bbox 20 35 65 55">Garten</span></div>"#,"deu").unwrap();
+    recognized.use_for_embedded = Some(true);
+    layers.put(0, recognized);
+    let embedded = hybrid.search_text(0).unwrap();
+    assert_eq!(embedded.trim(), "Survey 01");
+    assert_eq!(layers.text(0, embedded.clone()).as_ref(), "Garten");
+    assert_eq!(
+        hybrid
+            .region_passage(0, [0., 0.2, 0.8, 0.8], &layers)
+            .unwrap(),
+        "Garten"
+    );
+    let selection = hybrid
+        .select_spread((0, [0.25, 0.4]), (0, [0.55, 0.45]), &layers)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.first.text, "Garten");
+    assert_eq!(selection.first.boxes.len(), 1);
+    let mut passage = reader_core::extraction::Passage::default();
+    hybrid
+        .append_passage_page(&mut passage, 0, &layers)
+        .unwrap();
+    assert_eq!(passage.text, "Garten");
+    layers.set_source(0, false).unwrap();
+    assert_eq!(layers.text(0, embedded.clone()).as_ref(), embedded.as_ref());
+    assert!(hybrid
+        .region_passage(0, [0., 0.2, 0.8, 0.8], &layers)
+        .unwrap()
+        .trim()
+        .is_empty());
     assert_eq!(pdf.count, 3);
     assert_eq!(pdf.resolve_page("2").unwrap(), 1);
     assert!(pdf.resolve_page("missing").is_err());

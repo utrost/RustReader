@@ -64,6 +64,13 @@ pub(crate) fn recognize(bytes: &[u8], lang: &str, cancel: &AtomicBool) -> Result
     Page::from_hocr(&html, lang)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Entry {
+    Extract,
+    MissingPages,
+    PageImages,
+}
+
 struct Setup {
     engine: Engine,
     count: usize,
@@ -71,6 +78,7 @@ struct Setup {
     last: usize,
     language: &'static str,
     review: bool,
+    include_embedded: bool,
 }
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -105,12 +113,16 @@ impl Recognition {
         first: usize,
         last: usize,
         count: usize,
-        review: bool,
+        entry: Entry,
     ) {
         if ui
             .add_enabled(
                 self.job.is_none(),
-                egui::Button::new("Recognize scanned pages…"),
+                egui::Button::new(if entry == Entry::PageImages {
+                    "Recognize text in page images…"
+                } else {
+                    "Recognize scanned pages…"
+                }),
             )
             .clicked()
         {
@@ -120,7 +132,8 @@ impl Recognition {
                 first: first + 1,
                 last: last + 1,
                 language: self.language.unwrap_or("eng"),
-                review,
+                review: entry == Entry::Extract,
+                include_embedded: entry == Entry::PageImages,
             });
             self.message.clear();
             ui.close_menu();
@@ -144,19 +157,30 @@ impl Recognition {
                 progress.store(n, Ordering::Release);
                 wake.request_repaint();
                 let page = n - 1;
-                let image = {
+                let (image, has_embedded) = {
                     let doc = s.engine.lock().map_err(|e| e.to_string())?;
+                    let has_embedded = !doc.search_text(page)?.trim().is_empty();
                     if s.first != s.last
-                        && (!doc.search_text(page)?.trim().is_empty()
-                            || pages.get(page).is_some_and(|p| p.language == s.language))
+                        && !pages.needs_recognition(
+                            page,
+                            has_embedded,
+                            s.language,
+                            s.include_embedded,
+                        )
                     {
                         skipped += 1;
                         continue;
                     }
-                    doc.page_png(page)?
+                    (doc.page_png(page)?, has_embedded)
                 };
                 match recognize(&image, s.language, &running) {
-                    Ok(result) => {
+                    Ok(mut result) => {
+                        result.use_for_embedded = has_embedded.then(|| {
+                            s.include_embedded
+                                || pages
+                                    .get(page)
+                                    .is_some_and(|p| p.use_for_embedded == Some(true))
+                        });
                         pages.put(page, result);
                         recognized += 1;
                     }
@@ -225,6 +249,8 @@ impl Recognition {
                     ui.radio_value(&mut s.language, "deu", "German");
                     ui.radio_value(&mut s.language, "eng+deu", "English + German");
                 });
+                ui.checkbox(&mut s.include_embedded,"Use OCR on pages with embedded text")
+                    .on_hover_text("Use recognized words for Find, selection and export on these pages. Switch back from Extract.");
                 if s.last < s.first {
                     ui.label("The end must follow the start.");
                 }

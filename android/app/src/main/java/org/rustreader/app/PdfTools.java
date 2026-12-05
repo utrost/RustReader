@@ -163,8 +163,8 @@ final class PdfTools implements Closeable {
     withDocument(id -> export.range(filename, id, true, first, count, activity.readerWindow()));
   }
 
-  private void recognizeFromFind(int first, int last, int count) {
-    withDocument(id -> ocr.show(id, first, last, count, true));
+  private void recognizeFromFind(int first, int last, int count, boolean includeEmbedded) {
+    withDocument(id -> ocr.show(id, first, last, count, true, includeEmbedded));
   }
 
   private void withDocument(java.util.function.LongConsumer ready) {
@@ -373,13 +373,12 @@ final class PdfTools implements Closeable {
                               android.widget.Toast.LENGTH_LONG)
                           .show());
             }
-            String[] items = new String[5 + sizes.length / 2];
-            items[items.length - 1] = "Select or export pages…";
-            items[items.length - 2] = "Select rectangular region…";
-            items[items.length - 3] = "Recognize scanned pages…";
+            int source = Native.ocrSource(id, page);
+            int afterImages = 2 + sizes.length / 2;
+            String[] items = new String[afterImages + 3 + (source >= 0 ? 1 : 0)];
             items[0] = "Save page text";
             items[1] = "Save page as PNG";
-            for (int i = 2; i < items.length - 3; i++)
+            for (int i = 2; i < afterImages; i++) {
               items[i] =
                   "Save image "
                       + (i - 1)
@@ -387,6 +386,15 @@ final class PdfTools implements Closeable {
                       + sizes[(i - 2) * 2]
                       + " × "
                       + sizes[(i - 2) * 2 + 1];
+            }
+            if (source >= 0)
+              items[afterImages] =
+                  source == 1
+                      ? "Use embedded text for this page"
+                      : "Use recognized text for this page";
+            items[items.length - 3] = "Recognize scanned pages…";
+            items[items.length - 2] = "Select rectangular region…";
+            items[items.length - 1] = "Select or export pages…";
             post(
                 token,
                 () ->
@@ -395,8 +403,25 @@ final class PdfTools implements Closeable {
                         .setItems(
                             items,
                             (d, i) -> {
+                              if (source >= 0 && i == afterImages) {
+                                worker.execute(
+                                    () -> {
+                                      try {
+                                        Native.setOcrSource(id, page, source == 0);
+                                        post(
+                                            token,
+                                            () -> {
+                                              search.invalidate();
+                                              activity.clearTextMatch();
+                                            });
+                                      } catch (IOException e) {
+                                        post(token, () -> message(e));
+                                      }
+                                    });
+                                return;
+                              }
                               if (i == items.length - 3) {
-                                ocr.show(id, page, page, count, false);
+                                ocr.show(id, page, page, count, false, false);
                                 return;
                               }
                               if (i == items.length - 2) {

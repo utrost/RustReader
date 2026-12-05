@@ -319,13 +319,38 @@ impl PdfBook {
             Some(c) => c.text(index, extract),
             None => extract(),
         }?;
-        if text.trim().is_empty() {
-            if let Some(page) = self.ocr.get(index) {
-                return Ok(page.text.as_str().into());
-            }
-        }
-        Ok(text)
+        Ok(self.ocr.text(index, text))
     }
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_ocrSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+) -> jint {
+    match pdf_book(id) {
+        Ok(book) => book
+            .ocr
+            .get(index as usize)
+            .and_then(|p| p.use_for_embedded)
+            .map_or(-1, jint::from),
+        Err(e) => {
+            let _ = env.throw_new("java/io/IOException", e);
+            -1
+        }
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_setOcrSource(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    index: jint,
+    recognized: jboolean,
+) {
+    let result = pdf_book(id).and_then(|b| b.ocr.set_source(index as usize, recognized != 0));
+    deliver(&mut env, result);
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_needsOcr(
@@ -334,13 +359,18 @@ pub extern "system" fn Java_org_rustreader_app_Native_needsOcr(
     id: jlong,
     index: jint,
     language: jni::objects::JString,
+    include_embedded: jni::sys::jboolean,
 ) -> jboolean {
     let result = (|| {
         let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
         let book = pdf_book(id)?;
         let page = index as usize;
-        Ok((book.doc.search_text(page)?.trim().is_empty()
-            && book.ocr.get(page).is_none_or(|p| p.language != lang)) as jboolean)
+        Ok(book.ocr.needs_recognition(
+            page,
+            !book.doc.search_text(page)?.trim().is_empty(),
+            &lang,
+            include_embedded != 0,
+        ) as jboolean)
     })();
     deliver(&mut env, result)
 }
@@ -352,12 +382,13 @@ pub extern "system" fn Java_org_rustreader_app_Native_storeOcr(
     index: jint,
     layout: jni::objects::JString,
     language: jni::objects::JString,
+    include_embedded: jni::sys::jboolean,
 ) -> jstring {
     let result = (|| {
         let book = pdf_book(id)?;
         let html: String = env.get_string(&layout).map_err(|e| e.to_string())?.into();
         let lang: String = env.get_string(&language).map_err(|e| e.to_string())?.into();
-        let page = reader_core::ocr::Page::from_hocr(&html, &lang)?;
+        let mut page = reader_core::ocr::Page::from_hocr(&html, &lang)?;
         let text = env
             .new_string(&page.text)
             .map_err(|e| e.to_string())?
@@ -365,7 +396,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_storeOcr(
         if index < 0 || index as usize >= book.doc.count {
             return Err("Invalid physical page".into());
         }
-        book.ocr.put(index as usize, page);
+        let n = index as usize;
+        page.use_for_embedded = (!book.doc.search_text(n)?.trim().is_empty()).then(|| {
+            include_embedded != 0
+                || book
+                    .ocr
+                    .get(n)
+                    .is_some_and(|p| p.use_for_embedded == Some(true))
+        });
+        book.ocr.put(n, page);
         Ok(text)
     })();
     deliver(&mut env, result)
@@ -572,11 +611,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfMatch(
     let result = (|| {
         let book = pdf_book(id)?;
         let page = index as usize;
-        let bounds = if let Some(ocr) = book.ocr.get(page).filter(|_| {
-            book.doc
-                .search_text(page)
-                .is_ok_and(|s| s.trim().is_empty())
-        }) {
+        let bounds = if let Some(ocr) = book.doc.active_ocr(page, &book.ocr)? {
             let byte = |units: jint| -> Option<usize> {
                 let mut n = 0;
                 for (i, c) in ocr.text.char_indices() {
@@ -846,14 +881,9 @@ pub extern "system" fn Java_org_rustreader_app_Native_pdfRegion(
         let bounds = [left, top, right, bottom];
         let path: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
         let reply = if path.is_empty() {
-            let mut text = doc.region_text(page as usize, bounds)?;
+            let text = doc.region_passage(page as usize, bounds, &pdf_book(id)?.ocr)?;
             if text.trim().is_empty() {
-                if let Some(ocr) = pdf_book(id)?.ocr.get(page as usize) {
-                    text = ocr.region(bounds);
-                }
-            }
-            if text.trim().is_empty() {
-                return Err("The selected region contains no embedded text.".into());
+                return Err("The selected region contains no selectable text.".into());
             }
             text
         } else {

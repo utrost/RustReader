@@ -33,9 +33,15 @@ final class Native {
 
   static native int[] imageSizes(long book, int page) throws IOException;
 
-  static native boolean needsOcr(long book, int page, String language) throws IOException;
+  static native int ocrSource(long book, int page) throws IOException;
 
-  static native String storeOcr(long book, int page, String layout, String language)
+  static native void setOcrSource(long book, int page, boolean recognized) throws IOException;
+
+  static native boolean needsOcr(long book, int page, String language, boolean includeEmbedded)
+      throws IOException;
+
+  static native String storeOcr(
+      long book, int page, String layout, String language, boolean includeEmbedded)
       throws IOException;
 
   static native String pdfRegion(
