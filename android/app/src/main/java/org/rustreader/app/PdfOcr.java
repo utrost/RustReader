@@ -20,22 +20,25 @@ final class PdfOcr {
     this.activity = activity;
   }
 
-  void show(long id, int current, int count) {
+  void show(long id, int firstPage, int lastPage, int count, boolean fromFind) {
     if (job != null) {
       job.showProgress();
       return;
     }
-    SectionRange range = new SectionRange(activity, current + 1, current + 1, count);
+    SectionRange range = new SectionRange(activity, firstPage + 1, lastPage + 1, count);
+    android.content.SharedPreferences prefs = Positions.app(activity);
+    String saved = prefs.getString("ocr-language", "eng");
+    String[] codes = {"eng", "deu", "eng+deu"};
+    String[] labels = {"English", "German", "English + German"};
     RadioGroup languages = new RadioGroup(activity);
-    languages.setOrientation(RadioGroup.HORIZONTAL);
-    RadioButton english = new RadioButton(activity);
-    english.setText("English");
-    english.setChecked(true);
-    RadioButton german = new RadioButton(activity);
-    german.setText("German");
-    languages.addView(english);
-    languages.addView(german);
-    english.setChecked(true);
+    for (int i = 0; i < codes.length; i++) {
+      RadioButton option = new RadioButton(activity);
+      option.setId(android.view.View.generateViewId());
+      option.setText(labels[i]);
+      option.setTag(codes[i]);
+      languages.addView(option);
+      if (codes[i].equals(saved)) languages.check(option.getId());
+    }
     range.addView(languages);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
@@ -53,7 +56,11 @@ final class PdfOcr {
                       int[] bounds = range.read();
                       if (bounds == null) return;
                       dialog.dismiss();
-                      job = new Job(id, bounds[0], bounds[1], german.isChecked() ? "deu" : "eng");
+                      RadioButton chosen =
+                          languages.findViewById(languages.getCheckedRadioButtonId());
+                      String lang = chosen == null ? "eng" : (String) chosen.getTag();
+                      prefs.edit().putString("ocr-language", lang).apply();
+                      job = new Job(id, bounds[0], bounds[1], lang, fromFind);
                       job.showProgress();
                       new Thread(job, "PDF OCR").start();
                     }));
@@ -95,16 +102,18 @@ final class PdfOcr {
     final long id;
     final int first, last;
     final String language;
+    final boolean fromFind;
     final AtomicBoolean cancelled = new AtomicBoolean();
     volatile int current;
     AlertDialog progress;
     TessBaseAPI running;
 
-    Job(long id, int first, int last, String lang) {
+    Job(long id, int first, int last, String lang, boolean fromFind) {
       this.id = id;
       this.first = current = first;
       this.last = last;
       language = lang;
+      this.fromFind = fromFind;
     }
 
     synchronized void cancel() {
@@ -133,7 +142,11 @@ final class PdfOcr {
       int recognized = 0, skipped = 0, blank = 0;
       TessBaseAPI api = null;
       try {
-        File data = model(language);
+        File data;
+        if (language.equals("eng+deu")) {
+          data = model("eng");
+          model("deu");
+        } else data = model(language);
         api = new TessBaseAPI();
         if (!api.init(data.getAbsolutePath(), language))
           throw new IOException("Cannot load OCR language " + language);
@@ -199,7 +212,7 @@ final class PdfOcr {
                   + blank
                   + " blank";
       final boolean hasNewText = recognized > 0;
-      final boolean one = first == last && recognized == 1 && !cancelled.get();
+      final boolean one = !fromFind && first == last && recognized == 1 && !cancelled.get();
       activity.runOnUiThread(
           () -> {
             if (progress != null) progress.dismiss();

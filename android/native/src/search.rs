@@ -105,7 +105,8 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
         } else {
             -1
         };
-        let json = serde_json::json!([resume, utf16, rows]).to_string();
+        let lacks_text = is_pdf != 0 && from == 0 && text.trim().is_empty();
+        let json = serde_json::json!([resume, utf16, rows, lacks_text]).to_string();
         env.new_string(json)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())

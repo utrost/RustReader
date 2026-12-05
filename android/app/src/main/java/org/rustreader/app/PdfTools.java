@@ -13,7 +13,7 @@ import org.json.*;
 final class PdfTools implements Closeable {
   private final FixedActivity activity;
   private final PdfOcr ocr;
-  private final BookSearch search = new BookSearch();
+  private final BookSearch search;
   private final ParcelFileDescriptor fd;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private long handle;
@@ -26,6 +26,7 @@ final class PdfTools implements Closeable {
 
   PdfTools(FixedActivity activity, ParcelFileDescriptor fd) {
     this.activity = activity;
+    search = new BookSearch(this::recognizeFromFind);
     ocr = new PdfOcr(activity, search::invalidate);
     this.fd = fd;
   }
@@ -153,6 +154,19 @@ final class PdfTools implements Closeable {
                   actions.show("Page " + (page + 1) + " actions");
                 });
           } catch (Exception e) {
+            post(token, () -> message(e));
+          }
+        });
+  }
+
+  private void recognizeFromFind(int first, int last, int count) {
+    int token = generation;
+    worker.execute(
+        () -> {
+          try {
+            long id = document();
+            post(token, () -> ocr.show(id, first, last, count, true));
+          } catch (IOException e) {
             post(token, () -> message(e));
           }
         });
@@ -374,7 +388,7 @@ final class PdfTools implements Closeable {
                             items,
                             (d, i) -> {
                               if (i == items.length - 3) {
-                                ocr.show(id, page, count);
+                                ocr.show(id, page, page, count, false);
                                 return;
                               }
                               if (i == items.length - 2) {

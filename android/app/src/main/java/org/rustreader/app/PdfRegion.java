@@ -65,8 +65,8 @@ final class PdfRegion {
               });
       int height =
           Math.min(
-              Math.round(204 * activity.getResources().getDisplayMetrics().density),
-              activity.getResources().getDisplayMetrics().heightPixels / 5);
+              Math.round(320 * activity.getResources().getDisplayMetrics().density),
+              Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.30f));
       form.addView(preview, 0, new LinearLayout.LayoutParams(-1, height));
       android.text.TextWatcher watcher =
           new android.text.TextWatcher() {

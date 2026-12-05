@@ -47,6 +47,24 @@ pub fn step(
 
 pub type Hits = Vec<Hit>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissingText {
+    pub count: usize,
+    pub first: usize,
+    pub last: usize,
+}
+impl MissingText {
+    fn page(&mut self, n: usize) {
+        self.first = if self.count == 0 {
+            n
+        } else {
+            self.first.min(n)
+        };
+        self.last = self.last.max(n);
+        self.count += 1;
+    }
+}
+
 #[derive(Default)]
 struct Cancellation {
     cancelled: AtomicBool,
@@ -54,6 +72,7 @@ struct Cancellation {
     paused: Mutex<bool>,
     wake: Condvar,
     scanned: AtomicUsize,
+    missing: Mutex<MissingText>,
 }
 
 impl Cancellation {
@@ -103,6 +122,9 @@ impl Search {
     pub fn pause(&self, paused: bool) {
         self.cancellation.pause(paused);
     }
+    pub fn missing_text(&self) -> MissingText {
+        *self.cancellation.missing.lock().unwrap()
+    }
     pub fn scanned(&self) -> usize {
         self.cancellation.scanned.load(Ordering::Relaxed)
     }
@@ -132,9 +154,15 @@ impl Search {
                 delivered
             };
             let result = match source {
-                Source::Pdf(Some(engine), ocr) => {
-                    search_native_pdf(&engine, &ocr, cache.as_ref(), start, &pattern, &emit)
-                }
+                Source::Pdf(Some(engine), ocr) => search_native_pdf(
+                    &engine,
+                    &ocr,
+                    cache.as_ref(),
+                    start,
+                    &pattern,
+                    &task.missing,
+                    &emit,
+                ),
                 Source::Pdf(None, _) => search_pdf(&path, &pattern, &task, &emit),
                 Source::Epub(book) => search_epub(&book, cache.as_ref(), start, &pattern, &emit),
             };
@@ -209,6 +237,7 @@ fn search_native_pdf(
     cache: Option<&SearchCache>,
     start: usize,
     pattern: &SearchQuery,
+    missing: &Mutex<MissingText>,
     emit: &impl Fn(Result<Hits>) -> bool,
 ) -> Result<()> {
     let count = engine.lock().map_err(|e| e.to_string())?.count;
@@ -232,6 +261,7 @@ fn search_native_pdf(
                     }
                     return hits;
                 }
+                missing.lock().unwrap().page(index);
             }
             lines(&s, index, &format!("Page {}", index + 1), pattern)
         });

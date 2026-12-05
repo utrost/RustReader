@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 #[derive(Serialize, Deserialize)]
@@ -169,6 +172,7 @@ impl Page {
 pub struct Pages {
     cache: Option<SearchCache>,
     recent: Arc<Mutex<VecDeque<(usize, Arc<Page>)>>>,
+    revision: Arc<AtomicU64>,
 }
 impl Pages {
     pub fn new(cache: Option<&SearchCache>) -> Self {
@@ -193,6 +197,10 @@ impl Pages {
             }
         }
         self.remember(index, Arc::new(page));
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
     pub fn get(&self, index: usize) -> Option<Arc<Page>> {
         if let Some(p) = self

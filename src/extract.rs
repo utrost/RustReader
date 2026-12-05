@@ -45,6 +45,22 @@ impl Extract {
             self.ocr_pages.clone(),
         ));
     }
+    pub fn recognizing(&self) -> bool {
+        self.recognition.running()
+    }
+    pub fn recognize_missing(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &Document,
+        missing: crate::search::MissingText,
+    ) {
+        if let Document::Pdf(pdf) = doc {
+            if let Some(engine) = &pdf.engine {
+                self.recognition
+                    .button(ui, engine, missing.first, missing.last, pdf.count, false);
+            }
+        }
+    }
     pub fn status(&mut self, ui: &mut egui::Ui) {
         self.recognition.status(ui);
     }
@@ -173,7 +189,7 @@ impl Extract {
             ));
             ui.close_menu();
         }
-        self.recognition.button(ui, engine, page, count);
+        self.recognition.button(ui, engine, page, page, count, true);
         if self.ocr_pages.get(page).is_some() && ui.button("Show recognized text").clicked() {
             self.recognized = Some(page);
             ui.close_menu();

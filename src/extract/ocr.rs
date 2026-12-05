@@ -70,6 +70,7 @@ struct Setup {
     first: usize,
     last: usize,
     language: &'static str,
+    review: bool,
 }
 struct Job {
     cancel: Arc<AtomicBool>,
@@ -88,12 +89,24 @@ pub(super) struct Recognition {
     setup: Option<Setup>,
     job: Option<Job>,
     message: String,
+    language: Option<&'static str>,
 }
 impl Recognition {
+    pub fn running(&self) -> bool {
+        self.job.is_some()
+    }
     pub fn active(&self) -> bool {
         self.setup.is_some()
     }
-    pub fn button(&mut self, ui: &mut egui::Ui, engine: &Engine, page: usize, count: usize) {
+    pub fn button(
+        &mut self,
+        ui: &mut egui::Ui,
+        engine: &Engine,
+        first: usize,
+        last: usize,
+        count: usize,
+        review: bool,
+    ) {
         if ui
             .add_enabled(
                 self.job.is_none(),
@@ -104,9 +117,10 @@ impl Recognition {
             self.setup = Some(Setup {
                 engine: engine.clone(),
                 count,
-                first: page + 1,
-                last: page + 1,
-                language: "eng",
+                first: first + 1,
+                last: last + 1,
+                language: self.language.unwrap_or("eng"),
+                review,
             });
             self.message.clear();
             ui.close_menu();
@@ -159,7 +173,7 @@ impl Recognition {
             } else {
                 "OCR complete"
             };
-            Ok(((s.first==s.last && recognized==1).then_some(s.first-1),format!("{status} · {recognized} recognized · {skipped} already searchable · {blank} blank")))
+            Ok(((s.review && s.first==s.last && recognized==1).then_some(s.first-1),format!("{status} · {recognized} recognized · {skipped} already searchable · {blank} blank")))
         });
         self.job = Some(Job {
             cancel,
@@ -209,6 +223,7 @@ impl Recognition {
                     ui.label("Language");
                     ui.radio_value(&mut s.language, "eng", "English");
                     ui.radio_value(&mut s.language, "deu", "German");
+                    ui.radio_value(&mut s.language, "eng+deu", "English + German");
                 });
                 if s.last < s.first {
                     ui.label("The end must follow the start.");
@@ -222,6 +237,7 @@ impl Recognition {
             });
             if start {
                 let setup = self.setup.take().unwrap();
+                self.language = Some(setup.language);
                 self.start(ctx, setup, pages.clone());
             } else if cancel || modal.should_close() {
                 self.setup = None;

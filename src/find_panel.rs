@@ -18,6 +18,9 @@ pub struct Panel {
     search: Option<Search>,
     pub hits: search::Hits,
     match_count: usize,
+    missing: search::MissingText,
+    ocr_revision: u64,
+    compiling: Option<mpsc::Receiver<reader_core::Result<reader_core::search::SearchQuery>>>,
 }
 
 impl Panel {
@@ -52,6 +55,13 @@ impl Panel {
             });
         });
         ui.add_space(3.);
+        let revision = r.extract.ocr_pages.revision();
+        if revision != self.ocr_revision && !r.extract.recognizing() {
+            self.ocr_revision = revision;
+            if self.pattern.is_some() {
+                self.search_due = Some(std::time::Instant::now());
+            }
+        }
         let input = ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .margin(egui::Margin::symmetric(8, 6))
@@ -64,6 +74,8 @@ impl Panel {
         let toggle = ui.checkbox(&mut self.regex_mode, "Regular expression");
         if input.changed() || toggle.changed() {
             self.search = None;
+            self.compiling = None;
+            self.missing = Default::default();
             self.pattern = None;
             self.search_error.clear();
             self.hits.clear();
@@ -76,6 +88,14 @@ impl Panel {
         }
         if self.regex_mode {
             ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
+        }
+        if self.missing.count > 0 {
+            ui.label(if self.missing.count == 1 {
+                "1 page has no searchable text.".to_owned()
+            } else {
+                format!("{} pages have no searchable text.", self.missing.count)
+            });
+            r.extract.recognize_missing(ui, &r.doc, self.missing);
         }
         if !self.search_error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.search_error);
@@ -103,34 +123,45 @@ impl Panel {
             } else {
                 self.query.trim()
             };
+            self.missing = Default::default();
+            self.compiling = None;
             if !term.is_empty() {
-                match reader_core::search::SearchQuery::new(term, self.regex_mode) {
-                    Ok(pattern) => {
-                        self.pattern = Some(pattern.clone());
-                        r.fixed.clear_match();
-                        self.search = Some(Search::start(
-                            r.path.clone(),
-                            r.search_cache.clone(),
-                            match &r.doc {
-                                Document::Pdf(p) => search::Source::Pdf(
-                                    p.engine.clone(),
-                                    r.extract.ocr_pages.clone(),
-                                ),
-                                Document::Epub(e) => search::Source::Epub(e.clone()),
-                                Document::Comic(_) => unreachable!(),
-                            },
-                            if matches!(r.doc, Document::Pdf(_)) {
-                                r.pos.page
-                            } else {
-                                r.pos.chapter
-                            },
-                            pattern,
-                            ctx.clone(),
-                        ))
-                    }
-                    Err(err) => self.search_error = err,
-                }
+                let (term, regex) = (term.to_owned(), self.regex_mode);
+                self.compiling = Some(crate::pdf_navigation::task(ctx, move || {
+                    reader_core::search::SearchQuery::new(&term, regex)
+                }));
             }
+        }
+        if let Some(result) = self.compiling.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.compiling = None;
+            match result {
+                Ok(pattern) => {
+                    self.pattern = Some(pattern.clone());
+                    r.fixed.clear_match();
+                    self.search = Some(Search::start(
+                        r.path.clone(),
+                        r.search_cache.clone(),
+                        match &r.doc {
+                            Document::Pdf(p) => {
+                                search::Source::Pdf(p.engine.clone(), r.extract.ocr_pages.clone())
+                            }
+                            Document::Epub(e) => search::Source::Epub(e.clone()),
+                            Document::Comic(_) => unreachable!(),
+                        },
+                        if matches!(r.doc, Document::Pdf(_)) {
+                            r.pos.page
+                        } else {
+                            r.pos.chapter
+                        },
+                        pattern,
+                        ctx.clone(),
+                    ))
+                }
+                Err(err) => self.search_error = err,
+            }
+        }
+        if self.compiling.is_some() {
+            ui.spinner();
         }
         if let Some(rx) = &self.search {
             loop {
@@ -144,12 +175,16 @@ impl Panel {
                     }
                     Ok(Err(err)) => r.warning = err,
                     Err(mpsc::TryRecvError::Disconnected) => {
+                        self.missing = rx.missing_text();
                         self.search = None;
                         break;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
             }
+        }
+        if let Some(job) = &self.search {
+            self.missing = job.missing_text();
         }
         if self.search.is_some() || self.pattern.is_some() {
             ui.horizontal(|ui| {

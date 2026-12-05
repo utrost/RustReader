@@ -33,6 +33,20 @@ final class BookSearch {
     void open(int section, int start, int end);
   }
 
+  interface Recognition {
+    void open(int firstPage, int lastPage, int count);
+  }
+
+  private final Recognition recognition;
+
+  BookSearch() {
+    this(null);
+  }
+
+  BookSearch(Recognition recognition) {
+    this.recognition = recognition;
+  }
+
   private static final int BATCH_SIZE = 200;
   private String draft = "";
   private boolean regex;
@@ -63,6 +77,7 @@ final class BookSearch {
     final boolean regex;
     final int origin;
     final ArrayList<Hit> hits = new ArrayList<>();
+    int missing, firstMissing = Integer.MAX_VALUE, lastMissing;
     int scanned, fromByte, utf16, skipped, limit = BATCH_SIZE, selected = -1;
     Hit location;
 
@@ -180,6 +195,7 @@ final class BookSearch {
     final EditText term;
     final CheckBox advanced;
     final TextView status;
+    final Button ocrButton;
     final ListView list;
     final BaseAdapter rows;
     final AlertDialog dialog;
@@ -238,6 +254,18 @@ final class BookSearch {
       } else {
         fields.addView(advanced);
         fields.addView(status);
+      }
+      ocrButton = new Button(activity);
+      ocrButton.setAllCaps(false);
+      ocrButton.setText("Recognize scanned pages…");
+      ocrButton.setVisibility(View.GONE);
+      if (recognition != null) {
+        fields.addView(ocrButton);
+        ocrButton.setOnClickListener(
+            v -> {
+              if (results != null && results.missing > 0)
+                recognition.open(results.firstMissing, results.lastMissing, count);
+            });
       }
       list = new ListView(activity);
       rows =
@@ -353,6 +381,7 @@ final class BookSearch {
       results = null;
       rows.notifyDataSetChanged();
       term.setError(null);
+      ocrButton.setVisibility(View.GONE);
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
       String q = regex ? draft : draft.trim();
       dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(!q.isEmpty());
@@ -371,19 +400,35 @@ final class BookSearch {
       String q = regex ? draft : draft.trim();
       if (q.isEmpty()) return;
       if (results == null || !results.query.equals(q) || results.regex != regex) {
-        try {
-          Native.checkSearch(q, regex);
-        } catch (IOException e) {
-          String reason = e.getMessage() == null ? "Invalid search" : e.getMessage().trim();
-          status.setText(reason.substring(reason.lastIndexOf('\n') + 1));
-          term.setError(reason);
-          term.requestFocus();
-          return;
-        }
-        generation++;
+        int token = ++generation;
+        boolean advancedQuery = regex;
         scanning = false;
-        results = new Results(q, regex, first);
-        rows.notifyDataSetChanged();
+        status.setText("Preparing search…");
+        worker.execute(
+            () -> {
+              if (generation != token || !current.getAsBoolean()) return;
+              String invalid = null;
+              try {
+                Native.checkSearch(q, advancedQuery);
+              } catch (IOException e) {
+                invalid = e.getMessage() == null ? "Invalid search" : e.getMessage().trim();
+              }
+              String error = invalid;
+              activity.runOnUiThread(
+                  () -> {
+                    if (generation != token || !current.getAsBoolean()) return;
+                    if (error != null) {
+                      status.setText(error.substring(error.lastIndexOf('\n') + 1));
+                      term.setError(error);
+                      term.requestFocus();
+                      return;
+                    }
+                    results = new Results(q, advancedQuery, first);
+                    rows.notifyDataSetChanged();
+                    resume();
+                  });
+            });
+        return;
       }
       resume();
     }
@@ -397,6 +442,7 @@ final class BookSearch {
     void resume() {
       if (scanning || results == null || !current.getAsBoolean()) return;
       Results r = results;
+      ocrButton.setVisibility(r.missing > 0 && recognition != null ? View.VISIBLE : View.GONE);
       boolean pending = r.scanned < count && r.hits.size() < r.limit;
       boolean paused = r.scanned < count && !pending;
       dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(paused ? View.VISIBLE : View.GONE);
@@ -414,6 +460,12 @@ final class BookSearch {
           status.setText(
               (r.hits.isEmpty() ? "No matches" : matches)
                   + (paused ? " so far" : "")
+                  + (r.missing == 0
+                      ? ""
+                      : " · "
+                          + r.missing
+                          + (r.missing == 1 ? " page" : " pages")
+                          + " without searchable text")
                   + (r.skipped == 0 ? "" : " · " + r.skipped + " unreadable"));
         lastStatus = now;
       }
@@ -426,6 +478,7 @@ final class BookSearch {
 
     void slice(Results r, int token, int scanned, int from, int units, int remaining) {
       ArrayList<Hit> batch = new ArrayList<>();
+      int missing = 0, firstBlank = Integer.MAX_VALUE, lastBlank = 0;
       int skipped = 0, stop = Math.min(count, scanned + 8);
       long deadline = SystemClock.uptimeMillis() + 65;
       do {
@@ -443,6 +496,11 @@ final class BookSearch {
                       from,
                       units,
                       remaining - batch.size()));
+          if (data.optBoolean(3, false)) {
+            missing++;
+            firstBlank = Math.min(firstBlank, section);
+            lastBlank = Math.max(lastBlank, section);
+          }
           from = data.getInt(0);
           units = data.getInt(1);
           JSONArray hits = data.getJSONArray(2);
@@ -457,6 +515,7 @@ final class BookSearch {
           units = 0;
         }
       } while (scanned < stop && batch.size() < remaining && SystemClock.uptimeMillis() < deadline);
+      final int newMissing = missing, minBlank = firstBlank, maxBlank = lastBlank;
       final int next = scanned, byteOffset = from, utf16 = units, unreadable = skipped;
       activity.runOnUiThread(
           () -> {
@@ -466,6 +525,9 @@ final class BookSearch {
             r.fromByte = byteOffset;
             r.utf16 = utf16;
             r.skipped += unreadable;
+            r.missing += newMissing;
+            r.firstMissing = Math.min(r.firstMissing, minBlank);
+            r.lastMissing = Math.max(r.lastMissing, maxBlank);
             if (!batch.isEmpty()) {
               r.hits.addAll(batch);
               rows.notifyDataSetChanged();

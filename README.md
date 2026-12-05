@@ -8,10 +8,6 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 The desktop and Android development builds add repeat-search caching, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
-![Development build showing the active Find result, surrounding text and the selected PDF passage](docs/screenshots/development-find.png)
-
-*Find in the desktop development build. Type a phrase, then use F3 or Shift+F3 to move between occurrences. In a narrow window, opening Book details makes room by closing the Find panel. Reopening Find brings back the query and its results.*
-
 ## Install
 
 Download the package for your system from [GitHub Releases](https://github.com/utrost/RustReader/releases). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
@@ -63,6 +59,18 @@ On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and 
 Choose **Two-page spread** for a comic or PDF. The cover stands alone, followed by pages 2–3, 4–5 and so on. Jumping to a page opens its spread. Layout is saved separately for each file. If a scan is damaged, its printed page number and the readable facing page remain visible.
 
 EPUB pagination measures the available space. Changing type size or window size keeps your text location visible. The reader supports headings, bold, italics, internal links, and raster and SVG illustrations. Illustrations appear inline, and the light theme can show publisher colors. Fixed-layout EPUB, DRM and complex table layouts are outside this release. Comics support JPEG, PNG, WebP, GIF (first frame) and BMP.
+
+## Development preview
+
+**Find** searches as you type. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
+
+![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
+
+**Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. Find refreshes when recognition finishes. Tap **Extract** to draw a PDF crop and copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
+
+<img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
+
+**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Switch the filename preview between author-first, title-first and title-only formats. The editor verifies the saved fields by reopening the output. [Development roadmap and checks](docs/reading-roadmap.md#development-after-030)
 
 ## Reading tools in 0.3.0
 
