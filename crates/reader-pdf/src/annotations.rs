@@ -55,7 +55,15 @@ pub fn write(source: File, library: &Path, notes: &[Annotation], output: &mut Fi
                     return Err("A saved highlight has invalid page coordinates.".into());
                 }
                 let [l, t, r, b] = rect;
-                let [a, b, c, d] = [point(l, t)?, point(r, t)?, point(l, b)?, point(r, b)?];
+                // Quadrilaterals use PDF-space top-left, top-right, bottom-left, bottom-right.
+                // Viewer coordinates have already been rotated by the page's /Rotate.
+                let mut corners = [point(l, t)?, point(r, t)?, point(l, b)?, point(r, b)?];
+                corners.sort_by(|a, b| {
+                    b.1.value
+                        .total_cmp(&a.1.value)
+                        .then(a.0.value.total_cmp(&b.0.value))
+                });
+                let [a, b, c, d] = corners;
                 for (x, y) in [a, b, c, d] {
                     left = left.min(x.value);
                     right = right.max(x.value);

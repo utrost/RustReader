@@ -6,6 +6,7 @@ mod input;
 mod metadata;
 mod navigation;
 mod outline;
+pub mod raster_cache;
 mod record;
 mod search;
 pub use navigation::{Destination, PageInfo};

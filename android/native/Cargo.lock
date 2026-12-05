@@ -1112,12 +1112,15 @@ dependencies = [
 name = "reader-pdf"
 version = "0.6.0"
 dependencies = [
+ "crc32fast",
  "otf-pdf-syntax",
  "pdfium-render",
  "png",
  "reader-core",
  "roxmltree 0.20.0",
  "serde",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

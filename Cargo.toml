@@ -33,6 +33,9 @@ eframe = { version = "=0.31.1", default-features = false, features = ["default_f
 # Enable Direct3D, including the system software adapter on remote desktops.
 wgpu = { version = "24", default-features = false, features = ["dx12"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+percent-encoding = "2"
+
 [workspace]
 members = ["crates/reader-core", "crates/reader-pdf", "crates/reader-cloud"]
 exclude = ["android/native", "vendor/otf-pdf-syntax"]

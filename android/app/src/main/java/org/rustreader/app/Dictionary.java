@@ -43,11 +43,20 @@ final class Dictionary {
       b.setText(lang.equals("de") ? "Deutsch" : "English");
       langs.addView(b);
       b.setChecked(lang.equals(language));
-      b.setOnClickListener(
-          v -> {
-            language = lang;
-            prefs.edit().putString("language", lang).apply();
-          });
+    }
+    Intent lookupIntent =
+        new Intent(Intent.ACTION_PROCESS_TEXT)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, selected)
+            .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+    if (!activity.getPackageManager().queryIntentActivities(lookupIntent, 0).isEmpty()) {
+      Button installed = new Button(activity);
+      installed.setText("Open dictionary app…");
+      installed.setOnClickListener(
+          v ->
+              activity.startActivity(
+                  Intent.createChooser(lookupIntent, "Choose a dictionary app")));
+      form.addView(installed);
     }
     TextView text = new TextView(activity);
     text.setTextIsSelectable(true);

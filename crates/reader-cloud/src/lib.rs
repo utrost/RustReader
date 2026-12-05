@@ -277,3 +277,106 @@ mod tests {
         assert!(Account::new("http://example.org", "u", "s").is_err());
     }
 }
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        sync::Arc,
+        thread,
+    };
+    use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+    #[test]
+    fn authenticated_listing_and_conditional_download_over_tls() {
+        let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = format!(
+            "https://localhost:{}/cloud/dav/",
+            socket.local_addr().unwrap().port()
+        );
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der());
+        let mut account = Account::new(&address, "reader", "test").unwrap();
+        let chain = vec![cert.cert.der().clone()];
+        let root = Certificate::from_der(chain[0].as_ref()).to_owned();
+        account.agent = ureq::Agent::config_builder()
+            .allow_non_standard_methods(true)
+            .proxy(None)
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::new_with_certs(&[root]))
+                    .build(),
+            )
+            .build()
+            .into();
+        let server = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(chain, key.into())
+                .unwrap(),
+        );
+        let handle = thread::spawn(move || {
+            for step in 0..3 {
+                let (tcp, _) = socket.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+                let mut stream = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(server.clone()).unwrap(),
+                    tcp,
+                );
+                let mut input = BufReader::new(&mut stream);
+                let mut header = String::new();
+                loop {
+                    let before = header.len();
+                    assert!(input.read_line(&mut header).unwrap() > 0);
+                    if header[before..].trim().is_empty() {
+                        break;
+                    }
+                }
+                let header = header.to_lowercase();
+                assert!(header.contains("authorization: basic cmvhzgvyonrlc3q="));
+                let length = header
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                input.read_exact(&mut vec![0; length]).unwrap();
+                let (status, body) = if step == 0 {
+                    assert!(header.starts_with("propfind /cloud/dav/ "));
+                    assert!(header.contains("depth: 1"));
+                    (
+                        "207 Multi-Status",
+                        r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/cloud/dav/B%C3%BCcher%20A.pdf</d:href><d:propstat><d:prop><d:getetag>"v1"</d:getetag><d:getcontentlength>7</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
+                    )
+                } else {
+                    assert!(header.starts_with("get /cloud/dav/b%c3%bccher%20a.pdf "));
+                    assert!(header.contains("if-match: \"v1\""));
+                    if step == 1 {
+                        ("200 OK", "PDFdata")
+                    } else {
+                        ("412 Precondition Failed", "replaced")
+                    }
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        let entries = account.list(account.root()).unwrap();
+        assert_eq!(entries[0].name, "Bücher A.pdf");
+        let mut bytes = Vec::new();
+        let hash = account.download(&entries[0], &mut bytes, |_| true).unwrap();
+        assert_eq!(hash, format!("{:x}", Sha256::digest(b"PDFdata")));
+        assert_eq!(bytes, b"PDFdata");
+        assert!(account
+            .download(&entries[0], &mut Vec::new(), |_| true)
+            .is_err());
+        handle.join().unwrap();
+    }
+}

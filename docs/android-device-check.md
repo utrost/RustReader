@@ -1,0 +1,28 @@
+# Android reading check for 0.6.0
+
+Install **RustReader-android.apk** from the [GitHub release](https://github.com/utrost/RustReader/releases/tag/v0.6.0). Installing over the previous GitHub release keeps its local settings. The optional benchmark ZIP is for automated timing with a computer. The checks below need only the device and a few of your own books.
+
+## BOOX Go 10.3
+
+1. Open a local EPUB from the BOOX file manager. If prompted, choose **RustReader → Always**. Advance to a distinctive sentence, put the device to sleep, wake it, then close and reopen the same book. Check the sentence, font size and page-turn buttons.
+2. Hold an English or German word and choose **Look up**. Choose a local dictionary for each language. Try a word containing an umlaut with Wi-Fi off. Dismiss the definition and check the same passage is visible.
+3. Open a different EPUB from the file manager. Record whether it opens directly. If the BOOX file manager uses a different label for the default reader, please include that label.
+
+## 11-inch tablet
+
+1. Open a PDF from Files, choose **RustReader → Always** and turn to a numbered page. Open a different PDF, then reopen the first. Check the page and zoom. EPUB and PDF have independent defaults.
+2. Choose **View → Fit to content** on a PDF with wide margins. Hold a word, extend the selection, and add a highlight and a note. Switch between a two-page spread and continuous vertical scrolling. Rotate the device and check the highlight still covers the same words. Use **Adjust margins** to bring marginal text back.
+3. In **Navigate → Notes & highlights**, export an annotated PDF copy. Open the copy in a second PDF viewer and check the highlight and note. Check a CBZ and a CBR for legible pages, correct spread order and resume.
+4. In **More → Open from Nextcloud**, enter your personal WebDAV URL from Nextcloud Files settings, username and an app password. Choose a device folder such as a subfolder of Documents. Download a book from a nested folder, advance a page, then reopen the downloaded file from Files with Wi-Fi off. Reconnect and choose the same remote book again. Check that the device folder still contains a single copy.
+5. For a dense PDF, note the approximate delay until both pages of a spread are readable. Compare the first visit with reopening the same spread and zoom after closing the reader.
+
+## Reporting a result
+
+Include the device model, Android version, RustReader version, document type, and the step where the result differed. A page number and a description of what remained visible are enough for a private book. For e-ink, mention the refresh mode and whether the screen flashed or retained text from the previous page.
+
+## Android default readers
+
+In Android Files, tap the document normally. When Android asks which app to use, select RustReader and **Always**. To change an existing default, open **Settings → Apps → the current reader → Open by default → Clear defaults** (the wording varies). Tap the file again. A file manager's explicit **Open with…** chooser or its own reader assignment can override normal default resolution. Choose its file-type association when it offers one.
+
+We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. BOOX-specific menu wording, e-ink refresh, hardware keys, and tablet latency await checks on the physical devices.
+

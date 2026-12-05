@@ -14,6 +14,7 @@ import org.json.*;
 final class FixedDocument implements Closeable {
   private PdfRenderer pdf;
   private String revision;
+  private final File cacheRoot;
   private ParcelFileDescriptor textDescriptor;
   private long comic;
 
@@ -64,6 +65,7 @@ final class FixedDocument implements Closeable {
   final String identity;
 
   FixedDocument(Context context, Uri uri) throws Exception {
+    cacheRoot = context.getCacheDir();
     name = DocumentAccess.name(context, uri);
     String kind = DocumentAccess.kind(context, uri, name);
     JSONArray metadata = new JSONArray();
@@ -116,9 +118,14 @@ final class FixedDocument implements Closeable {
       int first, int end, int width, int height, float zoom, boolean fitPage, boolean continuous)
       throws IOException {
     try {
-      if (pdf != null && !continuous) {
+      PdfRasterCache disk = null;
+      if (pdf != null && revision != null) {
+        int fitHeight = fitPage ? height : 0;
+        disk =
+            new PdfRasterCache(cacheRoot, revision, first, end, width, fitHeight, zoom, continuous);
         PageImage[] saved =
-            PdfResume.restore(revision, first, end, width, fitPage ? height : 0, zoom);
+            continuous ? null : PdfResume.restore(revision, first, end, width, fitHeight, zoom);
+        if (saved == null) saved = disk.load(end - first);
         if (saved != null) {
           visible.clear();
           for (int i = 0; i < saved.length; i++) {
@@ -129,9 +136,12 @@ final class FixedDocument implements Closeable {
           return saved;
         }
       }
+      long start = android.os.SystemClock.elapsedRealtime();
       PageImage[] images = renderPages(first, end, width, height, zoom, fitPage, continuous);
       if (pdf != null && !continuous)
         PdfResume.keep(revision, first, width, fitPage ? height : 0, zoom, images);
+      if (disk != null && android.os.SystemClock.elapsedRealtime() - start >= 300)
+        disk.store(images);
       return images;
     } catch (IOException | RuntimeException failure) {
       // Preserve printed page numbers and a readable facing page if a member

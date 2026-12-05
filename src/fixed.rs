@@ -103,7 +103,7 @@ impl Page {
 }
 
 enum RenderUpdate {
-    Page(Raster),
+    Page(Raster, [f32; 4]),
     Finished(Range<usize>, Result<()>),
 }
 
@@ -375,7 +375,7 @@ impl FixedPages {
         };
         while let Some(job) = &self.job {
             match job.try_recv() {
-                Ok(RenderUpdate::Page(raster)) => {
+                Ok(RenderUpdate::Page(raster, content)) => {
                     if raster.image.is_err()
                         && self
                             .cache
@@ -389,19 +389,7 @@ impl FixedPages {
                     self.cache.insert(
                         raster.page,
                         Page {
-                            content: raster
-                                .image
-                                .as_ref()
-                                .map(|img| {
-                                    let [w, h] = img.size;
-                                    let nx = w.min(384);
-                                    let ny = h.min(384);
-                                    reader_core::extraction::margins::detect(nx, ny, |x, y| {
-                                        let color = img.pixels[(y * h / ny) * w + (x * w / nx)];
-                                        [color.r(), color.g(), color.b()]
-                                    })
-                                })
-                                .unwrap_or(reader_core::extraction::margins::FULL),
+                            content,
                             size: raster.size,
                             edge: raster.edge,
                             texture: raster.image.map(|image| {
@@ -781,6 +769,10 @@ impl FixedPages {
             .clone()
             .filter_map(|i| self.cache.get(&i).map(|p| (i, (p.size, p.edge))))
             .collect();
+        let disk = match doc {
+            Document::Pdf(p) => p.rasters.clone(),
+            _ => None,
+        };
         let engine = match doc {
             Document::Pdf(p) => p.engine.clone(),
             _ => None,
@@ -794,8 +786,21 @@ impl FixedPages {
         let ctx = ctx.clone();
         let path = path.to_owned();
         std::thread::spawn(move || {
-            let emit = |page| {
-                let _ = tx.send(RenderUpdate::Page(page));
+            let emit = |raster: Raster| {
+                let content = raster
+                    .image
+                    .as_ref()
+                    .map(|img| {
+                        let [w, h] = img.size;
+                        let nx = w.min(384);
+                        let ny = h.min(384);
+                        reader_core::extraction::margins::detect(nx, ny, |x, y| {
+                            let color = img.pixels[(y * h / ny) * w + (x * w / nx)];
+                            [color.r(), color.g(), color.b()]
+                        })
+                    })
+                    .unwrap_or(reader_core::extraction::margins::FULL);
+                let _ = tx.send(RenderUpdate::Page(raster, content));
                 ctx.request_repaint();
             };
             let result = (|| {
@@ -817,6 +822,10 @@ impl FixedPages {
                         view,
                         true,
                         |page, edge, size| {
+                            if let Some(image) = disk.as_ref().and_then(|d| d.load(page, edge)) {
+                                return Ok(native_image(image));
+                            }
+                            let started = std::time::Instant::now();
                             let image = if cache.contains_key(&page) {
                                 doc.render(page, edge as u16)
                             } else {
@@ -829,6 +838,11 @@ impl FixedPages {
                                     });
                                 })
                             };
+                            if started.elapsed() >= std::time::Duration::from_millis(300) {
+                                if let (Ok(raster), Some(disk)) = (&image, &disk) {
+                                    let _ = disk.store(page, edge, raster);
+                                }
+                            }
                             image.map(native_image)
                         },
                         emit,

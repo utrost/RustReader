@@ -15,6 +15,7 @@ struct PendingCopy {
     label: mpsc::Receiver<(String, String)>,
 }
 pub struct Pdf {
+    pub rasters: Option<reader_pdf::raster_cache::RasterCache>,
     copy: Option<PendingCopy>,
     pub path: PathBuf,
     pub fields: Fields,
@@ -39,11 +40,16 @@ fn run(tool: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 impl Pdf {
-    pub fn open(path: &Path, file: std::fs::File) -> Result<Self> {
+    pub fn open(
+        path: &Path,
+        file: std::fs::File,
+        cache: Option<&reader_core::search_cache::SearchCache>,
+    ) -> Result<Self> {
         let library = reader_pdf::desktop_library()?;
         if library.is_file() {
             let document = reader_pdf::Document::from_file(file, &library)?;
             return Ok(Self {
+                rasters: cache.map(reader_pdf::raster_cache::RasterCache::new),
                 path: path.into(),
                 count: document.count,
                 fields: document.fields.clone(),
@@ -68,6 +74,7 @@ impl Pdf {
             .filter(|&n| n > 0)
             .ok_or("Could not read PDF page count")?;
         Ok(Self {
+            rasters: None,
             path: path.to_owned(),
             fields,
             copy: None,

@@ -283,7 +283,7 @@ impl Browser {
                 {
                     let settings = self.settings.clone();
                     let remember = self.remember;
-                    let password = self.password.clone();
+                    let password = std::mem::take(&mut self.password);
                     self.start(ctx, false, move |_| {
                         let key = format!(
                             "{:x}",

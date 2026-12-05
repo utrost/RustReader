@@ -223,7 +223,7 @@ impl Reader {
                 let doc = if extension == "epub" {
                     Document::Epub(std::sync::Arc::new(Epub::from_file(file)?))
                 } else {
-                    Document::Pdf(Pdf::open(&path, file)?)
+                    Document::Pdf(Pdf::open(&path, file, cache.as_ref())?)
                 };
                 (doc, cache)
             }
@@ -1707,8 +1707,7 @@ impl eframe::App for App {
                 self.find.selected_match = select;
                 to = Some((hit.section, hit.range.start));
                 highlight = Some(hit.range.clone());
-                if hit.next_end.is_some() {
-                } else if hit.ocr {
+                if hit.next_end.is_none() && hit.ocr {
                     if let (Some(page), Some(query)) =
                         (r.extract.ocr_pages.get(hit.section), &self.find.pattern)
                     {
@@ -1716,7 +1715,7 @@ impl eframe::App for App {
                             .occurrence(&page.text, hit.range.clone(), number)
                             .map(|range| page.bounds(range));
                     }
-                } else {
+                } else if hit.next_end.is_none() {
                     pdf_match = Some((hit.range.clone(), number));
                 }
             }
