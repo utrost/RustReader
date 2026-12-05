@@ -6,7 +6,7 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-The desktop development branch adds repeat-search caching, PDF region extraction, local English/German page OCR, metadata editing into a new copy, and text range export. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#desktop-work-in-progress-after-030)
+The desktop and Android development builds add repeat-search caching, PDF region extraction, local English/German OCR with word highlights, metadata editing into a new copy, and selection and export across page or chapter boundaries. The roadmap includes the controls, measured search timings and platform coverage. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
 ## Install
 

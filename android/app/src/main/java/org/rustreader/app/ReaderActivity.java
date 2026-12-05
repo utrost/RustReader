@@ -217,7 +217,7 @@ public final class ReaderActivity extends Activity
             final String key;
             try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected, false)) {
               key = DocumentAccess.positionKey(this, selected, fd);
-              handle = Native.open(fd.getFd());
+              handle = Native.open(fd.getFd(), key, getCacheDir().getAbsolutePath());
             }
             final SharedPreferences restored = Positions.book(this, key);
             JSONObject outline = new JSONObject(Native.outline(handle));
@@ -585,7 +585,8 @@ public final class ReaderActivity extends Activity
     final long handle = book;
     final int section = chapter;
     String[] captions = page.captions();
-    String[] items = new String[captions.length + 1];
+    String[] items = new String[captions.length + 2];
+    items[items.length - 1] = "Select or export chapters…";
     items[0] = "Save chapter text";
     for (int i = 0; i < captions.length; i++)
       items[i + 1] = "Save illustration " + (i + 1) + " · " + captions[i];
@@ -594,6 +595,10 @@ public final class ReaderActivity extends Activity
         .setItems(
             items,
             (d, i) -> {
+              if (i == items.length - 1) {
+                export.range(worker, displayName, handle, false, section, chapters.length(), window);
+                return;
+              }
               String name = "Chapter " + (section + 1) + (i == 0 ? "" : " illustration " + i);
               export.extract(
                   worker,
@@ -671,7 +676,7 @@ public final class ReaderActivity extends Activity
                   window.options();
                   break;
                 case "Book details":
-                  BookDetails.show(this, displayName, fields, null, () -> export.metadata(worker, uri, displayName, false));
+                  BookDetails.show(this, displayName, fields, null, () -> export.metadata(worker, uri, displayName, false), () -> MetadataEditor.open(this,worker,uri,false,export));
                   break;
                 case "Extract content":
                   extractContent();

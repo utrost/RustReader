@@ -1,8 +1,7 @@
-use crate::search_cache::SearchCache;
 use eframe::egui;
-use std::collections::BTreeMap;
-pub type OcrPages = Arc<BTreeMap<usize, Arc<str>>>;
+pub use reader_core::ocr::Pages as OcrPages;
 use reader_core::search::{excerpt, SearchQuery};
+use reader_core::search_cache::SearchCache;
 use reader_core::{Epub, Result};
 use std::{
     io::{BufRead, BufReader},
@@ -184,9 +183,9 @@ fn search_native_pdf(
         };
         let hits = text.map(|s| {
             if s.trim().is_empty() {
-                if let Some(recognized) = ocr.get(&index) {
+                if let Some(recognized) = ocr.get(index) {
                     let mut hits = lines(
-                        recognized,
+                        &recognized.text,
                         index,
                         &format!("Page {} · OCR", index + 1),
                         pattern,
@@ -284,9 +283,10 @@ mod tests {
         let png = doc.page_png(0).unwrap();
         let english = crate::metadata_report::recognize(&png, Some("eng"), "3").unwrap();
         assert!(english.contains("The garden is green"), "{english}");
-        let german = crate::metadata_report::recognize(&png, Some("deu"), "3").unwrap();
-        assert!(german.contains("zwölf große Bäume"), "{german}");
-        let ocr = Arc::new([(0, Arc::from(german))].into_iter().collect());
+        let german = crate::extract::ocr::recognize(&png, "deu", &Default::default()).unwrap();
+        assert!(german.text.contains("zwölf große Bäume"), "{}", german.text);
+        let ocr = OcrPages::default();
+        ocr.put(0, german);
         let source = Source::Pdf(Some(Arc::new(Mutex::new(doc))), ocr);
         let search = Search::start(
             path,

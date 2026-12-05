@@ -65,6 +65,29 @@ final class DocumentAccess {
     return null;
   }
 
+  static boolean sameFile(Context context, Uri a, Uri b) {
+    if (a.equals(b)) return true;
+    if (java.util.Objects.equals(a.getAuthority(), b.getAuthority())
+        && android.provider.DocumentsContract.isDocumentUri(context, a)
+        && android.provider.DocumentsContract.isDocumentUri(context, b)
+        && android.provider.DocumentsContract.getDocumentId(a)
+            .equals(android.provider.DocumentsContract.getDocumentId(b))) return true;
+    // A provider can expose one local file under several authorities or URIs.
+    try (ParcelFileDescriptor left = context.getContentResolver().openFileDescriptor(a, "r");
+        ParcelFileDescriptor right = context.getContentResolver().openFileDescriptor(b, "r")) {
+      if (left == null || right == null) return false;
+      android.system.StructStat x = Os.fstat(left.getFileDescriptor()),
+          y = Os.fstat(right.getFileDescriptor());
+      return OsConstants.S_ISREG(x.st_mode)
+          && x.st_ino != 0
+          && x.st_ino == y.st_ino
+          && x.st_dev == y.st_dev;
+    } catch (IOException | ErrnoException | SecurityException unavailable) {
+      // Write-only destinations may have no readable descriptor.
+      return false;
+    }
+  }
+
   static String name(Context context, Uri uri) {
     try (Cursor cursor =
         context

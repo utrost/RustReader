@@ -118,3 +118,10 @@ adb shell am instrument -w -e mode pdf-resume org.rustreader.benchmark/org.rustr
 Press **F6** to switch between the page and the toolbar. Tab visits controls, Left and Right move between toolbar buttons, and Enter activates the focused control. On the page, Left and Right turn pages. Page Down always advances, including in right-to-left comics. **F9** toggles the controls.
 
 **F7** opens page actions for EPUB and PDF. Choose **Select passage**, use Shift+arrows to select text, then use Ctrl+C or tab to Highlight or Add note. Copy uses your source-reference preference. The same menu lists EPUB illustrations and internal links. PDFs and comics also support **+ / −** to zoom, **Shift+arrows** to pan and **Ctrl+G** to go to a page. For keyboards without function keys, use **More → Page actions** in an EPUB or PDF. **More → Keyboard controls** displays the shortcuts.
+
+
+## Offline OCR in the development build
+
+Open **Extract content → Recognize scanned pages**, choose the physical page range and select English or German. The current page is selected initially. **Keep reading** lets recognition continue while the book is open. Find highlights the recognized words, and saved pages remain searchable after a process restart for the same file revision. Closing the document cancels the job. The app copies the chosen language model to private storage on first use.
+
+The build downloads and checksums Tesseract4Android 4.9.0 and the two fast language models. Runtime OCR works offline. The APK includes the OCR component licenses under `assets/notices`. [OCR engine](https://github.com/adaptech-cz/Tesseract4Android) · [Language models](https://github.com/tesseract-ocr/tessdata_fast)

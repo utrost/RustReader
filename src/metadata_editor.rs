@@ -155,6 +155,7 @@ mod tests {
             let old = read(&src).unwrap();
             let mut new = old.clone();
             new[editing::TITLE] = "Märchen & more".into();
+            new[editing::YEAR] = "2019-05".into();
             save(&src, &dest, &old, &new).unwrap();
             assert_eq!(read(&dest).unwrap(), new);
             assert!(save(&src, &dest, &old, &new).is_err());

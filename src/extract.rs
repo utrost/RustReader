@@ -1,10 +1,11 @@
+pub(crate) mod ocr;
 mod range;
 mod region;
 use crate::pdf_navigation::task as worker;
 use crate::{book::Engine, visible_pages, Chapter, Document, Position};
 use eframe::egui;
 use reader_core::Result;
-use std::sync::Arc;
+
 use std::{io::Write, path::Path, sync::mpsc::Receiver};
 
 struct FileContent {
@@ -14,10 +15,11 @@ struct FileContent {
 type Images = (usize, Result<Vec<[i32; 2]>>);
 #[derive(Default)]
 pub struct Extract {
+    pub draw_region: bool,
     region: Option<region::Region>,
-    bounds: Option<[usize; 2]>,
+    range: Option<range::Picker>,
     pub ocr_pages: crate::search::OcrPages,
-    recognizing: Option<(usize, Receiver<Result<String>>)>,
+    recognition: ocr::Recognition,
     recognized: Option<usize>,
     pub copied: Option<(usize, String)>,
     listing: Option<Receiver<Images>>,
@@ -28,8 +30,29 @@ pub struct Extract {
 }
 
 impl Extract {
+    pub fn selected_region(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &Engine,
+        page: usize,
+        bounds: [f32; 4],
+    ) {
+        self.region = Some(region::Region::new(
+            ctx,
+            engine,
+            page,
+            bounds,
+            self.ocr_pages.clone(),
+        ));
+    }
+    pub fn status(&mut self, ui: &mut egui::Ui) {
+        self.recognition.status(ui);
+    }
     pub fn active(&self) -> bool {
-        self.region.is_some() || self.recognized.is_some()
+        self.region.is_some()
+            || self.recognized.is_some()
+            || self.recognition.active()
+            || self.range.is_some()
     }
 
     pub fn metadata_button(&mut self, ui: &mut egui::Ui, path: &Path) {
@@ -53,26 +76,23 @@ impl Extract {
         }
     }
 
-    pub fn menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        doc: &Document,
-        chapter: &Chapter,
-        pos: &Position,
-        path: &Path,
-    ) {
-        if self.content.is_some() || self.writing.is_some() {
-            ui.label("Saving…");
-            return;
-        }
+    pub fn open_range(&mut self, doc: &Document, pos: &Position) {
         let current = if matches!(doc, Document::Pdf(_)) {
             pos.page
         } else {
             pos.chapter
         };
-        if let Some(job) = range::menu(ui, doc, path, &self.ocr_pages, &mut self.bounds, current) {
-            self.writing = Some(job);
+        self.range = range::Picker::new(doc, &self.ocr_pages, current);
+    }
+
+    pub fn menu(&mut self, ui: &mut egui::Ui, doc: &Document, chapter: &Chapter, pos: &Position) {
+        if self.content.is_some() || self.writing.is_some() {
+            ui.label("Saving…");
             return;
+        }
+        if ui.button("Select or export a range…").clicked() {
+            self.open_range(doc, pos);
+            ui.close_menu();
         }
         match doc {
             Document::Epub(book) => {
@@ -131,51 +151,32 @@ impl Extract {
                     });
                     self.spread_page = Some(page);
                 }
-                self.pdf(ui, engine, page);
+                self.pdf(ui, engine, page, pdf.count);
             }
             _ => (),
         }
     }
 
-    fn pdf(&mut self, ui: &mut egui::Ui, engine: &Engine, page: usize) {
+    fn pdf(&mut self, ui: &mut egui::Ui, engine: &Engine, page: usize, count: usize) {
         if let Some(done) = self.listing.as_ref().and_then(|job| job.try_recv().ok()) {
             self.images = Some(done);
             self.listing = None;
         }
         let number = page + 1;
         if ui.button("Select rectangular region…").clicked() {
-            self.region = Some(region::Region::new(ui.ctx(), engine, page));
+            self.region = Some(region::Region::new(
+                ui.ctx(),
+                engine,
+                page,
+                [0.1, 0.1, 0.9, 0.9],
+                self.ocr_pages.clone(),
+            ));
             ui.close_menu();
         }
-        if self.recognizing.is_some() {
-            ui.label("Recognizing page…");
-        } else {
-            ui.menu_button("Recognize page text (OCR)", |ui| {
-                if self.ocr_pages.contains_key(&page) && ui.button("Show recognized text").clicked()
-                {
-                    self.recognized = Some(page);
-                    ui.close_menu();
-                }
-                for (label, lang) in [("English", "eng"), ("German", "deu")] {
-                    if ui.button(label).clicked() {
-                        let engine = engine.clone();
-                        self.recognizing = Some((
-                            page,
-                            worker(ui.ctx(), move || {
-                                let png =
-                                    engine.lock().map_err(|e| e.to_string())?.page_png(page)?;
-                                let text =
-                                    crate::metadata_report::recognize(&png, Some(lang), "3")?;
-                                if text.trim().is_empty() {
-                                    return Err("OCR found no text on this page.".into());
-                                }
-                                Ok(text)
-                            }),
-                        ));
-                        ui.close_menu();
-                    }
-                }
-            });
+        self.recognition.button(ui, engine, page, count);
+        if self.ocr_pages.get(page).is_some() && ui.button("Show recognized text").clicked() {
+            self.recognized = Some(page);
+            ui.close_menu();
         }
         let mut choice = None;
         if ui.button("Save page text…").clicked() {
@@ -250,18 +251,22 @@ impl Extract {
         }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context, book: &Path) -> Result<()> {
-        if let Some((page, result)) = self
-            .recognizing
-            .as_ref()
-            .and_then(|(p, r)| Some((*p, r.try_recv().ok()?)))
+    pub fn poll(&mut self, ctx: &egui::Context, book: &Path, with_source: bool) -> Result<()> {
+        if self
+            .range
+            .as_mut()
+            .is_some_and(|r| r.show(ctx, book, with_source, &mut self.writing))
         {
-            self.recognizing = None;
-            Arc::make_mut(&mut self.ocr_pages).insert(page, result?.into());
+            self.range = None;
+        }
+        if let Some(page) = self.recognition.poll(ctx, &self.ocr_pages)? {
             self.recognized = Some(page);
         }
-        if let Some(page) = self.recognized {
-            let text = self.ocr_pages[&page].as_ref();
+        if let Some((page, recognized)) = self
+            .recognized
+            .and_then(|p| self.ocr_pages.get(p).map(|text| (p, text)))
+        {
+            let text = recognized.text.as_str();
             let modal = egui::Modal::new("recognized text".into()).show(ctx, |ui| {
                 ui.heading(format!("Recognized text · Page {}", page + 1));
                 egui::ScrollArea::vertical()
@@ -284,6 +289,10 @@ impl Extract {
         if let Some(region) = &mut self.region {
             match region.show(ctx) {
                 Ok(region::Event::Pending) => (),
+                Ok(region::Event::Draw) => {
+                    self.region = None;
+                    self.draw_region = true;
+                }
                 Ok(region::Event::Close) => self.region = None,
                 Ok(region::Event::Output(output)) => {
                     self.region = None;

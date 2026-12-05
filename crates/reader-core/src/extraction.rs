@@ -1,0 +1,172 @@
+use crate::{Epub, Result};
+use std::{io::Write, sync::Arc};
+
+pub struct Section {
+    pub label: String,
+    pub text: Arc<str>,
+}
+
+impl Section {
+    pub fn chapter(book: &Epub, index: usize) -> Result<Self> {
+        let (_, title) = book
+            .chapters
+            .get(index)
+            .ok_or("Chapter is outside this EPUB")?;
+        Ok(Self {
+            label: format!("Chapter {} · {title}", index + 1),
+            text: book.search_text(index)?,
+        })
+    }
+
+    pub fn page(index: usize, text: Arc<str>) -> Self {
+        Self {
+            label: format!("Page {}", index + 1),
+            text,
+        }
+    }
+}
+
+/// Write one section at a time. Page numbers in the user interface are one-based and inclusive.
+pub fn write_range(
+    first: usize,
+    last: usize,
+    count: usize,
+    out: &mut impl Write,
+    mut section: impl FnMut(usize) -> Result<Section>,
+) -> Result<()> {
+    if first == 0 || last < first || last > count {
+        return Err(format!(
+            "Enter a range from 1 through {count} in reading order."
+        ));
+    }
+    for number in first..=last {
+        let section = section(number - 1)?;
+        if number != first {
+            writeln!(out).map_err(|e| e.to_string())?;
+        }
+        let text = if section.text.trim().is_empty() {
+            "[No embedded text in this section]"
+        } else {
+            &section.text
+        };
+        writeln!(out, "{}\n{text}", section.label).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// A selectable excerpt keeps location changes as UTF-8 byte offsets into the combined text.
+#[derive(Default)]
+pub struct Passage {
+    pub text: String,
+    pub anchors: Vec<(usize, String)>,
+    pub bibliography: String,
+}
+impl Passage {
+    fn append(&mut self, text: &str, location: &str) -> Result<usize> {
+        if text.trim().is_empty() {
+            return Err(format!("{location} has no selectable text."));
+        }
+        if self.text.len().saturating_add(text.len()).saturating_add(1) > 1024 * 1024 {
+            return Err(
+                "Choose a shorter selection. Save text can export the complete range.".into(),
+            );
+        }
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        let base = self.text.len();
+        self.text.push_str(text);
+        Ok(base)
+    }
+    pub fn push_page(&mut self, text: &str, location: String) -> Result<()> {
+        let start = self.append(text, &location)?;
+        self.anchors.push((start, location));
+        Ok(())
+    }
+    pub fn push_chapter(&mut self, book: &Epub, index: usize) -> Result<()> {
+        let chapter = book.chapter(index)?;
+        let name = format!(
+            "Chapter {} · {}",
+            index + 1,
+            book.chapters
+                .get(index)
+                .ok_or("Chapter is outside this EPUB")?
+                .1
+        );
+        let base = self.append(&chapter.text, &name)?;
+        let mut offsets = vec![0];
+        let paragraphs: Vec<_> = chapter
+            .text
+            .match_indices("\n\n")
+            .map(|(i, _)| i + 2)
+            .collect();
+        offsets.extend(&paragraphs);
+        offsets.extend(
+            chapter
+                .locations
+                .pages
+                .iter()
+                .chain(&chapter.locations.sections)
+                .map(|p| p.0),
+        );
+        offsets.sort_unstable();
+        offsets.dedup();
+        for offset in offsets.into_iter().filter(|o| *o < chapter.text.len()) {
+            let paragraph = 1 + paragraphs.partition_point(|p| *p <= offset);
+            let detail = chapter
+                .locations
+                .location(offset, offset + 1, None, paragraph);
+            let label = format!("{name} · {detail}");
+            if self.anchors.last().is_none_or(|(_, last)| last != &label) {
+                self.anchors.push((base + offset, label));
+            }
+        }
+        Ok(())
+    }
+    pub fn reference(&self, range: std::ops::Range<usize>) -> Option<String> {
+        let selected = self.text.get(range.clone())?;
+        let trim = selected.trim();
+        if trim.is_empty() {
+            return None;
+        }
+        let first = range.start + selected.len() - selected.trim_start().len();
+        let last = first + trim.len() - 1;
+        let at = |offset| {
+            self.anchors
+                .partition_point(|(n, _)| *n <= offset)
+                .checked_sub(1)
+                .map(|i| self.anchors[i].1.as_str())
+        };
+        let (a, b) = (at(first)?, at(last)?);
+        Some(if a == b {
+            format!("{} · {a}", self.bibliography)
+        } else {
+            format!("{} · {a} – {b}", self.bibliography)
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn copied_range_uses_only_selected_pages() {
+        let mut p = Passage {
+            bibliography: "Author · Book".into(),
+            ..Default::default()
+        };
+        for (page, text) in ["First.", "Grüne Bäume", "blühen.", "After."]
+            .iter()
+            .enumerate()
+        {
+            p.push_page(text, format!("p. {}", page + 1)).unwrap();
+        }
+        let a = p.text.find("Bäume").unwrap();
+        let b = p.text.find("After").unwrap();
+        assert_eq!(p.reference(a..b).unwrap(), "Author · Book · p. 2 – p. 3");
+        assert_eq!(
+            p.reference(a..a + "Bäume".len() + 1).unwrap(),
+            "Author · Book · p. 2"
+        );
+        assert!(p.reference(a + 2..a + 3).is_none());
+    }
+}

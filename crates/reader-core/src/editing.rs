@@ -10,7 +10,7 @@ pub const AUTHOR:usize=1;
 pub const YEAR:usize=2;
 pub const ISBN:usize=3;
 pub const PUBLISHER:usize=4;
-pub const LABELS:[&str;5]=["Title","Author","Publication year","ISBN","Publisher"];
+pub const LABELS:[&str;5]=["Title","Author","Publication date","ISBN","Publisher"];
 pub const DC:&str="http://purl.org/dc/elements/1.1/";
 const OPF:&str="http://www.idpf.org/2007/opf";
 pub fn isbn_digits(value:&str)->String{
@@ -19,15 +19,22 @@ pub fn isbn_digits(value:&str)->String{
     value.chars().filter(|c|!c.is_whitespace() && *c!='-').map(|c|c.to_ascii_uppercase()).collect()
 }
 pub fn is_isbn(value:&str)->bool{crate::citation::valid_isbn(&isbn_digits(value))}
-pub fn year(value:&str)->&str{value.get(..4).filter(|s|s.bytes().all(|c|c.is_ascii_digit())).unwrap_or("")}
-pub fn dated(old:&str,new:&str)->String{
-    if !year(old).is_empty() {format!("{new}{}",&old[4..])} else {new.to_owned()}
+/// Precision presented by the bibliographic editor. File history uses separate fields.
+pub fn publication_date(value: &str) -> &str {
+    let Some(year) = value.get(..4).filter(|s| s.bytes().all(|c| c.is_ascii_digit())) else { return ""; };
+    let Some(month) = value.get(..7).filter(|s| s.as_bytes()[4] == b'-' && matches!(&s[5..], "01" | "02" | "03" | "04" | "05" | "06" | "07" | "08" | "09" | "10" | "11" | "12")) else { return year; };
+    value.get(..10).filter(|s| chrono::NaiveDate::parse_from_str(s,"%Y-%m-%d").is_ok() && s.as_bytes()[7] == b'-').unwrap_or(month)
+}
+pub fn dated(old: &str, new: &str) -> String {
+    if new.len() == 10 && publication_date(old).len() == 10 && old.as_bytes().get(10) == Some(&b'T') {
+        format!("{new}{}", &old[10..])
+    } else { new.to_owned() }
 }
 pub fn validate(old:&Values,new:&Values)->Result<()> {
     for (i,s) in new.iter().enumerate().filter(|(i,s)|old[*i]!=***s){
         if s.trim().is_empty(){return Err(format!("Enter a value for {}.",LABELS[i]));}
         if s.chars().any(|c|c.is_control() || matches!(c,'\u{fffe}'|'\u{ffff}')) || s.len()>4096 {return Err(format!("Invalid or oversized {}.",LABELS[i]));}
-        if i==YEAR && (s.len()!=4 || year(s).is_empty()){return Err("Use four digits for the publication year.".into());}
+        if i==YEAR && publication_date(s) != s{return Err("Use YYYY, YYYY-MM or YYYY-MM-DD for the publication date.".into());}
         if i==ISBN && !is_isbn(s){return Err("Enter an ISBN-10 or ISBN-13 with a valid check digit.".into());}
     }
     Ok(())
@@ -36,7 +43,7 @@ pub fn filename(v:&Values,ext:&str)->Result<String>{
     if v[TITLE].trim().is_empty(){return Err("Enter a title to generate a filename.".into());}
     let mut name=v[TITLE].trim().to_owned();
     if !v[AUTHOR].trim().is_empty(){name.push_str(" - ");name.push_str(v[AUTHOR].trim());}
-    if !v[YEAR].is_empty(){name.push_str(&format!(" ({})",v[YEAR]));}
+    if !v[YEAR].is_empty(){name.push_str(&format!(" ({})",publication_date(&v[YEAR]).get(..4).unwrap_or(&v[YEAR])));}
     let mut stem=String::new();
     for c in name.chars(){
         let c=if c.is_control() || "<>:\"/\\|?*".contains(c){'_'}else{c};
@@ -93,7 +100,7 @@ fn opf_node<'a>(meta:Node<'a,'a>,i:usize)->Option<Node<'a,'a>>{
     if i==TITLE {if let Some(n)=entries.clone().find(|n|refines(*n,"title-type")==Some("main")){return Some(n);}}
     entries.into_iter().find(|n|match i{
         AUTHOR=>n.attribute((OPF,"role")).or_else(||refines(*n,"role")).is_none_or(|v|matches!(v,"aut"|"author")),
-        YEAR=>n.attribute((OPF,"event")).is_none_or(|v|v=="publication"),
+        YEAR=>n.attribute((OPF,"event")).is_none_or(|v|v.is_empty() || v=="publication"),
         ISBN=>is_isbn(n.text().unwrap_or("")) || n.attribute((OPF,"scheme")).is_some_and(|v|v.eq_ignore_ascii_case("isbn")) || matches!(refines(*n,"identifier-type"),Some("15"|"02")),
         _=>true,
     })
@@ -103,7 +110,7 @@ fn values(xml:&str)->Result<Values>{
     let meta=metadata(&doc);
     Ok(std::array::from_fn(|i|{
         let raw=meta.and_then(|m|opf_node(m,i)).and_then(|n|n.text()).unwrap_or("").trim();
-        match i { YEAR=>year(raw).into(), ISBN=>raw.strip_prefix("urn:isbn:").unwrap_or(raw).to_owned(), _=>raw.into()}
+        match i { YEAR=>publication_date(raw).into(), ISBN=>raw.strip_prefix("urn:isbn:").unwrap_or(raw).to_owned(), _=>raw.into()}
     }))
 }
 pub fn read_epub(file:File)->Result<Values>{
@@ -160,4 +167,17 @@ pub fn write_epub(file:File,out:impl Write+Seek,old:&Values,new:&Values)->Result
     }
     writer.finish().map_err(|e|e.to_string())?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+    #[test]
+    fn publication_precision_is_explicit() {
+        for date in ["2019","2019-05","2024-02-29"] { assert_eq!(publication_date(date),date); }
+        for date in ["2019-13","2023-02-29","2019-00","2019-5","20", "2024-üm"] { assert_ne!(publication_date(date),date); }
+        assert_eq!(dated("2024-02-29T11:22:33+01:00","2019-05"),"2019-05");
+        assert_eq!(dated("2024-02-29T11:22:33+01:00","2024-03-01"),"2024-03-01T11:22:33+01:00");
+    }
 }

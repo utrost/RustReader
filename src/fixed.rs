@@ -116,6 +116,8 @@ pub struct FixedPages {
     focus_point: Option<[f32; 2]>,
     finding: Option<mpsc::Receiver<Match>>,
     pub select_text: bool,
+    pub draw_region: bool,
+    pub region: Option<(usize, [f32; 4])>,
     drag: Option<(usize, egui::Pos2)>,
     selecting: Option<mpsc::Receiver<Result<Option<Bookmark>>>>,
     pub selected: Option<Bookmark>,
@@ -125,6 +127,8 @@ pub struct FixedPages {
 
 impl FixedPages {
     pub fn cancel_selection(&mut self) {
+        self.draw_region = false;
+        self.region = None;
         self.select_text = false;
         self.drag = None;
         self.selected = None;
@@ -381,7 +385,7 @@ impl FixedPages {
         }
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .drag_to_scroll(!self.select_text);
+            .drag_to_scroll(!self.select_text && !self.draw_region);
         if *restore {
             scroll = scroll.scroll_offset(pos.scroll.into());
             *restore = false;
@@ -419,7 +423,7 @@ impl FixedPages {
                             page.min + page.size() * egui::vec2(right, bottom),
                         )
                     };
-                    if !self.select_text {
+                    if !self.select_text && !self.draw_region {
                         if let Document::Pdf(pdf) = doc {
                             if let Some(engine) = &pdf.engine {
                                 self.navigation.link_area(ui, engine, i, page);
@@ -448,14 +452,18 @@ impl FixedPages {
                             }
                         }
                     }
-                    if self.select_text {
+                    if self.select_text || self.draw_region {
                         let input = ui
                             .interact(
                                 page,
                                 ui.id().with(("select pdf text", i)),
                                 egui::Sense::click_and_drag(),
                             )
-                            .on_hover_cursor(egui::CursorIcon::Text);
+                            .on_hover_cursor(if self.draw_region {
+                                egui::CursorIcon::Crosshair
+                            } else {
+                                egui::CursorIcon::Text
+                            });
                         if input.drag_started() {
                             if let Some(start) = ui.input(|k| k.pointer.press_origin()) {
                                 self.drag = Some((i, start));
@@ -465,19 +473,46 @@ impl FixedPages {
                             (self.drag, input.interact_pointer_pos())
                         {
                             if index == i {
-                                ui.painter().line_segment(
-                                    [from, to],
-                                    egui::Stroke::new(
-                                        1.5_f32,
-                                        egui::Color32::from_rgb(73, 134, 220),
-                                    ),
-                                );
+                                let stroke =
+                                    egui::Stroke::new(1.5_f32, ui.visuals().selection.stroke.color);
+                                if self.draw_region {
+                                    let rect =
+                                        egui::Rect::from_two_pos(page.clamp(from), page.clamp(to));
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        0.,
+                                        ui.visuals().selection.bg_fill.linear_multiply(0.25),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        0.,
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                } else {
+                                    ui.painter().line_segment([from, to], stroke);
+                                }
                                 if input.drag_stopped() {
                                     let normalized = |p: egui::Pos2| {
                                         let n = (p - page.min) / page.size();
                                         [n.x, n.y]
                                     };
-                                    selection = Some((i, normalized(from), normalized(to)));
+                                    if self.draw_region {
+                                        let a = normalized(page.clamp(from));
+                                        let b = normalized(page.clamp(to));
+                                        let bounds = [
+                                            a[0].min(b[0]),
+                                            a[1].min(b[1]),
+                                            a[0].max(b[0]),
+                                            a[1].max(b[1]),
+                                        ];
+                                        if bounds[0] < bounds[2] && bounds[1] < bounds[3] {
+                                            self.region = Some((i, bounds));
+                                            self.draw_region = false;
+                                        }
+                                    } else {
+                                        selection = Some((i, normalized(from), normalized(to)));
+                                    }
                                     self.drag = None;
                                 }
                             }

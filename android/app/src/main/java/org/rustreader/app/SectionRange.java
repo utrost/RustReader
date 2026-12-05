@@ -1,0 +1,56 @@
+package org.rustreader.app;
+
+import android.content.Context;
+import android.text.InputType;
+import android.view.View;
+import android.widget.*;
+
+/** Inclusive, one-based range of physical pages or spine chapters. */
+final class SectionRange extends LinearLayout {
+  private final int count;
+  private final EditText first, last;
+
+  SectionRange(Context context, int from, int through, int count) {
+    super(context);
+    this.count = count;
+    setOrientation(VERTICAL);
+    setFocusableInTouchMode(true);
+    int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+    setPadding(pad, pad / 2, pad, 0);
+    first = field("From", from);
+    last = field("Through", through);
+  }
+
+  private EditText field(String label, int n) {
+    TextView caption = new TextView(getContext());
+    caption.setText(label);
+    addView(caption);
+    EditText input = new EditText(getContext());
+    input.setId(View.generateViewId());
+    caption.setLabelFor(input.getId());
+    input.setSingleLine(true);
+    input.setInputType(InputType.TYPE_CLASS_NUMBER);
+    input.setSelectAllOnFocus(true);
+    input.setText(Integer.toString(n));
+    addView(input);
+    return input;
+  }
+
+  private int number(EditText field, int min) {
+    try {
+      int n = Integer.parseInt(field.getText().toString());
+      if (n >= min && n <= count) return n;
+    } catch (NumberFormatException ignored) {
+    }
+    field.setError("Enter " + min + " through " + count);
+    field.requestFocus();
+    return 0;
+  }
+
+  int[] read() {
+    int a = number(first, 1);
+    if (a == 0) return null;
+    int b = number(last, a);
+    return b == 0 ? null : new int[] {a, b};
+  }
+}

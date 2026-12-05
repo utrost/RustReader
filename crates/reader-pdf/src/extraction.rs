@@ -96,6 +96,31 @@ impl Document {
     }
 
     /// Bounds use the displayed page orientation and a top-left origin.
+    pub fn append_passage_page(
+        &self,
+        passage: &mut reader_core::extraction::Passage,
+        index: usize,
+        ocr: &reader_core::ocr::Pages,
+    ) -> Result<()> {
+        let text = self.search_text(index)?;
+        let recognized = if text.trim().is_empty() {
+            ocr.get(index)
+        } else {
+            None
+        };
+        let label = self.page_info(index)?.label;
+        let mut location = reader_core::citation::pdf_location(index, &label, self.contents());
+        if !label.trim().is_empty() && label.trim() != (index + 1).to_string() {
+            location.push_str(&format!(" (physical {})", index + 1));
+        }
+        passage.push_page(
+            recognized
+                .as_ref()
+                .map_or(text.as_ref(), |page| page.text.as_str()),
+            location,
+        )
+    }
+
     pub fn region_text(&self, index: usize, region: [f32; 4]) -> Result<String> {
         validate_region(region)?;
         let page = self.page(index)?;

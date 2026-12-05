@@ -114,6 +114,7 @@ public final class FixedActivity extends Activity
             choices.add("Find in PDF");
             choices.add("Extract content");
             choices.add("Select PDF text");
+            choices.add("Select PDF region");
           }
           if (!history.isEmpty()) choices.add("Back to reading position");
           new AlertDialog.Builder(this)
@@ -152,6 +153,9 @@ public final class FixedActivity extends Activity
                       case "Back to reading position":
                         back();
                         break;
+                      case "Select PDF region":
+                        drawRegion();
+                        break;
                       case "Select PDF text":
                         view.selectText(true);
                         Toast.makeText(
@@ -165,14 +169,14 @@ public final class FixedActivity extends Activity
                         break;
                       case "Extract content":
                         int first = position.start(), end = position.end();
-                        if (end == first + 1) tools.extract(first, document.name, export);
+                        if (end == first + 1) tools.extract(first, position.count, document.name, export);
                         else
                           new AlertDialog.Builder(this)
                               .setTitle("Extract from page")
                               .setItems(
                                   new String[] {"Page " + (first + 1), "Page " + (first + 2)},
                                   (dialog2, index) ->
-                                      tools.extract(first + index, document.name, export))
+                                      tools.extract(first + index, position.count, document.name, export))
                               .show();
                         break;
                       case "Find in PDF":
@@ -571,6 +575,16 @@ public final class FixedActivity extends Activity
     if (tools != null) tools.select(page, from, to);
   }
 
+  private void drawRegion() {
+    view.drawRegion();
+    Toast.makeText(this, "Drag a rectangle on the page", Toast.LENGTH_SHORT).show();
+  }
+
+  @Override
+  public void selectRegion(int page,float[] bounds) {
+    if (tools != null) tools.region(page,bounds,document.name,export,this::drawRegion);
+  }
+
   void offerSelection(int page, String quote, org.json.JSONArray bounds) {
     if (page < position.start() || page >= position.end()) return;
     view.highlight(page, SpreadView.rectangles(bounds));
@@ -587,6 +601,10 @@ public final class FixedActivity extends Activity
         .setOnDismissListener(d -> view.clearMatch())
         .show();
   }
+
+  ReadingWindow readerWindow(){return window;}
+
+  void editMetadata() { MetadataEditor.open(this,worker,getIntent().getData(),true,export); }
 
   void saveMetadata() {
     export.metadata(worker, getIntent().getData(), document.name, true);

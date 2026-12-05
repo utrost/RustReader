@@ -175,6 +175,7 @@ impl PageActions {
                     &content.text,
                     &mut self.focus,
                     &mut self.selection,
+                    true,
                 ) {
                     let range = self.selection.clone();
                     let quote = &content.text[range.clone()];
@@ -244,6 +245,11 @@ impl PageActions {
                         }
                     });
             }
+            if !matches!(r.doc, Document::Comic(_)) && ui.button("Select across pages…").clicked()
+            {
+                r.extract.open_range(&r.doc, &r.pos);
+                close = true;
+            }
             close |= ui.button("Close").clicked();
         });
         close || modal.should_close()
@@ -257,14 +263,24 @@ enum Action {
     Note,
 }
 
+pub(crate) fn copy_selection(
+    ui: &mut egui::Ui,
+    text: &str,
+    focus: &mut bool,
+    selection: &mut Range<usize>,
+) -> bool {
+    select_text(ui, 0, text, focus, selection, false) == Some(Action::Copy)
+}
+
 fn select_text(
     ui: &mut egui::Ui,
     page: usize,
     mut text: &str,
     focus: &mut bool,
     selection: &mut Range<usize>,
+    annotations: bool,
 ) -> Option<Action> {
-    ui.label("Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N to add a note.");
+    ui.label(if annotations {"Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N to add a note."} else {"Select a passage with the pointer or Shift+arrows, then copy."});
     let ctx = ui.ctx().clone();
     let id = ui.id().with(("page text", page));
     if *focus && ui.is_enabled() && !ui.is_sizing_pass() {
@@ -272,8 +288,9 @@ fn select_text(
         egui::TextEdit::store_state(&ctx, id, Default::default());
         ctx.memory_mut(|m| m.request_focus(id));
     }
-    let highlight = ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::H));
-    let note = ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::N));
+    let highlight =
+        annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::H));
+    let note = annotations && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::N));
     // Some layouts deliver a Text event alongside an Alt shortcut. A read-only
     // TextEdit still collapses its selection on this event.
     let copy = ctx.memory(|m| m.has_focus(id))
@@ -324,10 +341,11 @@ fn select_text(
             if ui.button("Copy").clicked() || copy {
                 action = Some(Action::Copy);
             }
-            if ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight {
+            if annotations && (ui.button("Highlight").on_hover_text("Alt+H").clicked() || highlight)
+            {
                 action = Some(Action::Highlight);
             }
-            if ui.button("Add note").on_hover_text("Alt+N").clicked() || note {
+            if annotations && (ui.button("Add note").on_hover_text("Alt+N").clicked() || note) {
                 action = Some(Action::Note);
             }
         })
@@ -361,7 +379,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        action = select_text(ui, 0, "🌳ü text", &mut focus, &mut range);
+                        action = select_text(ui, 0, "🌳ü text", &mut focus, &mut range, true);
                     });
                 },
             );

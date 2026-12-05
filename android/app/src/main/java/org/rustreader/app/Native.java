@@ -7,7 +7,8 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
-  static native long openPdf(int fd, String library) throws IOException;
+  static native long openPdf(int fd, String library, String identity, String cache)
+      throws IOException;
 
   static native String pdfSource(long book, int page, String filename) throws IOException;
 
@@ -15,13 +16,35 @@ final class Native {
       long book, int chapter, int start, int end, int readerPage, int paragraph, String filename)
       throws IOException;
 
-  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output) throws IOException;
+  static native String editableFields(int fd, boolean pdf) throws IOException;
+
+  static native String metadataFilename(boolean pdf, String old, String values) throws IOException;
+
+  static native void saveEditedBook(int fd, boolean pdf, String old, String values, String output)
+      throws IOException;
+
+  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output)
+      throws IOException;
 
   static native String pdfInfo(long book, boolean contents) throws IOException;
 
   static native String pdfText(long book, int page) throws IOException;
 
   static native int[] imageSizes(long book, int page) throws IOException;
+
+  static native String storeOcr(long book, int page, String layout, String language)
+      throws IOException;
+
+  static native String pdfRegion(
+      long book, int page, float left, float top, float right, float bottom, String output)
+      throws IOException;
+
+  static native String readPassage(
+      long book, boolean pdf, int first, int last, String filename, boolean withSource)
+      throws IOException;
+
+  static native void extractRange(long book, boolean pdf, int first, int last, String output)
+      throws IOException;
 
   static native String extractFile(long book, boolean pdf, int section, int item, String output)
       throws IOException;
@@ -56,7 +79,7 @@ final class Native {
 
   static native byte[] comicPage(long book, int index) throws IOException;
 
-  static native long open(int fd) throws IOException;
+  static native long open(int fd, String identity, String cache) throws IOException;
 
   static native long[] progressIndex(long book) throws IOException;
 

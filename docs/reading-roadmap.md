@@ -1,14 +1,14 @@
 # Reading experience after 0.2.0
 
-## Desktop work in progress after 0.3.0
+## Development after 0.3.0
 
-| Issue | Available in the development branch | Remaining work |
+| Issue | Desktop and Android development builds | Verification still due |
 | --- | --- | --- |
-| [#18 · Repeat searches](https://github.com/utrost/RustReader/issues/18) | Find reuses extracted chapter and page text after reopening an EPUB or PDFium-backed PDF. The local cache fills during searches and checks file revision and entry integrity. | Android integration and measurements on the other target systems. |
-| [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | In **Extract**, choose the page of a spread and **Select rectangular region**. Drag on the preview or edit its four percentage bounds. Copy the rendered image, save a PNG, or copy embedded text with the current source-reference setting. | On-page and Android touch selection. |
-| [#20 · Metadata editor](https://github.com/utrost/RustReader/issues/20) | **Book details → Edit metadata** previews a filename from the title, author and year. **Save edited copy** writes the entered title, author, publication year, ISBN and publisher to a new EPUB or PDF. An existing destination is protected. | In-place rename with reading-state migration, month precision and Android document-provider support. |
-| [#21 · Scanned PDF text](https://github.com/utrost/RustReader/issues/21) | **Extract → Recognize page text (OCR)** runs local Tesseract for the chosen page in English or German. Copy the recognized text or run Find across embedded text and recognized scan pages. Install Tesseract and the desired language data on the desktop. | Word highlights, recognition of ranges, cancellation, reuse after reopening and Android. |
-| [#22 · Multi-page quotations and export](https://github.com/utrost/RustReader/issues/22) | **Extract → Export text range** writes inclusive physical PDF pages or EPUB spine chapters in order. A scanned page contributes its recognized text or an explicit missing-text marker. | Continuous selection across boundaries, a single citation for the selected range and Android export. |
+| [#18 · Repeat searches](https://github.com/utrost/RustReader/issues/18) | Find caches the text of searched EPUB chapters and PDF pages for the current file revision. Android uses the open descriptor and a local provider identity. Stream-only provider copies use session caching. | Timings on physical Android hardware and other desktop systems. |
+| [#19 · PDF regions](https://github.com/utrost/RustReader/issues/19) | Draw on the reading page, or enter four percentage bounds for either side of a spread. Copy a PNG image, save it, or copy text with the optional source reference. Recognized words are available on scanned pages. | BOOX and tablet touch checks. |
+| [#20 · Metadata editor](https://github.com/utrost/RustReader/issues/20) | **Book details → Edit metadata** previews a filename and saves an edited EPUB or PDF copy. Publication dates accept year, month or day precision. Android saves with its document picker. | In-place rename and reading-state migration. |
+| [#21 · Scanned PDF text](https://github.com/utrost/RustReader/issues/21) | **Extract → Recognize scanned pages** runs English or German OCR on demand. Choose a page or range, cancel a job, find the recognized words, or copy text with its source. Word positions and text can be reused after reopening. Desktop uses local Tesseract. Android includes both language models for offline use. | Physical device performance and battery measurements. |
+| [#22 · Multi-page quotations and export](https://github.com/utrost/RustReader/issues/22) | Choose a PDF page range or EPUB chapter range under **Extract**. Select a passage across boundaries and copy it with a single start/end citation, or stream the inclusive range to a UTF-8 text file. Text exports identify missing text layers. | Physical device selection and clipboard checks. |
 
 ### Local search timings
 

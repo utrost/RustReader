@@ -8,11 +8,12 @@ tools="$ANDROID_HOME/build-tools/36.0.0"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$work/dex" "$work/lib" build
-javac --release 8 -classpath "$sdk" -d "$work/classes" app/src/main/java/org/rustreader/app/*.java
+python3 ocr-assets.py "$work"
+javac --release 8 -classpath "$sdk:$work/ocr.jar" -d "$work/classes" app/src/main/java/org/rustreader/app/*.java
 jar cf "$work/classes.jar" -C "$work/classes" .
-"$tools/d8" --min-api 26 --lib "$sdk" --output "$work/dex" "$work/classes.jar"
+"$tools/d8" --min-api 26 --lib "$sdk" --output "$work/dex" "$work/classes.jar" "$work/ocr.jar"
 mkdir -p "$work/assets/notices"
-cp ../packaging/notices/*.txt "$work/assets/notices/"
+cp notices/*.txt ../packaging/notices/*.txt "$work/assets/notices/"
 cp -R app/build/native-libs/. "$work/lib/"
 for pair in 'android-arm64 arm64-v8a' 'android-x64 x86_64'; do
     read -r target abi <<< "$pair"

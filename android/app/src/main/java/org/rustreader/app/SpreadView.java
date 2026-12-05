@@ -13,6 +13,7 @@ final class SpreadView extends View {
       new android.util.SparseArray<>();
   private boolean selecting, rtl;
   private int selectedPage = -1;
+  private boolean regionMode;
   private float[] selectionStart;
   private float dragX, dragY, downX, downY;
   private float[] boxes = {};
@@ -41,6 +42,8 @@ final class SpreadView extends View {
     void pageTap(int page, float[] point, Runnable miss);
 
     void selectText(int page, float[] from, float[] to);
+
+    void selectRegion(int page, float[] bounds);
 
     void toggleControls();
 
@@ -240,11 +243,17 @@ final class SpreadView extends View {
 
   void selectText(boolean enable) {
     selecting = enable;
+    regionMode = false;
     selectionStart = null;
     selectedPage = -1;
     pendingTapUp = -1;
     removeCallbacks(confirmTap);
     invalidate();
+  }
+
+  void drawRegion() {
+    selectText(true);
+    regionMode = true;
   }
 
   private float[] point(int index, float x, float y) {
@@ -279,8 +288,12 @@ final class SpreadView extends View {
         break;
       case MotionEvent.ACTION_UP:
         float[] end = point(selectedPage, e.getX(), e.getY());
-        if (selectionStart != null && end != null)
-          listener.selectText(selectedPage, selectionStart, end);
+        if (selectionStart != null && end != null) {
+          if (regionMode) {
+            float[] bounds = { Math.min(end[0],selectionStart[0]), Math.min(end[1],selectionStart[1]), Math.max(end[0],selectionStart[0]), Math.max(end[1],selectionStart[1]) };
+            if(bounds[0]<bounds[2] && bounds[1]<bounds[3]) listener.selectRegion(selectedPage,bounds);
+          } else listener.selectText(selectedPage, selectionStart, end);
+        }
         selectText(false);
         break;
       case MotionEvent.ACTION_CANCEL:
@@ -466,7 +479,10 @@ final class SpreadView extends View {
       }
       left = right;
     }
-    if (selecting && selectionStart != null) canvas.drawLine(downX, downY, dragX, dragY, marker);
+    if (selecting && selectionStart != null) {
+      if (regionMode) canvas.drawRect(Math.min(downX,dragX),Math.min(downY,dragY),Math.max(downX,dragX),Math.max(downY,dragY),marker);
+      else canvas.drawLine(downX, downY, dragX, dragY, marker);
+    }
   }
 
   @Override

@@ -19,7 +19,7 @@ mod pagination;
 mod passage;
 mod pdf_navigation;
 mod search;
-mod search_cache;
+use reader_core::search_cache;
 mod thumbnails;
 use appearance::{Overrides, ReadingStyle, Theme};
 use book::Pdf;
@@ -218,6 +218,8 @@ impl Reader {
         pos.font = pos.style.unwrap_or_default().apply(defaults).size;
         pos.appearance_version = 1;
         pos.zoom = pos.zoom.clamp(0.25, 4.);
+        let mut extract = extract::Extract::default();
+        extract.ocr_pages = reader_core::ocr::Pages::new(search_cache.as_ref());
         let mut r = Self {
             search_cache,
             metadata_editor: Default::default(),
@@ -243,7 +245,7 @@ impl Reader {
             pages: Pages::default(),
             legacy_scroll: 0.,
             fixed: Default::default(),
-            extract: Default::default(),
+            extract,
             previews: Default::default(),
             restore: true,
             save_at: None,
@@ -1112,7 +1114,7 @@ impl eframe::App for App {
                             || matches!(&r.doc,Document::Pdf(p) if p.engine.is_some())
                         {
                             ui.menu_button("Extract", |ui| {
-                                r.extract.menu(ui, &r.doc, &r.chapter, &r.pos, &r.path)
+                                r.extract.menu(ui, &r.doc, &r.chapter, &r.pos)
                             });
                         }
                         if ui
@@ -1213,8 +1215,12 @@ impl eframe::App for App {
         if let Err(e) = r.metadata_editor.show(ctx, &r.path) {
             r.warning = e;
         }
-        if let Err(e) = r.extract.poll(ctx, &r.path) {
+        if let Err(e) = r.extract.poll(ctx, &r.path, self.options.copy_with_source) {
             r.warning = e;
+        }
+        if std::mem::take(&mut r.extract.draw_region) {
+            r.fixed.cancel_selection();
+            r.fixed.draw_region = true;
         }
         if let (Document::Pdf(pdf), Some((page, text))) = (&mut r.doc, r.extract.copied.take()) {
             pdf.copy_passage(ctx, page, None, &text, self.options.copy_with_source);
@@ -1341,6 +1347,7 @@ impl eframe::App for App {
             let mut fragment = None;
             let mut highlight = None;
             let mut pdf_match = None;
+            let mut ocr_match = None;
             let mut select = None;
             if !matches!(r.doc, Document::Comic(_)) {
                 egui::SidePanel::left("navigate")
@@ -1596,7 +1603,17 @@ impl eframe::App for App {
                 self.selected_match = select;
                 to = Some((hit.section, hit.range.start));
                 highlight = Some(hit.range.clone());
-                pdf_match = (!hit.ocr).then(|| (hit.range.clone(), number));
+                if hit.ocr {
+                    if let (Some(page), Some(query)) =
+                        (r.extract.ocr_pages.get(hit.section), &self.pattern)
+                    {
+                        ocr_match = query
+                            .occurrence(&page.text, hit.range.clone(), number)
+                            .map(|range| page.bounds(range));
+                    }
+                } else {
+                    pdf_match = Some((hit.range.clone(), number));
+                }
             }
             if let Some((c, p)) = to {
                 r.remember();
@@ -1629,7 +1646,7 @@ impl eframe::App for App {
                 }
                 r.highlight = highlight;
                 if matches!(r.doc, Document::Pdf(_)) {
-                    r.fixed.reveal(c, Vec::new());
+                    r.fixed.reveal(c, ocr_match.unwrap_or_default());
                 }
                 if let (Document::Pdf(pdf), Some((range, number)), Some(query)) =
                     (&r.doc, pdf_match, &self.pattern)
@@ -1740,6 +1757,13 @@ impl eframe::App for App {
                         .clicked()
                     {
                         r.turn(true, ctx)
+                    }
+                    r.extract.status(ui);
+                    if r.fixed.draw_region {
+                        ui.label("Drag a rectangle on either page");
+                        if ui.button("Cancel selection").clicked() {
+                            r.fixed.cancel_selection();
+                        }
                     }
                     if !r.warning.is_empty() {
                         ui.colored_label(ui.visuals().error_fg_color, &r.warning);
@@ -2048,6 +2072,12 @@ impl eframe::App for App {
         if let Document::Epub(e) = &r.doc {
             r.illustrations
                 .preview(ctx, &e.resources, &r.chapter.figures);
+        }
+        if let (Some((page, bounds)), Document::Pdf(pdf)) = (r.fixed.region.take(), &r.doc) {
+            if let Some(engine) = &pdf.engine {
+                r.extract.selected_region(ctx, engine, page, bounds);
+                ctx.request_repaint();
+            }
         }
         if r.fixed.selected.is_some() {
             if let Some(note) = r.fixed.annotate_selection.take() {

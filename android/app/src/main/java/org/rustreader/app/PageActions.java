@@ -33,7 +33,7 @@ final class PageActions {
   }
 
   void text(String text, SelectionAction action) {
-    if (!text.trim().isEmpty()) add("Select passage", () -> select(text, action));
+    if (!text.trim().isEmpty()) add("Select passage", () -> select(text, action, true));
   }
 
   void show(String title) {
@@ -45,16 +45,18 @@ final class PageActions {
     dialog.show();
   }
 
-  private void select(String text, SelectionAction action) {
+  void select(String text, SelectionAction action, boolean annotations) {
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
             .setTitle("Select passage")
             .setMessage(
-                "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and Alt+N to"
-                    + " add a note.")
+                annotations
+                    ? "Select with Shift+arrows. Tab to an action, or use Alt+H to highlight and"
+                          + " Alt+N to add a note."
+                    : "Select across the boundary with the handles or Shift+arrows.")
             .setPositiveButton("Copy", null)
-            .setNegativeButton("Highlight", null)
-            .setNeutralButton("Add note", null)
+            .setNegativeButton(annotations ? "Highlight" : "Cancel", null)
+            .setNeutralButton(annotations ? "Add note" : null, null)
             .create();
     EditText field =
         new EditText(activity) {
@@ -87,19 +89,23 @@ final class PageActions {
           dialog
               .getButton(AlertDialog.BUTTON_POSITIVE)
               .setOnClickListener(v -> submit(dialog, field, text, action, Action.COPY));
-          dialog
-              .getButton(AlertDialog.BUTTON_NEGATIVE)
-              .setOnClickListener(v -> submit(dialog, field, text, action, Action.HIGHLIGHT));
-          dialog
-              .getButton(AlertDialog.BUTTON_NEUTRAL)
-              .setOnClickListener(v -> submit(dialog, field, text, action, Action.NOTE));
+          if (annotations)
+            dialog
+                .getButton(AlertDialog.BUTTON_NEGATIVE)
+                .setOnClickListener(v -> submit(dialog, field, text, action, Action.HIGHLIGHT));
+          if (annotations)
+            dialog
+                .getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener(v -> submit(dialog, field, text, action, Action.NOTE));
         });
     dialog.setOnKeyListener(
         (d, key, event) -> {
           Action choice;
           if (key == KeyEvent.KEYCODE_C && event.isCtrlPressed()) choice = Action.COPY;
-          else if (key == KeyEvent.KEYCODE_H && event.isAltPressed()) choice = Action.HIGHLIGHT;
-          else if (key == KeyEvent.KEYCODE_N && event.isAltPressed()) choice = Action.NOTE;
+          else if (annotations && key == KeyEvent.KEYCODE_H && event.isAltPressed())
+            choice = Action.HIGHLIGHT;
+          else if (annotations && key == KeyEvent.KEYCODE_N && event.isAltPressed())
+            choice = Action.NOTE;
           else return false;
           if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
             submit(dialog, field, text, action, choice);

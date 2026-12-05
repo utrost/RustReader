@@ -65,7 +65,7 @@ impl Data{
             d.children().filter(|n|properties(*n,i)).flat_map(|n|slots(n,i)).find_map(|n|n.text().map(String::from)).or_else(||
             d.attributes().find(|a|attr_matches(a.namespace(),a.name(),i)&&eligible(i,a.name(),a.value())).map(|a|a.value().into()))
         })).unwrap_or_default();
-        match i { YEAR=>edit::year(&v).into(), ISBN=>v.strip_prefix("urn:isbn:").unwrap_or(&v).into(),_=>v}
+        match i { YEAR=>edit::publication_date(&v).into(), ISBN=>v.strip_prefix("urn:isbn:").unwrap_or(&v).into(),_=>v}
     });
     Ok(Self{file,root,catalog,info,xml,stream,values})
  }

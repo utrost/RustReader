@@ -1,4 +1,4 @@
-use reader_core::Result;
+use crate::Result;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -18,10 +18,21 @@ pub struct SearchCache {
 }
 impl SearchCache {
     pub fn open(path: &Path, root: &Path) -> Option<Self> {
-        let metadata = path.metadata().ok()?;
+        Self::from_metadata(
+            path.as_os_str().as_encoded_bytes(),
+            &path.metadata().ok()?,
+            root,
+        )
+    }
+
+    /// The caller can identify a book by a document-provider URI and stat its open descriptor.
+    pub fn from_metadata(identity: &[u8], metadata: &fs::Metadata, root: &Path) -> Option<Self> {
+        if !metadata.is_file() {
+            return None;
+        }
         let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         let mut hash = Sha256::new();
-        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update(identity);
         hash.update(metadata.len().to_le_bytes());
         hash.update(modified.as_nanos().to_le_bytes());
         #[cfg(unix)]
@@ -43,11 +54,13 @@ impl SearchCache {
         })
     }
 
-    pub fn text(
-        &self,
-        section: usize,
-        extract: impl FnOnce() -> Result<Arc<str>>,
-    ) -> Result<Arc<str>> {
+    pub(crate) fn for_ocr(&self) -> Self {
+        Self {
+            directory: self.directory.with_file_name("ocr-pages-v1"),
+            revision: self.revision,
+        }
+    }
+    fn entry(&self, section: usize) -> (PathBuf, [u8; 32]) {
         let mut hash = Sha256::new();
         hash.update(self.revision);
         hash.update((section as u64).to_le_bytes());
@@ -56,6 +69,10 @@ impl SearchCache {
         let base = u16::from_le_bytes([self.revision[0], self.revision[1]]) as usize;
         let slot = (base + section % SLOTS) % SLOTS;
         let path = self.directory.join(slot.to_string());
+        (path, key)
+    }
+    pub(crate) fn read(&self, section: usize) -> Option<String> {
+        let (path, key) = self.entry(section);
         if let Ok(mut file) = fs::File::open(&path) {
             let mut header = [0; 64];
             let mut text = String::new();
@@ -68,10 +85,13 @@ impl SearchCache {
                 && text.len() <= MAX_TEXT
                 && Sha256::digest(text.as_bytes())[..] == header[32..]
             {
-                return Ok(text.into());
+                return Some(text);
             }
         }
-        let text = extract()?;
+        None
+    }
+    pub(crate) fn store(&self, section: usize, text: &str) {
+        let (path, key) = self.entry(section);
         if text.len() <= MAX_TEXT && fs::create_dir_all(&self.directory).is_ok() {
             if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&self.directory) {
                 if tmp
@@ -84,6 +104,17 @@ impl SearchCache {
                 }
             }
         }
+    }
+    pub fn text(
+        &self,
+        section: usize,
+        extract: impl FnOnce() -> Result<Arc<str>>,
+    ) -> Result<Arc<str>> {
+        if let Some(text) = self.read(section) {
+            return Ok(text.into());
+        }
+        let text = extract()?;
+        self.store(section, &text);
         Ok(text)
     }
 }

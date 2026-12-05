@@ -67,13 +67,121 @@ final class FileExport {
   }
 
   void metadata(java.util.concurrent.Executor worker, Uri uri, String filename, boolean pdf) {
-    extract(worker, name(filename, "metadata"), target -> {
-      try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri, false)) {
-        File library = new File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so");
-        Native.writeMetadata(fd.getFd(), pdf, filename, library.getAbsolutePath(), target.getAbsolutePath());
-        return "json";
-      }
-    });
+    extract(
+        worker,
+        name(filename, "metadata"),
+        target -> {
+          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri, false)) {
+            File library = new File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so");
+            Native.writeMetadata(
+                fd.getFd(), pdf, filename, library.getAbsolutePath(), target.getAbsolutePath());
+            return "json";
+          }
+        });
+  }
+
+  void range(
+      java.util.concurrent.Executor worker,
+      String filename,
+      long book,
+      boolean pdf,
+      int current,
+      int count,
+      ReadingWindow window) {
+    String units = pdf ? "pages" : "chapters";
+    SectionRange range =
+        new SectionRange(activity, current + 1, Math.min(current + 2, count), count);
+    android.app.AlertDialog dialog =
+        new android.app.AlertDialog.Builder(activity)
+            .setTitle("Select or export " + units)
+            .setMessage("Choose from 1 through " + count + ".")
+            .setView(range)
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Select passage…", null)
+            .setPositiveButton("Save text…", null)
+            .create();
+    dialog.setOnShowListener(
+        d -> {
+          dialog
+              .getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+              .setOnClickListener(
+                  v -> {
+                    int[] bounds = range.read();
+                    if (bounds == null) return;
+                    int a = bounds[0], b = bounds[1];
+                    dialog.dismiss();
+                    extract(
+                        worker,
+                        name(filename, units + " " + a + "-" + b),
+                        file -> {
+                          Native.extractRange(book, pdf, a, b, file.getAbsolutePath());
+                          return "txt";
+                        });
+                  });
+          dialog
+              .getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
+              .setOnClickListener(
+                  v -> {
+                    int[] bounds = range.read();
+                    if (bounds == null) return;
+                    dialog.dismiss();
+                    selectPassage(worker, book, pdf, bounds, filename, window);
+                  });
+        });
+    dialog.show();
+  }
+
+  private void selectPassage(
+      java.util.concurrent.Executor worker,
+      long book,
+      boolean pdf,
+      int[] bounds,
+      String filename,
+      ReadingWindow window) {
+    boolean source = window.copyWithSource();
+    worker.execute(
+        () -> {
+          try {
+            org.json.JSONArray result =
+                new org.json.JSONArray(
+                    Native.readPassage(book, pdf, bounds[0], bounds[1], filename, source));
+            String text = result.getString(0), bibliography = result.getString(1);
+            org.json.JSONArray anchors = result.getJSONArray(2);
+            activity.runOnUiThread(
+                () -> {
+                  if (activity.isDestroyed() || activity.isFinishing()) return;
+                  new PageActions(activity)
+                      .select(
+                          text,
+                          (action, start, end, quote) -> {
+                            String ref = null;
+                            if (source) {
+                              while (start < end && Character.isWhitespace(text.charAt(start)))
+                                start++;
+                              while (end > start && Character.isWhitespace(text.charAt(end - 1)))
+                                end--;
+                              String a = location(anchors, start), b = location(anchors, end - 1);
+                              ref = bibliography + " · " + a + (a.equals(b) ? "" : " – " + b);
+                            }
+                            window.copyPassage(quote).accept(ref);
+                          },
+                          false);
+                });
+          } catch (IOException | org.json.JSONException e) {
+            activity.runOnUiThread(
+                () -> Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show());
+          }
+        });
+  }
+
+  private static String location(org.json.JSONArray anchors, int position) {
+    int lo = 0, hi = anchors.length();
+    while (lo < hi) {
+      int mid = (lo + hi) >>> 1;
+      if (anchors.optJSONArray(mid).optInt(0) <= position) lo = mid + 1;
+      else hi = mid;
+    }
+    return anchors.optJSONArray(Math.max(0, lo - 1)).optString(1);
   }
 
   interface Source {
@@ -138,10 +246,15 @@ final class FileExport {
     }
     new Thread(
             () -> {
-              try (OutputStream out =
-                  activity.getContentResolver().openOutputStream(destination, "wt")) {
-                if (out == null) throw new IOException("Destination is unavailable");
-                Files.copy(file.toPath(), out);
+              try {
+                if (source != null && DocumentAccess.sameFile(activity, source, destination)) {
+                  throw new IOException("Choose a different file from the open book");
+                }
+                try (OutputStream out =
+                    activity.getContentResolver().openOutputStream(destination, "wt")) {
+                  if (out == null) throw new IOException("Destination is unavailable");
+                  Files.copy(file.toPath(), out);
+                }
               } catch (IOException | SecurityException e) {
                 activity.runOnUiThread(
                     () ->

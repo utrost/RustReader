@@ -16,6 +16,7 @@ pub(super) enum Output {
 }
 pub(super) struct Region {
     engine: Engine,
+    ocr: reader_core::ocr::Pages,
     page: usize,
     preview: Option<Receiver<Result<Raster>>>,
     texture: Option<egui::TextureHandle>,
@@ -24,23 +25,31 @@ pub(super) struct Region {
     job: Option<Receiver<Result<Output>>>,
 }
 pub(super) enum Event {
+    Draw,
     Close,
     Output(Output),
     Pending,
 }
 
 impl Region {
-    pub fn new(ctx: &egui::Context, engine: &Engine, page: usize) -> Self {
+    pub fn new(
+        ctx: &egui::Context,
+        engine: &Engine,
+        page: usize,
+        bounds: [f32; 4],
+        ocr: reader_core::ocr::Pages,
+    ) -> Self {
         let doc = engine.clone();
         let preview = worker(ctx, move || {
             doc.lock().map_err(|e| e.to_string())?.render(page, 768)
         });
         Self {
             engine: engine.clone(),
+            ocr,
             page,
             preview: Some(preview),
             texture: None,
-            bounds: [10., 10., 90., 90.],
+            bounds: bounds.map(|v| v * 100.),
             anchor: None,
             job: None,
         }
@@ -61,6 +70,7 @@ impl Region {
             return result.map(Event::Output);
         }
         let mut close = false;
+        let mut draw = false;
         let modal = egui::Modal::new("pdf-region".into()).show(ctx, |ui| {
             ui.heading(format!("Select region · Page {}", self.page + 1));
             if let Some(texture) = &self.texture {
@@ -129,12 +139,18 @@ impl Region {
                         action = Some(Action::CopyText);
                     }
                     if let Some(action) = action {
+                        let ocr = self.ocr.clone();
                         let (engine, page) = (self.engine.clone(), self.page);
                         let bounds = self.bounds.map(|v| v / 100.);
                         self.job = Some(worker(ctx, move || {
                             let doc = engine.lock().map_err(|e| e.to_string())?;
                             if matches!(action, Action::CopyText) {
-                                let text = doc.region_text(page, bounds)?;
+                                let mut text = doc.region_text(page, bounds)?;
+                                if text.trim().is_empty() {
+                                    if let Some(scanned) = ocr.get(page) {
+                                        text = scanned.region(bounds);
+                                    }
+                                }
                                 if text.trim().is_empty() {
                                     return Err(
                                         "The selected region contains no embedded text.".into()
@@ -158,9 +174,14 @@ impl Region {
                     }
                 });
             });
-            close = ui.button("Cancel").clicked();
+            ui.horizontal(|ui| {
+                draw = ui.button("Draw on reading page").clicked();
+                close = ui.button("Cancel").clicked();
+            });
         });
-        Ok(if close || modal.should_close() {
+        Ok(if draw {
+            Event::Draw
+        } else if close || modal.should_close() {
             Event::Close
         } else {
             Event::Pending

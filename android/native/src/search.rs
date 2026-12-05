@@ -1,4 +1,4 @@
-use super::{deliver, pdf, with_book};
+use super::{deliver, pdf_book, BOOKS};
 use jni::{
     objects::{JClass, JString},
     sys::{jboolean, jint, jlong, jstring},
@@ -61,9 +61,15 @@ pub extern "system" fn Java_org_rustreader_app_Native_searchBatch(
         let term = env.get_string(&input).map_err(|e| e.to_string())?.into();
         let query = compiled(term, advanced != 0)?;
         let text = if is_pdf != 0 {
-            pdf(id)?.search_text(section as usize)?
+            pdf_book(id)?.searchable(section as usize, true)?
         } else {
-            with_book(id, |e| e.search_text(section as usize))?
+            let books = BOOKS.lock().map_err(|_| "Reader lock unavailable")?;
+            let book = books.get(&id).ok_or("Document closed")?;
+            let extract = || book.epub.search_text(section as usize);
+            match &book.cache {
+                Some(c) => c.text(section as usize, extract),
+                None => extract(),
+            }?
         };
         let (mut byte, mut utf16) = (from as usize, units as usize);
         if !text.is_char_boundary(byte) || units < 0 || !(1..=200).contains(&limit) {
