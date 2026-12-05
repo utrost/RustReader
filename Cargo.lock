@@ -2504,6 +2504,7 @@ dependencies = [
  "png",
  "reader-core",
  "roxmltree 0.20.0",
+ "tempfile",
 ]
 
 [[package]]

@@ -49,6 +49,8 @@ A paired check using the same English term (`language`) and two editions returne
 
 The emulator's first full PDF scan exceeded two seconds. Its first matching page was available in 60 ms. The same short paired check can run on BOOX and tablet hardware with the development benchmark kit.
 
+PDFium now reuses recently read 64 KiB blocks across absolute seeks, bounded to 512 KiB per reader handle. On the same 389-page PDF, a Linux trace of the paired search counted 2,719 positional file reads before and 39 after. A separate before/after pair on the already-running Android 15 emulator found the same 517 passages. The first match went from 17.3 to 14.3 ms, the full empty-cache search from 1,084 to 839 ms, and the reopened search from 39.9 to 32.0 ms. These are individual runs with a warm OS file cache. The freshly started emulator timings above illustrate the variation.
+
 To repeat with a local book, set `RUSTREADER_SEARCH_BOOK` and `RUSTREADER_SEARCH_TERM` to a file and a term present in it. For PDFs, place the platform PDFium library in `target/release`.
 
 ```sh

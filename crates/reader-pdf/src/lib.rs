@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::{
     fs::File,
-    io::BufReader,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -83,7 +82,7 @@ impl Document {
             .map_err(Clone::clone)?;
         let source = input::Input::new(file).map_err(|e| e.to_string())?;
         let inner = engine
-            .load_pdf_from_reader(BufReader::new(source.cursor()), None)
+            .load_pdf_from_reader(source.cursor(), None)
             .map_err(|e| format!("Could not open PDF: {e}"))?;
         let count = usize::try_from(inner.pages().len()).map_err(|_| "Invalid PDF page count")?;
         if count == 0 {

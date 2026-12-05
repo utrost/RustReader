@@ -6,7 +6,7 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-The desktop and Android development builds add repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. In a 389-page PDF search, the first match took 9 ms on Linux and 60 ms on the Android 15 emulator. A new search after reopening scanned the complete book in 18 ms and 102 ms respectively. The roadmap includes the cold scans and measurement details. [Development roadmap](docs/reading-roadmap.md#development-after-030)
+The desktop and Android development builds add repeat-search caching, case and whole-word filters, PDF region extraction, local English/German OCR with word highlights, metadata editing and filename previews, and selection and export across page or chapter boundaries. For a PDF page whose header is selectable but whose body is scanned, choose **Recognize text in page images** from an empty Find result. A 389-page PDF returned 517 matches in 839 ms on an already-running Android 15 emulator, with the first match available in 14 ms. Reopening reduced the full search to 32 ms. The roadmap includes the cold scans and measurement details. [Development roadmap](docs/reading-roadmap.md#development-after-030)
 
 ## Install
 
