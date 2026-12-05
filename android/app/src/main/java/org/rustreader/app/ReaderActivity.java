@@ -614,6 +614,7 @@ public final class ReaderActivity extends Activity
         this,
         worker,
         "Find in book",
+        identity,
         "Chapter",
         chapters.length(),
         chapter,

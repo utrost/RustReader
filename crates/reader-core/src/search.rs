@@ -22,7 +22,7 @@ pub fn selected_phrase(text: &str) -> crate::Result<String> {
     Ok(query)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub regex: bool,
     pub match_case: bool,

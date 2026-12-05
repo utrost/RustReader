@@ -8,6 +8,7 @@ mod epub_selection;
 mod extract;
 mod file_state;
 mod find_panel;
+mod find_saved;
 mod fixed;
 mod illustrations;
 mod keyboard;
@@ -911,7 +912,8 @@ impl eframe::App for App {
         let left_was_open = self.contents
             || self.find.open
             || self.reader.as_ref().is_some_and(|r| r.previews.open);
-        let busy = self.options_open
+        let busy = self.find.dialog()
+            || self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
             || self.marks_panel.editing()
@@ -1018,12 +1020,14 @@ impl eframe::App for App {
         if focus_find || step.is_some() || open_shortcut {
             self.focus_mode = false;
         }
-        if !self.reader.as_ref().is_some_and(|r| {
-            r.fixed.navigation.dialog
-                || r.metadata_editor.active()
-                || r.extract.active()
-                || r.extended.reviewing()
-        }) && !self.options_open
+        if !self.find.dialog()
+            && !self.reader.as_ref().is_some_and(|r| {
+                r.fixed.navigation.dialog
+                    || r.metadata_editor.active()
+                    || r.extract.active()
+                    || r.extended.reviewing()
+            })
+            && !self.options_open
             && !self.keyboard_help
             && self.page_actions.is_none()
             && !self
@@ -1288,7 +1292,8 @@ impl eframe::App for App {
                 }
             }
         }
-        let options_active = self.options_open
+        let options_active = self.find.dialog()
+            || self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
             || self.reader.as_ref().is_some_and(|r| {

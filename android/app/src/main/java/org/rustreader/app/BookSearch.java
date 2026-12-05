@@ -125,6 +125,7 @@ final class BookSearch {
       Activity activity,
       Executor worker,
       String title,
+      String identity,
       String unit,
       int count,
       int first,
@@ -203,7 +204,8 @@ final class BookSearch {
     }
     if (showing != null) showing.dialog.dismiss();
     showing =
-        new Prompt(activity, worker, title, unit, count, first, current, pdf, source, selection);
+        new Prompt(
+            activity, worker, title, identity, unit, count, first, current, pdf, source, selection);
     showing.show(direction);
   }
 
@@ -233,6 +235,7 @@ final class BookSearch {
         Activity activity,
         Executor worker,
         String title,
+        String identity,
         String unit,
         int count,
         int first,
@@ -262,7 +265,15 @@ final class BookSearch {
               | EditorInfo.IME_FLAG_NO_FULLSCREEN);
       term.setText(draft);
       term.selectAll();
-      fields.addView(term);
+      LinearLayout queryLine = new LinearLayout(activity);
+      queryLine.setGravity(android.view.Gravity.CENTER_VERTICAL);
+      queryLine.addView(term, new LinearLayout.LayoutParams(0, -2, 1));
+      Button saved = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+      saved.setAllCaps(false);
+      saved.setText("Saved");
+      saved.setContentDescription("Saved searches");
+      queryLine.addView(saved);
+      fields.addView(queryLine);
       advanced = new CheckBox(activity);
       advanced.setText("Regular expression");
       advanced.setChecked(regex);
@@ -278,6 +289,37 @@ final class BookSearch {
       labelOptions(filters);
       filters.setOnClickListener(v -> showOptions(filters));
       options.addView(filters);
+      saved.setOnClickListener(
+          v -> {
+            try {
+              JSONObject search = SavedSearches.entry(draft, regex, matchCase, wholeWords, scope);
+              new SavedSearches(
+                  activity,
+                  worker,
+                  identity,
+                  pdf,
+                  count,
+                  search,
+                  item -> {
+                    if (!current.getAsBoolean()) return;
+                    JSONObject opts = item.optJSONObject("options"),
+                        range = item.optJSONObject("scope");
+                    matchCase = opts.optBoolean("match_case");
+                    wholeWords = opts.optBoolean("whole_words");
+                    scope =
+                        range == null
+                            ? null
+                            : new FindScope(range.optInt("start"), range.optInt("end"));
+                    advanced.setChecked(opts.optBoolean("regex"));
+                    term.setText(item.optString("query"));
+                    term.setSelection(term.length());
+                    labelOptions(filters);
+                    submitFromKeyboard();
+                  });
+            } catch (JSONException e) {
+              Toast.makeText(activity, e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+          });
       fields.addView(options);
       if (compact && activity.getResources().getConfiguration().screenWidthDp >= 600)
         options.addView(status);

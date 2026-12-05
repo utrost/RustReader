@@ -64,6 +64,8 @@ EPUB pagination measures the available space. Changing type size or window size 
 
 **Find** searches as you type. Select a phrase in the book and choose **Find in book** to look for it elsewhere. The reader joins words split at line endings before searching. Choose **Entire book** to change the search area to one page, one chapter or a numbered range. Android puts this choice under **Find → Options**. F3 and Shift+F3 step between individual occurrences, including repeated words on the same line. The selected result stays visible beside the desktop page. On smaller displays, the Android toolbar moves actions that no longer fit into **More**.
 
+Use **Saved searches** in Find to keep a query with its case, whole-word, regex and page or chapter range settings for this book. Choose an entry to rerun it after reopening the file. On Android, the button beside the query is labeled **Saved**.
+
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 
 **Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. Find refreshes when recognition finishes. Open **Extract** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.

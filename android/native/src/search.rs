@@ -191,3 +191,37 @@ pub extern "system" fn Java_org_rustreader_app_Native_neighborMatch(
     })();
     deliver(&mut env, result)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_savedSearches(
+    mut env: JNIEnv,
+    _: JClass,
+    path: JString,
+    action: jint,
+    entry: JString,
+    pdf: jboolean,
+) -> jstring {
+    use reader_core::saved_searches;
+    let result = (|| {
+        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
+        let path = std::path::Path::new(&path);
+        let entries = if action == 0 {
+            saved_searches::list(path)?
+        } else {
+            let entry: String = env.get_string(&entry).map_err(|e| e.to_string())?.into();
+            let query = serde_json::from_str(&entry).map_err(|e| e.to_string())?;
+            match action {
+                1 | -1 => saved_searches::update(path, query, action == 1)?,
+                _ => return Err("Unknown saved search action".into()),
+            }
+        };
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|s| serde_json::json!({"entry":s,"description":s.description(pdf!=0)}))
+            .collect();
+        env.new_string(serde_json::to_string(&rows).map_err(|e| e.to_string())?)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    super::deliver(&mut env, result)
+}

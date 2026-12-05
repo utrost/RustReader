@@ -30,6 +30,9 @@ final class Native {
 
   static native String editableFields(int fd, boolean pdf) throws IOException;
 
+  static native String savedSearches(String path, int action, String entry, boolean pdf)
+      throws IOException;
+
   static native String metadataChanges(boolean pdf, String old, String values) throws IOException;
 
   static native String metadataFilename(boolean pdf, String old, String values, int order)

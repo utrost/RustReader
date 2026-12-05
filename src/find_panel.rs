@@ -9,6 +9,7 @@ use std::sync::mpsc;
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
+    saved: Option<crate::find_saved::Saved>,
     query: String,
     scope: Option<std::ops::Range<usize>>,
     range_picker: Option<crate::section_range::SectionRange>,
@@ -26,6 +27,9 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn dialog(&self) -> bool {
+        self.saved.is_some() || self.range_picker.is_some()
+    }
     pub fn reset(&mut self) {
         *self = Self {
             options: self.options,
@@ -150,9 +154,37 @@ impl Panel {
                 let submit = ui
                     .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
                     .clicked();
+                if ui.button("Saved searches…").clicked() {
+                    self.saved = Some(crate::find_saved::Saved::open(
+                        r.statefile.with_extension("searches.json"),
+                        ctx,
+                    ));
+                }
                 (changed, submit)
             })
             .inner;
+        let mut recalled = false;
+        if let Some(saved) = &mut self.saved {
+            let current = reader_core::saved_searches::SavedSearch {
+                query: if self.options.regex {
+                    self.query.clone()
+                } else {
+                    self.query.trim().to_owned()
+                },
+                options: self.options,
+                scope: self.scope.clone(),
+            };
+            let (close, chosen) = saved.show(ctx, &current, count, pdf);
+            if close {
+                self.saved = None;
+            }
+            if let Some(s) = chosen {
+                self.query = s.query;
+                self.options = s.options;
+                self.scope = s.scope;
+                recalled = true;
+            }
+        }
         let toggle = ui.checkbox(&mut self.options.regex, "Regular expression");
         let filter_changed = ui
             .horizontal_wrapped(|ui| {
@@ -202,7 +234,11 @@ impl Panel {
             }
             wait.is_zero()
         });
-        if due || submit || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+        if recalled
+            || due
+            || submit
+            || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        {
             self.search_due = None;
             self.hits.clear();
             self.match_count = 0;

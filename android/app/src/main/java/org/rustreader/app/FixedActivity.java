@@ -134,7 +134,7 @@ public final class FixedActivity extends Activity
             window.style.open(Positions.book(this, book.identity));
             android.os.ParcelFileDescriptor textFd = book.takeTextDescriptor();
             if (textFd != null) {
-              tools = new PdfTools(this, textFd);
+              tools = new PdfTools(this, textFd, book.identity);
               toolbar.available(find, true);
               toolbar.available(extract, true);
             }

@@ -14,6 +14,7 @@ final class PdfTools implements Closeable {
   private final FixedActivity activity;
   private final PdfOcr ocr;
   private final BookSearch search;
+  private final String identity;
   private final ParcelFileDescriptor fd;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private long handle;
@@ -24,7 +25,8 @@ final class PdfTools implements Closeable {
       new android.util.LruCache<>(12);
   private final java.util.Set<Integer> requested = new java.util.HashSet<>();
 
-  PdfTools(FixedActivity activity, ParcelFileDescriptor fd) {
+  PdfTools(FixedActivity activity, ParcelFileDescriptor fd, String identity) {
+    this.identity = identity;
     this.activity = activity;
     search = new BookSearch(this::recognizeFromFind);
     ocr = new PdfOcr(activity, search::invalidate);
@@ -194,6 +196,7 @@ final class PdfTools implements Closeable {
         activity,
         worker,
         "Find in PDF",
+        identity,
         "Page",
         count,
         pageAtStart,
