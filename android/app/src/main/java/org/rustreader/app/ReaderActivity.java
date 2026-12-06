@@ -104,8 +104,8 @@ public final class ReaderActivity extends Activity
     window = new ReadingWindow(this, toolbar, footer, page, this);
     setReady(false);
     status.setText("Open an EPUB, PDF or comic");
-    Uri initial = getIntent().getData();
-    if (initial == null && saved != null) initial = saved.getParcelable("uri");
+    Uri initial = saved == null ? null : saved.getParcelable("uri");
+    if (initial == null) initial = getIntent().getData();
     if (initial == null && prefs.contains("last")) initial = Uri.parse(prefs.getString("last", ""));
     if (saved != null && initial != null && initial.equals(saved.getParcelable("uri"))) {
       int[] back = saved.getIntArray("back");
@@ -160,6 +160,10 @@ public final class ReaderActivity extends Activity
     super.onActivityResult(request, result, data);
     if (request == Dictionary.PICK) {
       if (result == RESULT_OK) dictionary.picked(data);
+      return;
+    }
+    if (request == CloudBrowser.EDITED_BOOK) {
+      cloud.editedBook(result == RESULT_OK ? data : null);
       return;
     }
     if (request == CloudBrowser.TREE) {
@@ -761,6 +765,7 @@ public final class ReaderActivity extends Activity
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
     items.put("Open from Nextcloud…", cloud::browse);
+    items.put("Sync changes to Nextcloud…", cloud::sync);
     if (book != 0 && !loading) {
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);

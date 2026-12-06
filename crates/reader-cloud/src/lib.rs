@@ -1,4 +1,4 @@
-//! Read-only, folder-at-a-time WebDAV access for Nextcloud Files.
+//! Folder browsing and revision-checked file transfers for Nextcloud Files.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,15 @@ pub struct Account {
     root: Url,
     auth: String,
     agent: ureq::Agent,
+}
+
+fn require_revision(tag: &str) -> Result<()> {
+    let quoted = tag.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+    if quoted.is_some_and(|s| !s.bytes().any(|b| b <= 32 || b == 127 || b == b'"')) {
+        Ok(())
+    } else {
+        Err("Download this book again to obtain a strong server revision before syncing.".into())
+    }
 }
 
 impl Account {
@@ -192,6 +201,128 @@ impl Account {
         Ok(entries)
     }
 
+    /// Replace the specific revision downloaded by this device. A server may
+    /// omit the new ETag after PUT; a fresh download then establishes a new baseline.
+    pub fn upload(&self, href: &str, baseline: &str, source: &std::fs::File) -> Result<String> {
+        let url = self.location(href)?;
+        require_revision(baseline)?;
+        let response = self
+            .agent
+            .put(url.as_str())
+            .header("Authorization", &self.auth)
+            .header("If-Match", baseline)
+            .header("Content-Type", "application/octet-stream")
+            .send(source)
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(412 | 409 | 404) => {
+                    "The server copy changed or was removed. Your local file is preserved.".into()
+                }
+                other => format!("Upload failed: {other}"),
+            })?;
+        if !matches!(response.status().as_u16(), 200 | 204) {
+            return Err(format!(
+                "Unexpected upload response: HTTP {}",
+                response.status()
+            ));
+        }
+        Ok(response
+            .headers()
+            .get("ETag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    /// Move within the original folder, only if the source revision still matches
+    /// and the destination is vacant.
+    pub fn rename(&self, href: &str, baseline: &str, name: &str) -> Result<Entry> {
+        require_revision(baseline)?;
+        let source = self.location(href)?;
+        let old_name = source
+            .path_segments()
+            .and_then(|mut s| s.next_back())
+            .unwrap_or("");
+        let extension = |s: &str| s.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        if old_name.is_empty()
+            || name.trim().is_empty()
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || extension(name).is_none()
+            || extension(name) != extension(&percent_decode_str(old_name).decode_utf8_lossy())
+        {
+            return Err(
+                "Choose a filename with the original book extension in the same folder.".into(),
+            );
+        }
+        let mut dest = source.clone();
+        dest.path_segments_mut()
+            .map_err(|_| "Invalid remote folder.")?
+            .pop()
+            .push(name);
+        let destination = self.location(dest.as_str())?;
+        let request = ureq::http::Request::builder()
+            .method("MOVE")
+            .uri(source.as_str())
+            .header("Authorization", &self.auth)
+            .header("If-Match", baseline)
+            .header("Destination", destination.as_str())
+            .header("Overwrite", "F")
+            .body(())
+            .map_err(|e| e.to_string())?;
+        let response = self.agent.run(request).map_err(|e| match e {
+            ureq::Error::StatusCode(412 | 409 | 404) => {
+                "Rename declined. The destination exists or the original remote file changed."
+                    .into()
+            }
+            other => format!(
+                "Could not confirm the remote rename: {other}. Refresh the folder before retrying."
+            ),
+        })?;
+        if response.status().as_u16() != 201 {
+            return Err(format!(
+                "Unexpected MOVE response: HTTP {}. Refresh the folder.",
+                response.status()
+            ));
+        }
+        // A server can generate a different revision for the destination.
+        let tag = response
+            .headers()
+            .get("ETag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        Ok(Entry {
+            href: destination.into(),
+            name: name.into(),
+            folder: false,
+            etag: tag.into(),
+            bytes: None,
+        })
+    }
+
+    /// Some DAV servers omit the new ETag after PUT or MOVE. Only adopt a
+    /// discovered ETag after verifying the bytes of that exact revision.
+    pub fn verified_revision(&self, entry: &Entry, digest: &str) -> Result<String> {
+        if require_revision(&entry.etag).is_ok() {
+            return Ok(entry.etag.clone());
+        }
+        let parent = self
+            .location(&entry.href)?
+            .join(".")
+            .map_err(|e| e.to_string())?;
+        let listed = self
+            .list(parent.as_str())?
+            .into_iter()
+            .find(|e| !e.folder && e.name == entry.name)
+            .ok_or("Could not locate the synced book. Refresh the folder.")?;
+        require_revision(&listed.etag)?;
+        if self.download(&listed, &mut std::io::sink(), |_| true)? != digest {
+            return Err(
+                "The remote contents changed. Download and review before syncing again.".into(),
+            );
+        }
+        Ok(listed.etag)
+    }
+
     pub fn download(
         &self,
         entry: &Entry,
@@ -293,7 +424,7 @@ mod transport_tests {
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
     #[test]
-    fn authenticated_listing_and_conditional_download_over_tls() {
+    fn browses_uploads_and_renames_only_matching_revisions_over_tls() {
         let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = format!(
             "https://localhost:{}/cloud/dav/",
@@ -320,8 +451,9 @@ mod transport_tests {
                 .with_single_cert(chain, key.into())
                 .unwrap(),
         );
+        let port = socket.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
-            for step in 0..3 {
+            for step in 0..7 {
                 let (tcp, _) = socket.accept().unwrap();
                 tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
                 let mut stream = rustls::StreamOwned::new(
@@ -344,7 +476,8 @@ mod transport_tests {
                     .find_map(|s| s.strip_prefix("content-length: "))
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
-                input.read_exact(&mut vec![0; length]).unwrap();
+                let mut received = vec![0; length];
+                input.read_exact(&mut received).unwrap();
                 let (status, body) = if step == 0 {
                     assert!(header.starts_with("propfind /cloud/dav/ "));
                     assert!(header.contains("depth: 1"));
@@ -352,6 +485,27 @@ mod transport_tests {
                         "207 Multi-Status",
                         r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/cloud/dav/B%C3%BCcher%20A.pdf</d:href><d:propstat><d:prop><d:getetag>"v1"</d:getetag><d:getcontentlength>7</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#,
                     )
+                } else if step >= 5 {
+                    assert!(header.starts_with("move /cloud/dav/b%c3%bccher%20a.pdf "));
+                    assert!(header.contains("if-match: \"v2\""));
+                    assert!(header.contains("overwrite: f"));
+                    assert!(header.contains(&format!(
+                        "destination: https://localhost:{port}/cloud/dav/m%c3%bcller,%20anna.pdf"
+                    )));
+                    if step == 5 {
+                        ("412 Precondition Failed", "")
+                    } else {
+                        ("201 Created", "")
+                    }
+                } else if step >= 3 {
+                    assert!(header.starts_with("put /cloud/dav/b%c3%bccher%20a.pdf "));
+                    assert!(header.contains("if-match: \"v1\""));
+                    assert_eq!(received, b"edited");
+                    if step == 3 {
+                        ("412 Precondition Failed", "")
+                    } else {
+                        ("204 No Content", "")
+                    }
                 } else {
                     assert!(header.starts_with("get /cloud/dav/b%c3%bccher%20a.pdf "));
                     assert!(header.contains("if-match: \"v1\""));
@@ -363,7 +517,7 @@ mod transport_tests {
                 };
                 write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nETag: \"v2\"\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -379,6 +533,26 @@ mod transport_tests {
         assert!(account
             .download(&entries[0], &mut Vec::new(), |_| true)
             .is_err());
+        let path = std::env::temp_dir().join(format!("rr-dav-test-{}-{port}", std::process::id()));
+        let mut saved = std::fs::File::create_new(&path).unwrap();
+        saved.write_all(b"edited").unwrap();
+        drop(saved);
+        let upload =
+            |tag| account.upload(&entries[0].href, tag, &std::fs::File::open(&path).unwrap());
+        for tag in ["", "*", "W/\"weak\""] {
+            assert!(upload(tag).is_err());
+        }
+        assert!(upload("\"v1\"").is_err());
+        assert_eq!(upload("\"v1\"").unwrap(), "\"v2\"");
+        std::fs::remove_file(path).unwrap();
+        let rename = |name| account.rename(&entries[0].href, "\"v2\"", name);
+        assert!(rename("../other.pdf").is_err());
+        assert!(rename("other.epub").is_err());
+        assert!(rename("Müller, Anna.pdf").is_err());
+        let moved = rename("Müller, Anna.pdf").unwrap();
+        assert_eq!(moved.name, "Müller, Anna.pdf");
+        assert!(moved.href.ends_with("/M%C3%BCller,%20Anna.pdf"));
+        assert_eq!(moved.etag, "\"v2\"");
         handle.join().unwrap();
     }
 }

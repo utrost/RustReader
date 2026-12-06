@@ -101,6 +101,23 @@ final class DocumentAccess {
   }
 
   static boolean canRename(Context context, Uri uri) {
+    return supports(context, uri, android.provider.DocumentsContract.Document.FLAG_SUPPORTS_RENAME);
+  }
+
+  static boolean canWrite(Context context, Uri uri) {
+    if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
+      File file = new File(uri.getPath());
+      return file.isFile() && file.canWrite();
+    }
+    if (!"content".equals(uri.getScheme())) return false;
+    if (android.provider.DocumentsContract.isDocumentUri(context, uri))
+      return supports(
+          context, uri, android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE);
+    return (grantedFlags(context, uri) & android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        != 0;
+  }
+
+  private static boolean supports(Context context, Uri uri, int capability) {
     if (!android.provider.DocumentsContract.isDocumentUri(context, uri)
         || context.checkUriPermission(
                 uri,
@@ -111,10 +128,7 @@ final class DocumentAccess {
     String flags = android.provider.DocumentsContract.Document.COLUMN_FLAGS;
     try (Cursor row =
         context.getContentResolver().query(uri, new String[] {flags}, null, null, null)) {
-      return row != null
-          && row.moveToFirst()
-          && (row.getLong(0) & android.provider.DocumentsContract.Document.FLAG_SUPPORTS_RENAME)
-              != 0;
+      return row != null && row.moveToFirst() && (row.getLong(0) & capability) != 0;
     } catch (RuntimeException e) {
       return false;
     }

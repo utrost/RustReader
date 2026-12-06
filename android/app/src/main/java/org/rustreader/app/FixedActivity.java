@@ -229,6 +229,10 @@ public final class FixedActivity extends Activity
       if (result == RESULT_OK) dictionary.picked(data);
       return;
     }
+    if (request == CloudBrowser.EDITED_BOOK) {
+      cloud.editedBook(result == RESULT_OK ? data : null);
+      return;
+    }
     if (request == CloudBrowser.TREE) {
       if (result == RESULT_OK) cloud.destination(data);
       return;
@@ -363,6 +367,7 @@ public final class FixedActivity extends Activity
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
     items.put("Open from Nextcloud…", cloud::browse);
+    items.put("Sync changes to Nextcloud…", cloud::sync);
     if (document != null) {
       items.put("Book details", this::details);
       if (tools != null) {

@@ -31,6 +31,7 @@ final class MetadataEditor {
             String old = metadata.toString();
             boolean isbnLocked = draft.getBoolean("isbn_locked");
             boolean canRename = DocumentAccess.canRename(activity, source);
+            boolean canWrite = DocumentAccess.canWrite(activity, source);
             String currentName = DocumentAccess.name(activity, source);
             String identity = DocumentAccess.positionKey(activity, source, fd);
             activity.runOnUiThread(
@@ -46,6 +47,7 @@ final class MetadataEditor {
                         metadata,
                         isbnLocked,
                         canRename,
+                        canWrite,
                         currentName,
                         identity,
                         renamed);
@@ -67,6 +69,7 @@ final class MetadataEditor {
       JSONObject metadata,
       boolean isbnLocked,
       boolean canRename,
+      boolean canWrite,
       String currentName,
       String identity,
       java.util.function.BiConsumer<Uri, String> renamed) {
@@ -102,13 +105,26 @@ final class MetadataEditor {
         new TermFields(form, "Languages", "Language", metadata.optJSONArray("languages"));
     TermFields subjects =
         new TermFields(form, "Subjects", "Subject", metadata.optJSONArray("subjects"));
-    final String[] formats = {"Title - Author (Year)", "Author - Title (Year)", "Title (Year)"};
+    final String[] formats = {
+      "Title - Author (Year)",
+      "Author - Title (Year)",
+      "Title (Year)",
+      "Last name, First name - Title (Year)"
+    };
     android.content.SharedPreferences prefs = Positions.app(activity);
     final int[] order = {
       Math.max(0, Math.min(formats.length - 1, prefs.getInt("filename-format", 0)))
     };
-    Button format = new Button(activity);
-    format.setAllCaps(false);
+    TextView formatLabel = new TextView(activity);
+    formatLabel.setText("Filename format");
+    form.addView(formatLabel);
+    Spinner format = new Spinner(activity, Spinner.MODE_DROPDOWN);
+    format.setContentDescription("Filename format");
+    ArrayAdapter<String> adapter =
+        new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, formats);
+    adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+    format.setAdapter(adapter);
+    format.setSelection(order[0]);
     form.addView(format);
     CheckBox includeIsbn = new CheckBox(activity);
     includeIsbn.setText("Include ISBN when available");
@@ -124,6 +140,9 @@ final class MetadataEditor {
     Button review = new Button(activity);
     review.setText("Review changes…");
     form.addView(review);
+    Button replace = new Button(activity);
+    replace.setText("Save to open book");
+    if (canWrite) form.addView(replace);
     Button rename = new Button(activity);
     rename.setText("Rename open file");
     if (canRename) form.addView(rename);
@@ -153,7 +172,6 @@ final class MetadataEditor {
           Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
           Runnable update =
               () -> {
-                format.setText("Filename format · " + formats[order[0]]);
                 try {
                   String name =
                       Native.metadataFilename(
@@ -187,6 +205,7 @@ final class MetadataEditor {
                           || languages.changed()
                           || !unchanged(fields, inputs);
                   review.setEnabled(changed);
+                  replace.setEnabled(changed && canWrite);
                   rename.setEnabled(
                       canRename && !changed && name != null && !name.equals(currentName));
                 } catch (IOException e) {
@@ -194,6 +213,7 @@ final class MetadataEditor {
                   save.setEnabled(false);
                   copyName.setEnabled(false);
                   review.setEnabled(false);
+                  replace.setEnabled(false);
                   rename.setEnabled(false);
                 }
               };
@@ -209,21 +229,16 @@ final class MetadataEditor {
                   preview.setText(e.getMessage());
                 }
               });
-          format.setOnClickListener(
-              v ->
-                  new AlertDialog.Builder(activity)
-                      .setTitle("Filename format")
-                      .setSingleChoiceItems(
-                          formats,
-                          order[0],
-                          (choice, index) -> {
-                            order[0] = index;
-                            prefs.edit().putInt("filename-format", index).apply();
-                            choice.dismiss();
-                            update.run();
-                          })
-                      .setNegativeButton("Cancel", null)
-                      .show());
+          format.setOnItemSelectedListener(
+              new AdapterView.OnItemSelectedListener() {
+                public void onNothingSelected(AdapterView<?> parent) {}
+
+                public void onItemSelected(AdapterView<?> parent, View view, int index, long id) {
+                  order[0] = index;
+                  prefs.edit().putInt("filename-format", index).apply();
+                  update.run();
+                }
+              });
           includeIsbn.setOnCheckedChangeListener(
               (box, checked) -> {
                 prefs.edit().putBoolean("filename-isbn", checked).apply();
@@ -310,6 +325,50 @@ final class MetadataEditor {
                             });
                       }
                     });
+              });
+          replace.setOnClickListener(
+              v -> {
+                String changed = credits.metadata(inputs, subjects, languages);
+                new AlertDialog.Builder(activity)
+                    .setTitle("Save to open book?")
+                    .setMessage(currentName)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton(
+                        "Save",
+                        (confirm, which) -> {
+                          scroll.setVisibility(View.GONE);
+                          saving.setText("Saving to open book…");
+                          progress.setVisibility(View.VISIBLE);
+                          dialog.setCancelable(false);
+                          save.setEnabled(false);
+                          dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+                          worker.execute(
+                              () -> {
+                                try {
+                                  DocumentReplacement.save(activity, source, pdf, old, changed);
+                                  activity.runOnUiThread(
+                                      () -> {
+                                        dialog.dismiss();
+                                        if (!activity.isDestroyed() && !activity.isFinishing())
+                                          activity.recreate();
+                                      });
+                                } catch (Exception failure) {
+                                  activity.runOnUiThread(
+                                      () -> {
+                                        scroll.setVisibility(View.VISIBLE);
+                                        progress.setVisibility(View.GONE);
+                                        saving.setText("Saving edited copy…");
+                                        dialog.setCancelable(true);
+                                        dialog
+                                            .getButton(AlertDialog.BUTTON_NEGATIVE)
+                                            .setEnabled(true);
+                                        update.run();
+                                        preview.setText(failure.getMessage());
+                                      });
+                                }
+                              });
+                        })
+                    .show();
               });
           save.setOnClickListener(
               v -> {

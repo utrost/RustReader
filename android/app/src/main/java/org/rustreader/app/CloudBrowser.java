@@ -18,6 +18,9 @@ import org.json.*;
 
 final class CloudBrowser {
   static final int TREE = 8723;
+  static final int EDITED_BOOK = 8724;
+  private boolean syncing;
+  private JSONObject pendingEntry;
   private static final String KEY = "RustReader.Nextcloud";
   private final Activity activity;
   private final SharedPreferences prefs;
@@ -82,6 +85,16 @@ final class CloudBrowser {
   }
 
   void browse() {
+    start(false);
+  }
+
+  void sync() {
+    start(true);
+  }
+
+  private void start(boolean syncing) {
+    this.syncing = syncing;
+    pendingEntry = null;
     if (!prefs.contains("secret") || !prefs.contains("tree")) {
       settings();
       return;
@@ -120,7 +133,7 @@ final class CloudBrowser {
     scroll.addView(form);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
-            .setTitle("Open from Nextcloud")
+            .setTitle(syncing ? "Sync changes to Nextcloud" : "Open from Nextcloud")
             .setView(scroll)
             .setNegativeButton("Close", null)
             .setPositiveButton("Connect", null)
@@ -248,12 +261,14 @@ final class CloudBrowser {
                       AlertDialog.Builder menu =
                           new AlertDialog.Builder(activity)
                               .setTitle(
-                                  "Nextcloud · " + Uri.decode(Uri.parse(path).getLastPathSegment()))
+                                  (syncing ? "Sync to · " : "Nextcloud · ")
+                                      + Uri.decode(Uri.parse(path).getLastPathSegment()))
                               .setItems(
                                   names,
                                   (d, index) -> {
                                     JSONObject entry = entries.optJSONObject(index);
                                     if (entry.optBoolean("folder")) list(entry.optString("href"));
+                                    else if (syncing) confirmSync(entry, null);
                                     else download(entry);
                                   })
                               .setNegativeButton("Close", (d, w) -> close())
@@ -279,12 +294,176 @@ final class CloudBrowser {
         .start();
   }
 
+  private String copyKey(JSONObject entry) {
+    String scope = prefs.getString("tree", "") + "/" + user + "/";
+    String href = entry.optString("href");
+    String old = "copy/" + scope + href;
+    String stable =
+        "copy2/" + scope + href.substring(0, href.lastIndexOf('/') + 1) + entry.optString("name");
+    return !prefs.contains(stable) && prefs.contains(old) ? old : stable;
+  }
+
+  void editedBook(Intent data) {
+    JSONObject entry = pendingEntry;
+    pendingEntry = null;
+    if (data != null && data.getData() != null && entry != null) {
+      Uri uri = data.getData();
+      String name = DocumentAccess.name(activity, uri);
+      String remote = entry.optString("name");
+      if (!name.toLowerCase(Locale.ROOT)
+          .endsWith(remote.substring(remote.lastIndexOf('.')).toLowerCase(Locale.ROOT))) {
+        error(new IOException("Choose the same file format as the remote book."));
+      } else {
+        DocumentAccess.retain(activity, uri);
+        confirmSync(entry, uri);
+      }
+    }
+  }
+
+  private void confirmSync(JSONObject entry, Uri selected) {
+    final String key = copyKey(entry);
+    try {
+      if (!prefs.contains(key))
+        throw new IOException("Download this book to the chosen folder before syncing changes.");
+      JSONObject previous = new JSONObject(prefs.getString(key, "{}"));
+      String tag = previous.getString("etag");
+      if (tag.isEmpty() || !tag.equals(entry.optString("etag")))
+        throw new IOException(
+            "The server revision differs from the downloaded copy. Download and review it before"
+                + " syncing.");
+      Uri original = Uri.parse(previous.getString("uri"));
+      Uri local =
+          selected == null
+              ? Uri.parse(previous.optString("source", original.toString()))
+              : selected;
+      String name = DocumentAccess.name(activity, local);
+      CheckBox rename = new CheckBox(activity);
+      rename.setText("Also rename on Nextcloud to " + name);
+      AlertDialog.Builder confirm = new AlertDialog.Builder(activity);
+      if (!name.equals(entry.getString("name"))) confirm.setView(rename);
+      confirm
+          .setTitle("Sync changes to Nextcloud?")
+          .setMessage(
+              "Local file: "
+                  + DocumentAccess.name(activity, local)
+                  + "\n\nReplace remote file: "
+                  + entry.getString("href"))
+          .setNegativeButton("Cancel", null)
+          .setNeutralButton(
+              "Choose edited file…",
+              (d, w) -> {
+                pendingEntry = entry;
+                activity.startActivityForResult(DocumentAccess.picker(local), EDITED_BOOK);
+              })
+          .setPositiveButton(
+              "Sync now",
+              (d, w) -> upload(key, entry, previous, local, rename.isChecked() ? name : null))
+          .show();
+    } catch (Exception e) {
+      error(e);
+    }
+  }
+
+  private void upload(
+      String key, JSONObject entry, JSONObject previous, Uri local, String newName) {
+    int token = ++generation;
+    String server = address, login = user, secret = password;
+    ProgressDialog status = new ProgressDialog(activity);
+    status.setMessage("Uploading edited book…");
+    status.setCancelable(false);
+    status.show();
+    new Thread(
+            () -> {
+              File snapshot = null;
+              try {
+                snapshot =
+                    File.createTempFile("nextcloud-upload-", ".book", activity.getCacheDir());
+                String hash;
+                try (InputStream input = activity.getContentResolver().openInputStream(local);
+                    OutputStream out = new FileOutputStream(snapshot)) {
+                  if (input == null) throw new IOException("Cannot read the selected local book.");
+                  hash = digest(input, token, out);
+                }
+                if (snapshot.length() == 0) throw new IOException("The selected file is empty.");
+                String message = "The local and downloaded copies already match.";
+                JSONObject remote = new JSONObject(entry.toString());
+                String currentKey = key;
+                String completed = "";
+                try {
+                  previous.put("source", local.toString());
+                  if (!hash.equals(previous.getString("digest"))) {
+                    String tag =
+                        Native.cloudUpload(
+                            server,
+                            login,
+                            secret,
+                            remote.getString("href"),
+                            previous.getString("etag"),
+                            snapshot.getAbsolutePath());
+                    completed = "Edits uploaded under the original name. ";
+                    remote.put("etag", tag);
+                    previous.put("etag", tag).put("digest", hash);
+                    saveRecord(key, previous, null);
+                    String next =
+                        Native.cloudRevision(server, login, secret, remote.toString(), hash);
+                    previous.put("etag", next);
+                    remote.put("etag", next);
+                    saveRecord(key, previous, null);
+                    message = "Synced " + remote.getString("name") + " to Nextcloud.";
+                  }
+                  if (newName != null) {
+                    remote =
+                        new JSONObject(
+                            Native.cloudRename(server, login, secret, remote.toString(), newName));
+                    completed = "Renamed to " + newName + " on Nextcloud. ";
+                    currentKey = copyKey(remote);
+                    previous.put("etag", remote.getString("etag"));
+                    saveRecord(currentKey, previous, key);
+                    previous.put(
+                        "etag",
+                        Native.cloudRevision(server, login, secret, remote.toString(), hash));
+                    message = "Synced as " + newName + " on Nextcloud.";
+                  }
+                  saveRecord(currentKey, previous, null);
+                } catch (Exception failure) {
+                  throw new IOException(completed + failure.getMessage(), failure);
+                }
+                String result = message;
+                activity.runOnUiThread(
+                    () -> {
+                      if (active(token)) {
+                        status.dismiss();
+                        Toast.makeText(activity, result, Toast.LENGTH_LONG).show();
+                      }
+                    });
+              } catch (Exception e) {
+                activity.runOnUiThread(
+                    () -> {
+                      if (active(token)) {
+                        status.dismiss();
+                        error(e);
+                      }
+                    });
+              } finally {
+                if (snapshot != null) snapshot.delete();
+              }
+            },
+            "Nextcloud upload")
+        .start();
+  }
+
+  private void saveRecord(String key, JSONObject record, String obsolete) throws IOException {
+    SharedPreferences.Editor change = prefs.edit().putString(key, record.toString());
+    if (obsolete != null && !key.equals(obsolete)) change.remove(obsolete);
+    if (!change.commit()) throw new IOException("Could not save the sync revision on this device.");
+  }
+
   private void download(JSONObject entry) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
     final Uri tree = Uri.parse(prefs.getString("tree", ""));
-    final String key = "copy/" + tree + "/" + user + "/" + entry.optString("href");
+    final String key = copyKey(entry);
     new Thread(
             () -> {
               File tmp = null;
@@ -296,7 +475,7 @@ final class CloudBrowser {
                 if (!tag.isEmpty() && tag.equals(previous.optString("etag"))) {
                   Uri stored = Uri.parse(previous.getString("uri"));
                   try (InputStream in = activity.getContentResolver().openInputStream(stored)) {
-                    if (in != null && previous.getString("digest").equals(digest(in, token)))
+                    if (in != null && previous.getString("digest").equals(digest(in, token, null)))
                       local = stored;
                   } catch (FileNotFoundException | SecurityException ignored) {
                   }
@@ -396,12 +575,13 @@ final class CloudBrowser {
         .start();
   }
 
-  private String digest(InputStream in, int token) throws Exception {
+  private String digest(InputStream in, int token, OutputStream output) throws Exception {
     MessageDigest md = MessageDigest.getInstance("SHA-256");
     byte[] buf = new byte[65536];
     int n;
     while ((n = in.read(buf)) != -1) {
       if (!active(token)) throw new IOException("Cancelled");
+      if (output != null) output.write(buf, 0, n);
       md.update(buf, 0, n);
     }
     StringBuilder hex = new StringBuilder();

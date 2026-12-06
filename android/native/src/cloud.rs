@@ -74,3 +74,72 @@ pub extern "system" fn Java_org_rustreader_app_Native_cloudDownload(
     })();
     deliver(&mut env, result)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudUpload(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    href: JString,
+    etag: JString,
+    path: JString,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let file = std::fs::File::open(string(&mut env, path)?).map_err(|e| e.to_string())?;
+        let tag = a.upload(&string(&mut env, href)?, &string(&mut env, etag)?, &file)?;
+        env.new_string(tag)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudRename(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    item: JString,
+    name: JString,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let entry: Entry =
+            serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
+        let arg = string(&mut env, name)?;
+        let value = serde_json::to_string(&a.rename(&entry.href, &entry.etag, &arg)?)
+            .map_err(|e| e.to_string())?;
+        env.new_string(value)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudRevision(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    item: JString,
+    digest: JString,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let entry: Entry =
+            serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
+        let arg = string(&mut env, digest)?;
+        let value = a.verified_revision(&entry, &arg)?;
+        env.new_string(value)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}

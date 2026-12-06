@@ -6,6 +6,8 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+**New in 0.7.0.** Save EPUB and PDF metadata to the open book on writable Android storage or desktop. The filename dropdown includes a surname-first format. Sync an edited local copy back to Nextcloud and optionally rename the remote file to match. RustReader checks for server changes and filename collisions.
+
 **New in 0.6.0.** Find a phrase across two PDF pages or adjacent EPUB chapters. Fit a PDF or comic to its printed content, look up a selected word offline, copy a figure with a caption and citation, or export highlights and comments to a new PDF. **More → Open from Nextcloud** browses one remote folder at a time and opens a local copy in your chosen download folder.
 
 **New in 0.5.0.** Open **View → Continuous vertical** to scroll through a PDF or comic with one page below the next. Drag across PDF text on desktop or hold a word on Android to copy, highlight or add a note. **Navigate** groups contents, thumbnails and saved places. **More** contains book details, extraction and settings. The page counter opens page navigation.
@@ -14,7 +16,7 @@ Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF r
 
 ## Install
 
-Download the package for your system from [the 0.6.0 release](https://github.com/utrost/RustReader/releases/tag/v0.6.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [the 0.7.0 release](https://github.com/utrost/RustReader/releases/tag/v0.7.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -33,6 +35,7 @@ The Windows package links the Visual C++ runtime statically. Windows ships an un
 - **Copy figure with source** is in PDF region extraction. Select the image on its page, review the nearby caption, then edit the caption and copy. Rich-text clipboard destinations that accept embedded images can receive the image, caption and citation together. Plain-text destinations receive the caption and citation.
 - **Save annotated PDF copy** exports saved PDF highlights and notes from **Notes & highlights**. The copy can be opened in another PDF viewer. Your local reading notes and the original book remain available.
 - **Open from Nextcloud** uses your personal HTTPS WebDAV URL from Nextcloud's Files settings, your username and an app password. Choose a download folder on each device. RustReader lists the current folder and downloads the book you select. Reopening an unchanged download checks its contents before reuse. An edited local copy is preserved when a new one is downloaded. Saved passwords use the OS credential store. The downloaded book opens from your file manager offline.
+- **Sync changes to Nextcloud** is a manual action in **More**. Select the original remote book in the same account and download folder. If you renamed or saved a separate copy locally, use **Choose edited file**. Confirm **Sync now** to upload changes. Select **Also rename on Nextcloud** to use the local filename in the same remote folder. RustReader checks the downloaded revision and refuses a conflicting rename. An upload can succeed before a rename is declined. The confirmation result tells you which operation completed. Sync transfers the selected file. Device-local reading positions and notes stay on the device.
 
 ## Benchmarks
 
@@ -56,7 +59,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.6.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.7.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 
@@ -93,7 +96,7 @@ The crop preview shows the exact output dimensions and remembers the chosen deta
 
 <img src="docs/screenshots/android-find.png" width="325" alt="Android tablet Find showing a query, match count, snippets and physical page numbers"> <img src="docs/screenshots/android-region.png" width="325" alt="Android tablet PDF crop preview and percentage controls">
 
-**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. Switch the filename preview between author-first, title-first and title-only formats. **Include ISBN when available** appends the checked edition ISBN in brackets. **Copy filename** puts the proposed name and extension on the clipboard for use in your file manager. An untitled scan can receive an author, ISBN or other metadata and be saved as an edited copy. On desktop, **Save edited copy → Save here** writes a new file beside the book. You can edit the proposed name or choose another location. The editor verifies the saved fields by reopening the output. [Feature verification](docs/reading-roadmap.md#rustreader-040)
+**Metadata.** Open **Book details → Edit metadata** to edit bibliographic fields and individual contributor credits. Expand **Languages** or **Subjects** to add, change or remove individual entries. A comma inside a subject stays part of that subject. Choose **Review changes** for a before-and-after list, including any linked PDF author update. The **Filename format** dropdown previews title-first, author-first, surname-first and title-only names. For example, the surname-first pattern produces `Montell, Amanda - Wordslut (2019).epub`. **Save to open book** writes the verified edits to the same EPUB or PDF. On Android this action requires a writable document from the file provider. **Include ISBN when available** appends the checked edition ISBN in brackets. **Copy filename** puts the proposed name and extension on the clipboard for use in your file manager. An untitled scan can receive an author, ISBN or other metadata and be saved as an edited copy. On desktop, **Save edited copy → Save here** writes a new file beside the book. You can edit the proposed name or choose another location. The editor verifies the saved fields by reopening the output. [Feature verification](docs/reading-roadmap.md#rustreader-040)
 
 ![Reviewing an EPUB author and publication date side by side before saving, with the original passage still open](docs/screenshots/development-metadata.png)
 
