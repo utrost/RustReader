@@ -26,7 +26,7 @@ pub fn register_fonts(fonts: &egui::FontDefinitions) {
     });
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SavedPages {
     #[serde(default, deserialize_with = "read_geometry")]
     geometry: Option<Geometry>,

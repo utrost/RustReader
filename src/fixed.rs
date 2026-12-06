@@ -52,7 +52,6 @@ impl View {
 }
 
 struct Page {
-    content: [f32; 4],
     size: Vec2,
     edge: usize,
     texture: Result<TextureHandle>,
@@ -122,6 +121,7 @@ struct Match {
 pub struct FixedPages {
     pub navigation: crate::pdf_navigation::Navigation,
     cache: BTreeMap<usize, Page>,
+    margins: BTreeMap<usize, (Vec2, [f32; 4])>,
     job: Option<mpsc::Receiver<RenderUpdate>>,
     failed: Option<Range<usize>>,
     found: Option<Match>,
@@ -386,10 +386,14 @@ impl FixedPages {
                         self.cache.get_mut(&raster.page).unwrap().edge = usize::MAX;
                         continue;
                     }
+                    if raster.image.is_ok() {
+                        self.margins
+                            .entry(raster.page)
+                            .or_insert((raster.size, content));
+                    }
                     self.cache.insert(
                         raster.page,
                         Page {
-                            content,
                             size: raster.size,
                             edge: raster.edge,
                             texture: raster.image.map(|image| {
@@ -428,11 +432,17 @@ impl FixedPages {
         let crops: Vec<_> = visible
             .clone()
             .map(|i| {
-                self.cache
-                    .get(&i)
-                    .filter(|_| pos.crop_margins)
-                    .map(|p| reader_core::extraction::margins::adjust(p.content, pos.crop_padding))
-                    .unwrap_or(reader_core::extraction::margins::FULL)
+                let Some(&(size, bounds)) = self.margins.get(&i).filter(|_| pos.crop_margins)
+                else {
+                    return reader_core::extraction::margins::FULL;
+                };
+                let adjacent = [i.checked_sub(1), i.checked_add(1)].map(|index| {
+                    index
+                        .and_then(|n| self.margins.get(&n))
+                        .filter(|(s, _)| matches!(doc, Document::Pdf(_)) && *s == size)
+                        .map_or(0., |(_, b)| b[2] - b[0])
+                });
+                reader_core::extraction::margins::reading_bounds(bounds, adjacent, pos.crop_padding)
             })
             .collect();
         let sizes: Vec<_> = originals
@@ -769,6 +779,11 @@ impl FixedPages {
             .clone()
             .filter_map(|i| self.cache.get(&i).map(|p| (i, (p.size, p.edge))))
             .collect();
+        let known_bounds: BTreeMap<_, _> = self
+            .margins
+            .range(visible.clone())
+            .map(|(&page, &(_, bounds))| (page, bounds))
+            .collect();
         let disk = match doc {
             Document::Pdf(p) => p.rasters.clone(),
             _ => None,
@@ -787,19 +802,21 @@ impl FixedPages {
         let path = path.to_owned();
         std::thread::spawn(move || {
             let emit = |raster: Raster| {
-                let content = raster
-                    .image
-                    .as_ref()
-                    .map(|img| {
-                        let [w, h] = img.size;
-                        let nx = w.min(384);
-                        let ny = h.min(384);
-                        reader_core::extraction::margins::detect(nx, ny, |x, y| {
-                            let color = img.pixels[(y * h / ny) * w + (x * w / nx)];
-                            [color.r(), color.g(), color.b()]
+                let content = known_bounds.get(&raster.page).copied().unwrap_or_else(|| {
+                    raster
+                        .image
+                        .as_ref()
+                        .map(|img| {
+                            let [w, h] = img.size;
+                            let nx = w.min(384);
+                            let ny = h.min(384);
+                            reader_core::extraction::margins::detect(nx, ny, |x, y| {
+                                let color = img.pixels[(y * h / ny) * w + (x * w / nx)];
+                                [color.r(), color.g(), color.b()]
+                            })
                         })
-                    })
-                    .unwrap_or(reader_core::extraction::margins::FULL);
+                        .unwrap_or(reader_core::extraction::margins::FULL)
+                });
                 let _ = tx.send(RenderUpdate::Page(raster, content));
                 ctx.request_repaint();
             };

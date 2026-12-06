@@ -13,6 +13,9 @@ javac --release 8 -classpath "$sdk:$work/app" -d "$work/test" benchmark/*.java
 jar cf "$work/test.jar" -C "$work/test" .
 jar cf "$work/app.jar" -C "$work/app" .
 "$tools/d8" --min-api 26 --lib "$sdk" --classpath "$work/app.jar" --output "$work/dex" "$work/test.jar"
-"$tools/aapt2" link -I "$sdk" --manifest benchmark/AndroidManifest.xml -o "$work/base.apk"
+mkdir -p "$work/assets"
+cp ../LICENSE "$work/assets/RustReader-AGPL-3.0.txt"
+cp ../packaging/notices/RustReader-source.txt "$work/assets/"
+"$tools/aapt2" link -A "$work/assets" -I "$sdk" --manifest benchmark/AndroidManifest.xml -o "$work/base.apk"
 (cd "$work/dex"; zip -q -0 ../base.apk classes.dex)
 "$tools/zipalign" -f -P 16 4 "$work/base.apk" build/benchmark-unsigned.apk

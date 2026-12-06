@@ -46,14 +46,7 @@ public final class FixedActivity extends Activity
   public void onCreate(Bundle state) {
     super.onCreate(state);
     dictionary = new Dictionary(this);
-    cloud =
-        new CloudBrowser(
-            this,
-            uri ->
-                startActivity(
-                    new Intent(this, ReaderActivity.class)
-                        .setData(uri)
-                        .addFlags(DocumentAccess.grantedFlags(this, uri))));
+    cloud = new CloudBrowser(this, this::openBook);
     export = new FileExport(this, state);
     Uri uri = getIntent().getData();
     if (uri == null) {
@@ -130,7 +123,9 @@ public final class FixedActivity extends Activity
               restored.fitPage,
               restored.continuous);
       final FixedDocument.PageImage[] display =
-          restored.crop ? FixedDocument.PageImage.cropped(images, restored.cropPadding) : images;
+          restored.crop
+              ? opened.cropped(restored.renderStart(), images, restored.cropPadding)
+              : images;
       final FixedDocument book = opened;
       runOnUiThread(
           () -> {
@@ -140,7 +135,7 @@ public final class FixedActivity extends Activity
             }
             // Only a successfully decoded document may replace the launcher’s
             // last book. An expired grant or corrupt download is recoverable.
-            Positions.app(this).edit().putString("last", uri.toString()).apply();
+            RecentBooks.opened(this, uri, book.identity, book.name, book.node);
             document = book;
             toolbar.title(BookDetails.title(book.fields, book.name));
             position = restored;
@@ -218,6 +213,15 @@ public final class FixedActivity extends Activity
         .start();
   }
 
+  private void openBook(Uri uri) {
+    startActivity(
+        new Intent(this, ReaderActivity.class)
+            .setData(uri)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(DocumentAccess.grantedFlags(this, uri)));
+    finish();
+  }
+
   private void pick() {
     startActivityForResult(DocumentAccess.picker(), 1);
   }
@@ -245,10 +249,7 @@ public final class FixedActivity extends Activity
     if (request == 1 && result == RESULT_OK && data != null && data.getData() != null) {
       Uri selected = data.getData();
       DocumentAccess.retain(this, selected);
-      startActivity(
-          new Intent(this, ReaderActivity.class)
-              .setData(selected)
-              .addFlags(DocumentAccess.grantedFlags(this, selected)));
+      openBook(selected);
     }
   }
 
@@ -270,6 +271,14 @@ public final class FixedActivity extends Activity
     layoutFraction = fraction;
   }
 
+  private void setAutoCrop(boolean enabled) {
+    position.crop = enabled;
+    position.fitPage = !enabled;
+    position.zoom = 1;
+    position.resetPan();
+    render();
+  }
+
   private void viewOptions() {
     if (position == null) return;
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
@@ -281,32 +290,22 @@ public final class FixedActivity extends Activity
       final int choice = i;
       items.put((layout == i ? "✓ " : "") + layouts[i], () -> setLayout(choice));
     }
-    items.put(
-        (position.crop ? "✓ " : "") + "Fit to content",
-        () -> {
-          position.crop = !position.crop;
-          render();
-        });
-    if (position.crop)
+    items.put((position.crop ? "✓ " : "") + "Auto-crop margins", () -> setAutoCrop(!position.crop));
+    if (position.crop) {
+      items.put("Show full page", () -> setAutoCrop(false));
       items.put(
           "Adjust margins…",
           () ->
               new AlertDialog.Builder(this)
                   .setTitle("Margin adjustment")
                   .setItems(
-                      new String[] {
-                        "Trim more",
-                        "Automatic",
-                        "Add 5% margin",
-                        "Add 10% margin",
-                        "Show full page"
-                      },
+                      new String[] {"Trim more", "Automatic", "Add 5% margin", "Add 10% margin"},
                       (d, i) -> {
-                        if (i == 4) position.crop = false;
-                        else position.cropPadding = new float[] {-.04f, 0f, .05f, .10f}[i];
+                        position.cropPadding = new float[] {-.04f, 0f, .05f, .10f}[i];
                         render();
                       })
                   .show());
+    }
     items.put("Fit width", () -> view.fit(false));
     items.put("Fit page", () -> view.fit(true));
     items.put("Spread options", this::layoutOptions);
@@ -366,6 +365,7 @@ public final class FixedActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
+    items.put("Recent books…", () -> RecentBooks.show(this, this::openBook));
     items.put("Open from Nextcloud…", cloud::browse);
     items.put("Sync changes to Nextcloud…", cloud::sync);
     if (document != null) {
@@ -432,7 +432,7 @@ public final class FixedActivity extends Activity
             FixedDocument.PageImage[] images =
                 doc.render(first, last, width, height, level, fit, continuous);
             final FixedDocument.PageImage[] display =
-                crop ? FixedDocument.PageImage.cropped(images, padding) : images;
+                crop ? doc.cropped(first, images, padding) : images;
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
@@ -776,7 +776,7 @@ public final class FixedActivity extends Activity
         FileExport.name(document.name, "annotated"),
         original,
         target -> {
-          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(this, original, false)) {
+          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(this, original)) {
             Native.annotatedCopy(
                 fd.getFd(),
                 new java.io.File(getApplicationInfo().nativeLibraryDir, "libpdfium.so").getPath(),

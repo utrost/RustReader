@@ -8,7 +8,6 @@ use jni::{
     JNIEnv,
 };
 use reader_core::{comic::Comic, Epub};
-use std::os::fd::{AsRawFd, OwnedFd};
 use std::{
     collections::HashMap,
     os::fd::BorrowedFd,
@@ -219,7 +218,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_pages(
     deliver(&mut env, result)
 }
 
-type ComicSession = std::sync::Arc<(Comic, Option<OwnedFd>)>;
+type ComicSession = std::sync::Arc<Comic>;
 static COMICS: LazyLock<Mutex<HashMap<i64, ComicSession>>> = LazyLock::new(Default::default);
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_openComic(
@@ -238,14 +237,10 @@ pub extern "system" fn Java_org_rustreader_app_Native_openComic(
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?;
         let session = if zip != 0 {
-            (Comic::from_zip(owned.into())?, None)
+            Comic::from_zip(owned.into())?
         } else {
-            let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", owned.as_raw_fd()));
             let cache: String = env.get_string(&cache).map_err(|e| e.to_string())?.into();
-            (
-                Comic::from_rar_cached(&path, Some(std::path::Path::new(&cache)))?,
-                Some(owned),
-            )
+            Comic::from_rar_file(owned.into(), Some(std::path::Path::new(&cache)))?
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         COMICS
@@ -263,7 +258,7 @@ fn with_comic<T>(id: i64, f: impl FnOnce(&Comic) -> Result<T, String>) -> Result
         .get(&id)
         .cloned()
         .ok_or("Comic is closed")?;
-    f(&session.0)
+    f(&session)
 }
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_comicInfo(
@@ -1288,7 +1283,6 @@ pub extern "system" fn Java_org_rustreader_app_Native_contentBounds(
     width: jint,
     height: jint,
     pixels: JIntArray,
-    padding: f32,
 ) -> jni::sys::jfloatArray {
     let result = (|| {
         let (w, h) = (width as usize, height as usize);
@@ -1304,13 +1298,32 @@ pub extern "system" fn Java_org_rustreader_app_Native_contentBounds(
             [r, g, b]
         });
         let array = env.new_float_array(4).map_err(|e| e.to_string())?;
-        env.set_float_array_region(
-            &array,
-            0,
-            &reader_core::extraction::margins::adjust(bounds, padding),
-        )
-        .map_err(|e| e.to_string())?;
+        env.set_float_array_region(&array, 0, &bounds)
+            .map_err(|e| e.to_string())?;
         Ok(array.into_raw())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_readingBounds(
+    mut env: JNIEnv,
+    _: JClass,
+    raw: jni::objects::JFloatArray,
+    previous: f32,
+    next: f32,
+    padding: f32,
+) -> jni::sys::jfloatArray {
+    let result = (|| {
+        let mut bounds = [0.; 4];
+        env.get_float_array_region(&raw, 0, &mut bounds)
+            .map_err(|e| e.to_string())?;
+        let crop =
+            reader_core::extraction::margins::reading_bounds(bounds, [previous, next], padding);
+        let out = env.new_float_array(4).map_err(|e| e.to_string())?;
+        env.set_float_array_region(&out, 0, &crop)
+            .map_err(|e| e.to_string())?;
+        Ok(out.into_raw())
     })();
     deliver(&mut env, result)
 }

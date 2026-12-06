@@ -106,7 +106,10 @@ public final class ReaderActivity extends Activity
     status.setText("Open an EPUB, PDF or comic");
     Uri initial = saved == null ? null : saved.getParcelable("uri");
     if (initial == null) initial = getIntent().getData();
-    if (initial == null && prefs.contains("last")) initial = Uri.parse(prefs.getString("last", ""));
+    if (initial == null && prefs.contains("last")) {
+      initial = Uri.parse(prefs.getString("last", ""));
+      if (RecentBooks.restore(this, initial, this::open)) return;
+    }
     if (saved != null && initial != null && initial.equals(saved.getParcelable("uri"))) {
       int[] back = saved.getIntArray("back");
       if (back != null)
@@ -249,9 +252,10 @@ public final class ReaderActivity extends Activity
                   });
               return;
             }
-            final String key;
-            try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected, false)) {
+            final String key, node;
+            try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected)) {
               key = DocumentAccess.positionKey(this, selected, fd);
+              node = DocumentAccess.node(fd);
               handle = Native.open(fd.getFd(), key, getCacheDir().getAbsolutePath());
             }
             final SharedPreferences restored = Positions.book(this, key);
@@ -275,7 +279,7 @@ public final class ReaderActivity extends Activity
                   position = restored;
                   if (marks != null) marks.close();
                   marks = new Bookmarks(this, key, worker, this::updateHighlights);
-                  prefs.edit().putString("last", selected.toString()).apply();
+                  RecentBooks.opened(this, selected, key, name, node);
                   chapters = outline.optJSONArray("chapters");
                   contents = outline.optJSONArray("contents");
                   fields = outline.optJSONArray("fields");
@@ -764,6 +768,7 @@ public final class ReaderActivity extends Activity
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
+    items.put("Recent books…", () -> RecentBooks.show(this, this::open));
     items.put("Open from Nextcloud…", cloud::browse);
     items.put("Sync changes to Nextcloud…", cloud::sync);
     if (book != 0 && !loading) {

@@ -1,6 +1,7 @@
 [package]
+license = "AGPL-3.0-only"
 name = "reader-core"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 
 [dependencies]
@@ -8,7 +9,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 simplecss = "0.2.2"
 svgtypes = "0.16.2"
 regex = "1"
-unrar = "0.5.8"
+rars = { version = "0.13.2", default-features = false, features = ["cjk-names"] }
 natord = "1"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 flate2 = "1"

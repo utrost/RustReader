@@ -6,6 +6,8 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+**New in 0.8.0.** Open multiple books in desktop tabs. Inactive tabs release their renderers and restore your reading position when selected. **More → Recent books…** remembers ten books on desktop and Android and follows in-app renames. **View → Auto-crop margins** fits PDFs and comics to their content. RustReader now uses AGPL-3.0-only.
+
 **New in 0.7.0.** Save EPUB and PDF metadata to the open book on writable Android storage or desktop. The filename dropdown includes a surname-first format. Sync an edited local copy back to Nextcloud and optionally rename the remote file to match. RustReader checks for server changes and filename collisions.
 
 **New in 0.6.0.** Find a phrase across two PDF pages or adjacent EPUB chapters. Fit a PDF or comic to its printed content, look up a selected word offline, copy a figure with a caption and citation, or export highlights and comments to a new PDF. **More → Open from Nextcloud** browses one remote folder at a time and opens a local copy in your chosen download folder.
@@ -16,7 +18,7 @@ Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF r
 
 ## Install
 
-Download the package for your system from [the 0.7.0 release](https://github.com/utrost/RustReader/releases/tag/v0.7.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [the 0.8.0 release](https://github.com/utrost/RustReader/releases/tag/v0.8.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -27,9 +29,19 @@ Download the package for your system from [the 0.7.0 release](https://github.com
 
 The Windows package links the Visual C++ runtime statically. Windows ships an unsigned executable. The Mac app is ad-hoc signed and unnotarized. The operating system may ask you to approve the first launch. Keep the executable, PDF library and notices together.
 
+## Switch books
+
+**More → Recent books…** lists the ten most recently used books on this device. Choose a book to return to its saved place. RustReader records successful opens and keeps this history locally.
+
+On desktop, **Open book…**, dropping files onto the window, or passing several paths on the command line opens books in tabs. Use **Ctrl+Tab** and **Ctrl+Shift+Tab** to switch, and **Ctrl+W** (**⌘W** on Mac) to close the active book. The tab strip appears when a second book opens. Opening a book from the file manager can launch a separate reader window. Android offers the recent list in both the EPUB and fixed-page reader.
+
+Only the visible desktop tab keeps its reader loaded. Switching tabs saves the outgoing passage or page, zoom and scroll position and releases its document and rendering caches. Selecting it again reopens the file in the background. The current book stays visible until the next one opens successfully. Work you started, such as OCR or an export, can keep the resources it needs until it finishes.
+
+Renaming a book from the metadata editor updates its history entry. After a rename in a file manager, open the book at its new location once. Desktop recognizes the same file on the same filesystem. On Android this depends on the identity and access granted by the document provider. If access expires, choose the book again in the system picker. A copy on a different drive or a new provider may have its own reading position.
+
 ## Reading and research
 
-- **Fit to content** is under **View** for PDFs and comics. Adjust margins when you need more space around a diagram or footnote. The choice is saved for each book.
+- **View → Auto-crop margins** trims PDF and comic borders and fits the result to the screen width in one action. It is called **Fit to content** in v0.7.0. PDFs use already measured, same-size adjacent pages to keep a short column from growing unexpectedly. Comics are cropped one page at a time. Choose **Show full page** to restore the page edges and fit the whole sheet. RustReader remembers the setting for each book.
 - **Find** can match a plain-text phrase across a page or chapter boundary. The result shows both locations. Opening it highlights the passage, and **Copy match** uses the source-reference preference. Regular expressions run within each page or chapter.
 - **Look up** opens from a selection. Choose an English and a German dictionary separately. Supported local files include StarDict ZIP archives and UTF-8 text with a headword, a tab, and its definition on each line. These files work offline.
 - **Copy figure with source** is in PDF region extraction. Select the image on its page, review the nearby caption, then edit the caption and copy. Rich-text clipboard destinations that accept embedded images can receive the image, caption and citation together. Plain-text destinations receive the caption and citation.
@@ -38,6 +50,8 @@ The Windows package links the Visual C++ runtime statically. Windows ships an un
 - **Sync changes to Nextcloud** is a manual action in **More**. Select the original remote book in the same account and download folder. If you renamed or saved a separate copy locally, use **Choose edited file**. Confirm **Sync now** to upload changes. Select **Also rename on Nextcloud** to use the local filename in the same remote folder. RustReader checks the downloaded revision and refuses a conflicting rename. An upload can succeed before a rename is declined. The confirmation result tells you which operation completed. Sync transfers the selected file. Device-local reading positions and notes stay on the device.
 
 ## Benchmarks
+
+**Desktop tab memory (0.8.0).** Five PDFs and five EPUBs occupied 2.87 GB on disk, with individual files ranging from 56 to 608 MB. After visiting every tab on Linux x86-64 with software OpenGL, the reader used **244 MiB resident** and held one book file open. The previous tab implementation used **319 MiB** and held all ten open in the same workload. A fresh process showing the final book alone used **133 MiB**. These are end-of-run process RSS readings from `/proc/PID/smaps_rollup`. Peak memory during rendering depends on the page and zoom level.
 
 **0.6.0 PDF checks.** Reopening twelve expensive spreads in a fresh process averaged **375 ms on Linux** (760 ms maximum) and **777 ms on the Android 12 emulator** (960 ms maximum). On first visits, two emulator jumps exceeded two seconds, with a 4.47 s maximum. Complete metadata extraction across 506 PDFs averaged **1.11 ms** with a **17.48 ms** maximum. [Test conditions and distributions](docs/performance-0.6.0.md)
 
@@ -59,7 +73,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - **Windows** — Choose **Open with → Choose another app** on a book, then browse to the extracted executable.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.7.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.8.0/android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 
@@ -206,3 +220,7 @@ For a standalone Windows release, set `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTF
 On macOS, run `sh packaging/macos.sh` after staging PDFium and building to create `target/release/RustReader.app`. Windows uses Direct3D for its reading window. Linux needs a graphical desktop with OpenGL and uses an available dialog helper such as Zenity. On a minimal Ubuntu X11 installation, install `libxkbcommon-x11-0` for keyboard input. A desktop source build without staged PDFium can use Poppler utilities on PATH for basic PDF rendering.
 
 The initial browser mockup remains in `index.html`. The [roadmap](https://github.com/utrost/RustReader/issues/4) tracks desktop pagination, Android and physical-device validation.
+
+## License
+
+RustReader's original code, documentation and build tools are licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only). Third-party libraries, fonts, data and fixtures retain their respective licenses and notices. [Project license](LICENSE) · [Source code](https://github.com/utrost/RustReader)

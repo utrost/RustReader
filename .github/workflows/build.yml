@@ -48,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir dist
-          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" README.md docs packaging/rustreader.desktop packaging/icons/rustreader.svg packaging/notices
+          tar -czf dist/RustReader-linux-x86_64.tar.gz -C target/release rustreader libpdfium.so pdfium-notices -C "$GITHUB_WORKSPACE" LICENSE README.md docs packaging/rustreader.desktop packaging/icons/rustreader.svg packaging/notices
       - name: Package Windows
         if: runner.os == 'Windows'
         run: |
@@ -61,7 +61,7 @@ jobs:
               throw "$binary depends on a separately installed Visual C++ runtime"
             }
           }
-          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
+          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,LICENSE,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:

@@ -31,23 +31,6 @@ final class FixedDocument implements Closeable {
       this.height = source.height * (crop[3] - crop[1]);
     }
 
-    static PageImage[] cropped(PageImage[] original, float padding) {
-      PageImage[] result = original.clone();
-      for (int i = 0; i < result.length; i++) {
-        Bitmap src = original[i].bitmap;
-        if (src == null) continue;
-        float scale = Math.min(1f, 384f / Math.max(src.getWidth(), src.getHeight()));
-        int w = Math.max(1, Math.round(src.getWidth() * scale)),
-            h = Math.max(1, Math.round(src.getHeight() * scale));
-        Bitmap sample = Bitmap.createScaledBitmap(src, w, h, true);
-        int[] pixels = new int[w * h];
-        sample.getPixels(pixels, 0, w, 0, 0, w, h);
-        if (sample != src) sample.recycle();
-        result[i] = new PageImage(original[i], Native.contentBounds(w, h, pixels, padding));
-      }
-      return result;
-    }
-
     PageImage(Bitmap bitmap, float width, float height) {
       this.crop = null;
       this.bitmap = bitmap;
@@ -56,21 +39,63 @@ final class FixedDocument implements Closeable {
     }
   }
 
+  // Keep only normalized bounds after the page bitmap leaves the render cache.
+  private final android.util.SparseArray<float[]> margins = new android.util.SparseArray<>();
+
+  PageImage[] cropped(int first, PageImage[] original, float padding) {
+    for (int i = 0; i < original.length; i++) {
+      int page = first + i;
+      Bitmap src = original[i].bitmap;
+      if (src == null || margins.get(page) != null) continue;
+      float scale = Math.min(1f, 384f / Math.max(src.getWidth(), src.getHeight()));
+      int w = Math.max(1, Math.round(src.getWidth() * scale)),
+          h = Math.max(1, Math.round(src.getHeight() * scale));
+      Bitmap sample = Bitmap.createScaledBitmap(src, w, h, true);
+      int[] pixels = new int[w * h];
+      sample.getPixels(pixels, 0, w, 0, 0, w, h);
+      if (sample != src) sample.recycle();
+      margins.put(page, Native.contentBounds(w, h, pixels));
+    }
+    PageImage[] result = original.clone();
+    for (int i = 0; i < result.length; i++) {
+      int page = first + i;
+      float[] bounds = margins.get(page);
+      if (bounds != null && original[i].bitmap != null) {
+        result[i] =
+            new PageImage(
+                original[i],
+                Native.readingBounds(
+                    bounds, columnWidth(page, page - 1), columnWidth(page, page + 1), padding));
+      }
+    }
+    return result;
+  }
+
+  private float columnWidth(int page, int neighbor) {
+    float[] b = margins.get(neighbor);
+    return pdf != null
+            && b != null
+            && Objects.equals(dimensions.get(page), dimensions.get(neighbor))
+        ? b[2] - b[0]
+        : 0f;
+  }
+
   private final Map<Integer, PageImage> visible = new HashMap<>();
   private final Map<Integer, Size> dimensions = new HashMap<>();
   final int count;
   String name;
   JSONArray fields;
   boolean deferredFields;
-  final String identity;
+  final String identity, node;
 
   FixedDocument(Context context, Uri uri) throws Exception {
     cacheRoot = context.getCacheDir();
     name = DocumentAccess.name(context, uri);
     String kind = DocumentAccess.kind(context, uri, name);
     JSONArray metadata = new JSONArray();
-    try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri, false)) {
+    try (ParcelFileDescriptor fd = DocumentAccess.open(context, uri)) {
       identity = DocumentAccess.positionKey(context, uri, fd);
+      node = DocumentAccess.node(fd);
       if ("pdf".equals(kind)) {
         ParcelFileDescriptor owned = ParcelFileDescriptor.dup(fd.getFileDescriptor());
         try {
@@ -83,19 +108,9 @@ final class FixedDocument implements Closeable {
         revision = PdfResume.revision(context, fd, identity);
         textDescriptor = ParcelFileDescriptor.dup(fd.getFileDescriptor());
       } else {
-        // Some document providers grant reads on the descriptor but block
-        // reopening /proc/self/fd for the path-based archive decoder.
-        boolean zip = "cbz".equals(kind);
-        try {
-          comic = Native.openComic(fd.getFd(), zip, context.getCacheDir().getAbsolutePath());
-        } catch (IOException first) {
-          if (zip
-              || (!first.getMessage().contains("denied") && !first.getMessage().contains("open")))
-            throw first;
-          try (ParcelFileDescriptor cached = DocumentAccess.open(context, uri, true)) {
-            comic = Native.openComic(cached.getFd(), zip, context.getCacheDir().getAbsolutePath());
-          }
-        }
+        comic =
+            Native.openComic(
+                fd.getFd(), "cbz".equals(kind), context.getCacheDir().getAbsolutePath());
         JSONObject info = new JSONObject(Native.comicInfo(comic, false));
         deferredFields = info.optBoolean("pending");
         count = info.getInt("count");

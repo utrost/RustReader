@@ -25,7 +25,7 @@ final class MetadataEditor {
       java.util.function.BiConsumer<Uri, String> renamed) {
     worker.execute(
         () -> {
-          try (ParcelFileDescriptor fd = DocumentAccess.open(activity, source, false)) {
+          try (ParcelFileDescriptor fd = DocumentAccess.open(activity, source)) {
             JSONObject draft = new JSONObject(Native.editableFields(fd.getFd(), pdf));
             JSONObject metadata = draft.getJSONObject("metadata");
             String old = metadata.toString();
@@ -274,11 +274,9 @@ final class MetadataEditor {
                             DocumentAccess.readableHandle(activity, updated) != null
                                 ? DocumentAccess.name(activity, updated)
                                 : name;
+                        String node = DocumentAccess.node(activity, updated);
                         boolean mapped =
-                            Positions.aliases(activity, updated.toString())
-                                .edit()
-                                .putString(updated.toString(), identity)
-                                .commit();
+                            DocumentAccess.bindEdited(activity, updated, identity, node);
                         boolean detached =
                             updated.equals(source)
                                 || Positions.aliases(activity, source.toString())
@@ -288,6 +286,8 @@ final class MetadataEditor {
                                     .commit();
                         activity.runOnUiThread(
                             () -> {
+                              RecentBooks.renamed(
+                                  activity, source, updated, identity, actual, node);
                               renamed.accept(updated, actual);
                               dialog.dismiss();
                               if (!durable) {
@@ -346,6 +346,10 @@ final class MetadataEditor {
                               () -> {
                                 try {
                                   DocumentReplacement.save(activity, source, pdf, old, changed);
+                                  String node = DocumentAccess.node(activity, source);
+                                  DocumentAccess.bindEdited(activity, source, identity, node);
+                                  RecentBooks.renamed(
+                                      activity, source, source, identity, currentName, node);
                                   activity.runOnUiThread(
                                       () -> {
                                         dialog.dismiss();
@@ -389,8 +393,7 @@ final class MetadataEditor {
                           : name.substring(0, name.lastIndexOf('.')),
                       source,
                       file -> {
-                        try (ParcelFileDescriptor fd =
-                            DocumentAccess.open(activity, source, false)) {
+                        try (ParcelFileDescriptor fd = DocumentAccess.open(activity, source)) {
                           Native.saveEditedBook(
                               fd.getFd(), pdf, old, changed, file.getAbsolutePath());
                           return pdf ? "pdf" : "epub";
