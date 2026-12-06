@@ -495,6 +495,7 @@ impl Editor {
                                 FilenameOrder::TitleAuthor,
                                 FilenameOrder::AuthorTitle,
                                 FilenameOrder::Title,
+                                FilenameOrder::FamilyNameTitle,
                             ] {
                                 ui.selectable_value(&mut order, format, format.label());
                             }

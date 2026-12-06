@@ -61,6 +61,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_metadataFilename(
             0 => editing::FilenameOrder::TitleAuthor,
             1 => editing::FilenameOrder::AuthorTitle,
             2 => editing::FilenameOrder::Title,
+            3 => editing::FilenameOrder::FamilyNameTitle,
             _ => return Err("Unknown filename format.".into()),
         };
         let Ok(name) = editing::filename_with_isbn(

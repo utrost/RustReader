@@ -221,6 +221,7 @@ pub enum FilenameOrder {
     TitleAuthor,
     AuthorTitle,
     Title,
+    FamilyNameTitle,
 }
 impl FilenameOrder {
     pub fn label(self) -> &'static str {
@@ -228,6 +229,7 @@ impl FilenameOrder {
             Self::TitleAuthor => "Title - Author (Year)",
             Self::AuthorTitle => "Author - Title (Year)",
             Self::Title => "Title (Year)",
+            Self::FamilyNameTitle => "Last name, First name - Title (Year)",
         }
     }
 }
@@ -247,6 +249,35 @@ pub fn filename_with_isbn(
     }
     let author = v[AUTHOR].trim();
     let name = match order {
+        FilenameOrder::FamilyNameTitle if !author.is_empty() => {
+            let sorted = author
+                .split(';')
+                .map(|person| {
+                    let person = person.trim();
+                    if person.contains(',') {
+                        return person.to_owned();
+                    }
+                    let words: Vec<_> = person.split_whitespace().collect();
+                    let mut split = words.len().saturating_sub(1);
+                    while split > 1
+                        && [
+                            "von", "van", "de", "der", "den", "del", "da", "zu", "le", "la", "di",
+                            "du",
+                        ]
+                        .contains(&words[split - 1].to_lowercase().as_str())
+                    {
+                        split -= 1;
+                    }
+                    if split == 0 {
+                        person.to_owned()
+                    } else {
+                        format!("{}, {}", words[split..].join(" "), words[..split].join(" "))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("{sorted} - {title}")
+        }
         FilenameOrder::TitleAuthor if !author.is_empty() => format!("{title} - {author}"),
         FilenameOrder::AuthorTitle if !author.is_empty() => format!("{author} - {title}"),
         _ => title.into(),
@@ -768,6 +799,22 @@ mod date_tests {
         draft = old.clone();
         draft.values[AUTHOR] = "Other author".into();
         assert_eq!(draft.checked(&old, true).unwrap().creators, old.creators);
+    }
+
+    #[test]
+    fn surname_first_keeps_name_particles_and_existing_sort_names() {
+        let v = [
+            "A Book",
+            "Ursula K. Le Guin; Ludwig van Beethoven; Montell, Amanda; Cher",
+            "2019",
+            "",
+            "",
+        ]
+        .map(str::to_string);
+        assert_eq!(
+            filename(&v, "epub", FilenameOrder::FamilyNameTitle).unwrap(),
+            "Le Guin, Ursula K.; van Beethoven, Ludwig; Montell, Amanda; Cher - A Book (2019).epub"
+        );
     }
 
     #[test]

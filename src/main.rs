@@ -1123,7 +1123,7 @@ impl eframe::App for App {
                             }
                             pick_book |= button.clicked();
                             if ui.button("Open from Nextcloud…").clicked() {
-                                self.cloud.open = true;
+                                self.cloud.browse(false);
                             }
                         }
                         if let Some(r) = &mut self.reader {
@@ -1285,7 +1285,11 @@ impl eframe::App for App {
                             }
                             ui.menu_button("More", |ui| {
                                 if ui.button("Open from Nextcloud…").clicked() {
-                                    self.cloud.open = true;
+                                    self.cloud.browse(false);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Sync changes to Nextcloud…").clicked() {
+                                    self.cloud.browse(true);
                                     ui.close_menu();
                                 }
                                 if ui.button("Open book…").clicked() {

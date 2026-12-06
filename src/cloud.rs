@@ -39,6 +39,8 @@ struct Settings {
 }
 #[derive(Deserialize, Serialize)]
 struct CopyRecord {
+    #[serde(default)]
+    source: Option<PathBuf>,
     path: PathBuf,
     etag: String,
     digest: String,
@@ -62,6 +64,132 @@ fn download(
         })
     })
 }
+fn record_path(records: &Path, user: &str, entry: &Entry, dest: &Path) -> PathBuf {
+    let key = |href: &str| {
+        records.join(format!(
+            "{:x}",
+            Sha256::digest(format!("{}\0{}\0{}", user, href, dest.display()))
+        ))
+    };
+    // Servers can percent-encode a filename differently in a later listing.
+    let folder = entry.href.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let stable = key(&format!("v2\0{folder}\0{}", entry.name));
+    let legacy = key(&entry.href);
+    if !stable.exists() && legacy.exists() {
+        legacy
+    } else {
+        stable
+    }
+}
+
+struct Upload {
+    entry: Entry,
+    record: PathBuf,
+    copy: CopyRecord,
+    local: PathBuf,
+    rename: bool,
+    destination: PathBuf,
+    user: String,
+}
+
+impl Upload {
+    fn prepare(settings: &Settings, entry: Entry) -> Result<Self> {
+        let dest = settings.destination.canonicalize().map_err(err)?;
+        let record = record_path(&directory()?, &settings.user, &entry, &dest);
+        let copy: CopyRecord = serde_json::from_slice(
+            &fs::read(&record)
+                .map_err(|_| "Download this book to this folder before syncing changes.")?,
+        )
+        .map_err(err)?;
+        if copy.etag.is_empty() || copy.etag != entry.etag {
+            return Err("The remote revision differs from the downloaded copy. Download and review it before syncing.".into());
+        }
+        let local = copy.source.clone().unwrap_or_else(|| copy.path.clone());
+        Ok(Self {
+            entry,
+            record,
+            copy,
+            local,
+            rename: false,
+            destination: dest,
+            user: settings.user.clone(),
+        })
+    }
+
+    fn send(self, account: &Account) -> Result<String> {
+        let mut snapshot = tempfile::tempfile().map_err(err)?;
+        let (size, digest) = reader_cloud::transfer(
+            &mut File::open(&self.local).map_err(err)?,
+            &mut snapshot,
+            |_| true,
+        )?;
+        if size == 0 {
+            return Err("The selected file is empty.".into());
+        }
+        let local_name = self
+            .local
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid local filename.")?;
+        let rename = self.rename && local_name != self.entry.name;
+        let changed = digest != self.copy.digest;
+        let local_path = if self.local.parent() == Some(&self.destination) {
+            &self.local
+        } else {
+            &self.copy.path
+        };
+        let mut copy = CopyRecord {
+            source: Some(self.local.clone()),
+            path: local_path.clone(),
+            etag: self.copy.etag,
+            digest,
+        };
+        let mut entry = self.entry;
+        if changed {
+            use std::io::Seek;
+            snapshot.rewind().map_err(err)?;
+            entry.etag = account.upload(&entry.href, &copy.etag, &snapshot)?;
+            copy.etag = entry.etag.clone();
+            save(&self.record, &copy)
+                .map_err(|e| format!("Uploaded, but could not save the new revision: {e}"))?;
+            copy.etag = account
+                .verified_revision(&entry, &copy.digest)
+                .map_err(|e| format!("Uploaded under the original name. {e}"))?;
+            save(&self.record, &copy)?;
+        }
+        if rename {
+            let moved = account
+                .rename(&entry.href, &copy.etag, local_name)
+                .map_err(|e| {
+                    if changed {
+                        format!("Edits uploaded under the original name. {e}")
+                    } else {
+                        e
+                    }
+                })?;
+            let records = self.record.parent().ok_or("Missing sync directory")?;
+            let new_record = record_path(records, &self.user, &moved, &self.destination);
+            copy.etag = moved.etag.clone();
+            save(&new_record, &copy).map_err(|e| {
+                format!("Renamed on Nextcloud, but could not store the new location: {e}")
+            })?;
+            if self.record != new_record {
+                fs::remove_file(&self.record).map_err(err)?;
+            }
+            copy.etag = account
+                .verified_revision(&moved, &copy.digest)
+                .map_err(|e| format!("Renamed to {local_name}. {e}"))?;
+            save(&new_record, &copy)?;
+            return Ok(format!("Synced as {local_name} on Nextcloud."));
+        }
+        if changed {
+            Ok(format!("Synced {} to Nextcloud.", entry.name))
+        } else {
+            save(&self.record, &copy)?;
+            Ok("The local and downloaded copies already match.".into())
+        }
+    }
+}
 fn download_to(
     records: &Path,
     settings: &Settings,
@@ -70,16 +198,7 @@ fn download_to(
     fetch: impl FnOnce(&mut NamedTempFile) -> Result<String>,
 ) -> Result<PathBuf> {
     let dest = settings.destination.canonicalize().map_err(err)?;
-    let key = format!(
-        "{:x}",
-        Sha256::digest(format!(
-            "{}\0{}\0{}",
-            settings.user,
-            entry.href,
-            dest.display()
-        ))
-    );
-    let record = records.join(key);
+    let record = record_path(records, &settings.user, entry, &dest);
     let active = || !progress.cancelled.load(Ordering::Relaxed);
     if let Some(copy) = fs::read(&record)
         .ok()
@@ -130,6 +249,7 @@ fn download_to(
                 save(
                     &record,
                     &CopyRecord {
+                        source: None,
                         path: path.clone(),
                         etag: entry.etag.clone(),
                         digest,
@@ -147,11 +267,15 @@ type Listing = (Arc<Account>, Vec<String>, Vec<Entry>);
 enum Update {
     Folder(Listing),
     Book(PathBuf),
+    Uploaded(String, Option<Vec<Entry>>),
 }
 #[derive(Default)]
 pub struct Browser {
     pub open: bool,
     loaded: bool,
+    syncing: bool,
+    uploading: bool,
+    pending: Option<Upload>,
     settings: Settings,
     password: String,
     folder: Option<Listing>,
@@ -161,6 +285,12 @@ pub struct Browser {
     transferring: bool,
 }
 impl Browser {
+    pub fn browse(&mut self, sync: bool) {
+        self.open = true;
+        self.syncing = sync;
+        self.pending = None;
+        self.error.clear();
+    }
     fn start(
         &mut self,
         ctx: &egui::Context,
@@ -239,8 +369,15 @@ impl Browser {
             Err(_) => None,
         }) {
             self.job = None;
+            self.uploading = false;
             match result {
                 Ok(Update::Folder(list)) => self.folder = Some(list),
+                Ok(Update::Uploaded(message, entries)) => {
+                    self.error = message;
+                    if let (Some((_, _, current)), Some(updated)) = (&mut self.folder, entries) {
+                        *current = updated;
+                    }
+                }
                 Ok(Update::Book(path)) => {
                     self.open = false;
                     return Some(path);
@@ -251,7 +388,11 @@ impl Browser {
         let mut close = false;
         let modal = egui::Modal::new("nextcloud".into()).show(ctx, |ui| {
             ui.set_width(410_f32.min(ctx.screen_rect().width() * 0.8));
-            ui.heading("Open from Nextcloud");
+            ui.heading(if self.syncing {
+                "Sync changes to Nextcloud"
+            } else {
+                "Open from Nextcloud"
+            });
             if self.job.is_some() {
                 ui.spinner();
                 if self.transferring {
@@ -259,13 +400,82 @@ impl Browser {
                         "Downloading · {} KiB",
                         self.progress.bytes.load(Ordering::Relaxed) / 1024
                     ));
+                } else if self.syncing && self.folder.is_some() && self.uploading {
+                    ui.label("Uploading edited book…");
                 } else {
                     ui.label("Reading folder…");
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            } else if let Some(upload) = &mut self.pending {
+                ui.label(format!("Local file: {}", upload.local.display()));
+                ui.label(format!("Replace remote file: {}", upload.entry.href));
+                if ui.button("Choose edited file…").clicked() {
+                    let ext = upload
+                        .entry
+                        .name
+                        .rsplit_once('.')
+                        .map(|(_, e)| e)
+                        .unwrap_or("");
+                    let filter = format!("*.{ext}");
+                    if let Some(path) = tinyfiledialogs::open_file_dialog(
+                        "Choose edited book",
+                        &upload.local.to_string_lossy(),
+                        Some((&[&filter], "Book")),
+                    ) {
+                        let path = PathBuf::from(path);
+                        if path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+                        {
+                            upload.local = path;
+                            self.error.clear();
+                        } else {
+                            self.error = "Choose the same file format as the remote book.".into();
+                        }
+                    }
+                }
+                if let Some(name) = upload
+                    .local
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| *s != upload.entry.name)
+                {
+                    ui.checkbox(
+                        &mut upload.rename,
+                        format!("Also rename on Nextcloud to {name}"),
+                    );
+                } else {
+                    upload.rename = false;
+                }
+                if ui.button("Sync now").clicked() {
+                    let (account, parents, _) = self.folder.as_ref().unwrap();
+                    let folder = parents.last().unwrap().clone();
+                    let account = account.clone();
+                    let upload = self.pending.take().unwrap();
+                    self.uploading = true;
+                    self.start(ctx, false, move |_| {
+                        let message = upload.send(&account)?;
+                        match account.list(&folder) {
+                            Ok(entries) => Ok(Update::Uploaded(message, Some(entries))),
+                            Err(err) => Ok(Update::Uploaded(
+                                format!("{message} Folder refresh failed: {err}"),
+                                None,
+                            )),
+                        }
+                    });
+                } else if ui.button("Back to folder").clicked() {
+                    self.pending = None;
+                }
             } else if let Some((account, parents, entries)) = &self.folder {
                 let mut next = None;
                 let mut selected = None;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.syncing, false, "Open a book");
+                    ui.selectable_value(&mut self.syncing, true, "Sync local changes");
+                });
+                if self.syncing {
+                    ui.label("Choose the remote book to update.");
+                }
                 ui.label(parents.last().unwrap());
                 if parents.len() > 1 && ui.button("Parent folder").clicked() {
                     next = Some(parents[..parents.len() - 1].to_vec());
@@ -308,6 +518,16 @@ impl Browser {
                         Ok(Update::Folder((account, path, data)))
                     });
                 } else if let Some(entry) = selected {
+                    if self.syncing {
+                        match Upload::prepare(&self.settings, entry) {
+                            Ok(upload) => {
+                                self.pending = Some(upload);
+                                self.error.clear();
+                            }
+                            Err(e) => self.error = e,
+                        }
+                        return;
+                    }
                     let settings = self.settings.clone();
                     self.start(ctx, true, move |p| {
                         download(&account, &settings, &entry, &p).map(Update::Book)
@@ -346,6 +566,9 @@ impl Browser {
             if !self.error.is_empty() {
                 ui.label(&self.error);
             }
+            if self.uploading {
+                return;
+            }
             close = ui
                 .button(if self.job.is_some() {
                     "Cancel"
@@ -354,7 +577,8 @@ impl Browser {
                 })
                 .clicked();
         });
-        if close || modal.should_close() {
+        if !self.uploading && (close || modal.should_close()) {
+            self.pending = None;
             self.progress.cancelled.store(true, Ordering::Relaxed);
             self.job = None;
             self.password.clear();
@@ -368,6 +592,32 @@ impl Browser {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn synced_record_matches_relisted_filename_and_recognizes_old_downloads() {
+        let records = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let dir = records.path();
+        let dest = downloads.path();
+        let mut entry = Entry {
+            href: "https://example.test/books/M%C3%BCller,%20Anna.pdf".into(),
+            name: "Müller, Anna.pdf".into(),
+            folder: false,
+            etag: "".into(),
+            bytes: None,
+        };
+        let moved = record_path(dir, "reader", &entry, dest);
+        fs::write(&moved, b"new").unwrap();
+        entry.href = "https://example.test/books/M%c3%bcller%2c%20Anna.pdf".into();
+        assert_eq!(record_path(dir, "reader", &entry, dest), moved);
+        fs::remove_file(moved).unwrap();
+        let old = dir.join(format!(
+            "{:x}",
+            Sha256::digest(format!("reader\0{}\0{}", entry.href, dest.display()))
+        ));
+        fs::write(&old, b"old").unwrap();
+        assert_eq!(record_path(dir, "reader", &entry, dest), old);
+    }
+
     #[test]
     fn keeps_edited_copies_and_reuses_only_verified_downloads() {
         let records = tempfile::tempdir().unwrap();
