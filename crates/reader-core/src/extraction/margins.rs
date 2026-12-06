@@ -51,6 +51,22 @@ pub fn detect(w: usize, h: usize, pixel: impl Fn(usize, usize) -> [u8; 3]) -> [f
         (y1 as f32 / h as f32 + pad).clamp(0.75, 1.),
     ]
 }
+/// Keep the width of sparse PDF pages close to the printed column on adjacent
+/// sheets. A reference can only expand the current detected content rectangle.
+pub fn reading_bounds(mut bounds: [f32; 4], adjacent_widths: [f32; 2], padding: f32) -> [f32; 4] {
+    // A full-width illustration or blank sheet is not a text-column reference.
+    let reference = adjacent_widths
+        .into_iter()
+        .filter(|&w| w > 0. && w < 0.98)
+        .reduce(f32::min)
+        .unwrap_or(0.);
+    if reference > bounds[2] - bounds[0] {
+        let center = (bounds[0] + bounds[2]) * 0.5;
+        bounds[0] = (center - reference * 0.5).clamp(0., 1. - reference);
+        bounds[2] = bounds[0] + reference;
+    }
+    adjust(bounds, padding)
+}
 pub fn adjust([l, t, r, b]: [f32; 4], padding: f32) -> [f32; 4] {
     let p = padding.clamp(-0.1, 0.25);
     [
@@ -64,6 +80,19 @@ pub fn adjust([l, t, r, b]: [f32; 4], padding: f32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_pdf_pages_use_adjacent_column_width_without_clipping_wider_material() {
+        let short = [0.20, 0.12, 0.71, 0.78];
+        let wider = reading_bounds(short, [0.81, 0.99], 0.);
+        assert!((wider[2] - wider[0] - 0.81).abs() < 0.0001);
+        assert!(wider[0] <= short[0] && wider[2] >= short[2]);
+        assert_eq!([wider[1], wider[3]], [short[1], short[3]]);
+        assert_eq!(reading_bounds(FULL, [0.75, 0.74], 0.), FULL);
+        assert_eq!(reading_bounds(short, [0., 1.], 0.), short);
+        let at_edge = reading_bounds([0., 0., 0.6, 1.], [0.8, 0.], 0.);
+        assert_eq!(at_edge, [0., 0., 0.8, 1.]);
+    }
+
     #[test]
     fn retains_caption_and_full_bleed() {
         let bounds = detect(100, 100, |x, y| {

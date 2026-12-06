@@ -13,6 +13,7 @@ javac --release 8 -classpath "$sdk:$work/ocr.jar" -d "$work/classes" app/src/mai
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 26 --lib "$sdk" --output "$work/dex" "$work/classes.jar" "$work/ocr.jar"
 mkdir -p "$work/assets/notices"
+cp ../LICENSE "$work/assets/notices/RustReader-AGPL-3.0.txt"
 cp notices/*.txt ../packaging/notices/*.txt "$work/assets/notices/"
 cp -R ../packaging/notices/libjpeg-turbo "$work/assets/notices/"
 cp -R app/build/native-libs/. "$work/lib/"

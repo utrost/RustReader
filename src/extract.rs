@@ -50,6 +50,16 @@ impl Extract {
             self.ocr_pages.clone(),
         ));
     }
+    pub fn pending_work(&self) -> bool {
+        self.active()
+            || self.recognizing()
+            || self.content.is_some()
+            || self.writing.is_some()
+            || self.range_write.is_some()
+            || self.source_change.is_some()
+            || self.export_notice.is_some()
+    }
+
     pub fn recognizing(&self) -> bool {
         self.recognition.running()
     }

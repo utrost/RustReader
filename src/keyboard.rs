@@ -2,7 +2,7 @@ use eframe::egui::{
     self, Color32, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Stroke, Vec2,
 };
 
-pub const HELP: &str = "Tab / Shift+Tab move between controls. Enter or Space activates a control. In a focused scroll area, use arrows or Page Up / Down to scroll. F6 switches between the toolbar and reading. Left / Right or Page Up / Page Down turn pages. F7 opens page text, links and illustrations. F9 hides or shows controls. In PDFs and comics, Ctrl/Cmd+G goes to a page, + / − zoom and Shift+arrows pan. Ctrl/Cmd+O opens a book, Ctrl/Cmd+F finds text, Ctrl/Cmd+Shift+C copies the current Find match, Ctrl/Cmd+Shift+E selects or exports a range, and Alt+Left returns to your previous place.";
+pub const HELP: &str = "Tab / Shift+Tab move between controls. Enter or Space activates a control. In a focused scroll area, use arrows or Page Up / Down to scroll. F6 switches between the toolbar and reading. Left / Right or Page Up / Page Down turn pages. F7 opens page text, links and illustrations. F9 hides or shows controls. In PDFs and comics, Ctrl/Cmd+G goes to a page, + / − zoom and Shift+arrows pan. Ctrl/Cmd+O opens a book in a tab. Ctrl+Tab and Ctrl+Shift+Tab switch books. Ctrl/Cmd+W closes the current tab. In a book, Ctrl/Cmd+F finds text, Ctrl/Cmd+Shift+C copies the current Find match, Ctrl/Cmd+Shift+E selects or exports a range, and Alt+Left returns to your previous place.";
 pub const POINTER_HELP: &str = "F8 enables a keyboard pointer for any part of the window. Arrows move it, Shift moves precisely and Ctrl moves faster. Space clicks. Enter starts or ends a drag. Page Up / Down scroll the area under the pointer. Esc or F8 leaves pointer mode.";
 
 pub fn focus_ring(ctx: &egui::Context) {

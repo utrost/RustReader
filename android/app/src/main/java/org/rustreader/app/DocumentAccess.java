@@ -26,6 +26,34 @@ final class DocumentAccess {
   }
 
   // Files and the picker can grant distinct URIs for the same local file.
+  static String node(ParcelFileDescriptor fd) {
+    if (fd == null) return "";
+    try {
+      android.system.StructStat st = Os.fstat(fd.getFileDescriptor());
+      if (OsConstants.S_ISREG(st.st_mode) && st.st_nlink != 0 && st.st_ino != 0)
+        return st.st_dev + ":" + st.st_ino;
+    } catch (ErrnoException ignored) {
+    }
+    return "";
+  }
+
+  static String node(Context context, Uri uri) {
+    try (ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+      return node(fd);
+    } catch (IOException | SecurityException unavailable) {
+      return "";
+    }
+  }
+
+  static boolean bindEdited(Context context, Uri uri, String identity, String node) {
+    String handle = uri.toString();
+    return Positions.aliases(context, handle)
+        .edit()
+        .putString(handle, identity)
+        .putString("node:" + handle, node.isEmpty() ? null : node)
+        .commit();
+  }
+
   // Keep the URI as the permission handle; alias only regular, linked files.
   static synchronized String positionKey(Context context, Uri uri, ParcelFileDescriptor fd) {
     String handle = uri.toString();
@@ -35,9 +63,16 @@ final class DocumentAccess {
       android.system.StructStat st = Os.fstat(fd.getFileDescriptor());
       if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink == 0 || st.st_ino == 0) return known;
       String file = "local:" + st.st_dev + ":" + st.st_ino + ":" + st.st_size + ":" + st.st_mtime;
+      String node = st.st_dev + ":" + st.st_ino;
+      String previous = Positions.aliases(context, handle).getString("node:" + handle, node);
+      if (!previous.equals(node)) known = "reused:" + java.util.UUID.randomUUID();
       String key = Positions.alias(context, file, known);
       Positions.aliases(context, file).edit().putString(file, key).apply();
-      Positions.aliases(context, handle).edit().putString(handle, key).apply();
+      Positions.aliases(context, handle)
+          .edit()
+          .putString(handle, key)
+          .putString("node:" + handle, node)
+          .apply();
       return key;
     } catch (ErrnoException e) {
       return known;
@@ -192,19 +227,16 @@ final class DocumentAccess {
     return "epub";
   }
 
-  static ParcelFileDescriptor open(Context context, Uri uri, boolean requireCopy)
-      throws IOException {
+  static ParcelFileDescriptor open(Context context, Uri uri) throws IOException {
     ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(uri, "r");
     if (descriptor == null) throw new IOException("Provider returned no file descriptor");
-    if (!requireCopy) {
-      try {
-        Os.lseek(descriptor.getFileDescriptor(), 0, OsConstants.SEEK_SET);
-        return descriptor;
-      } catch (ErrnoException e) {
-        if (e.errno != OsConstants.ESPIPE) {
-          descriptor.close();
-          throw new IOException(e);
-        }
+    try {
+      Os.lseek(descriptor.getFileDescriptor(), 0, OsConstants.SEEK_SET);
+      return descriptor;
+    } catch (ErrnoException e) {
+      if (e.errno != OsConstants.ESPIPE) {
+        descriptor.close();
+        throw new IOException(e);
       }
     }
     try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {

@@ -92,7 +92,7 @@ final class FileExport {
         worker,
         name(filename, "metadata"),
         target -> {
-          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri, false)) {
+          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri)) {
             File library = new File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so");
             Native.writeMetadata(
                 fd.getFd(), pdf, filename, library.getAbsolutePath(), target.getAbsolutePath());

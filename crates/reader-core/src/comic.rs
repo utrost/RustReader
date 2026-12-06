@@ -1,22 +1,11 @@
-// The bundled UnRAR C++ decoder calls the Windows registry and CryptoAPI.
-// Link these when reader-core is used independently of the desktop windowing crate.
-#[cfg(windows)]
-#[link(name = "advapi32")]
-extern "system" {}
-
 use super::{Fields, Result};
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
-use unrar::Archive;
+use rars::{Archive, ArchiveMemberDetail, ArchiveReader};
+use std::{fs::File, io::Read, path::Path, sync::Mutex};
 use zip::ZipArchive;
 
 enum Source {
     Zip(Mutex<ZipArchive<File>>),
-    Rar(PathBuf),
+    Rar(std::sync::Arc<Archive>),
     Solid(crate::solid::Solid),
 }
 
@@ -59,7 +48,14 @@ impl Comic {
     }
 
     pub fn from_rar_cached(path: &Path, cache: Option<&Path>) -> Result<Self> {
-        Self::index(Source::Rar(path.to_owned()), cache)
+        Self::from_rar_file(File::open(path).map_err(error)?, cache)
+    }
+
+    pub fn from_rar_file(file: File, cache: Option<&Path>) -> Result<Self> {
+        let archive =
+            ArchiveReader::read_reader_with_options(file, crate::solid::options(96 << 20))
+                .map_err(error)?;
+        Self::index(Source::Rar(std::sync::Arc::new(archive)), cache)
     }
 
     fn index(mut source: Source, cache: Option<&Path>) -> Result<Self> {
@@ -91,23 +87,35 @@ impl Comic {
                     visit(i, name);
                 }
             }
-            Source::Rar(path) => {
-                let archive = Archive::new(path.as_path())
-                    .open_for_listing()
-                    .map_err(error)?;
-                let solid = archive.is_solid();
+            Source::Rar(archive) => {
+                let mut solid = false;
                 let mut members = Vec::new();
-                for (i, entry) in archive.enumerate() {
-                    let entry = entry.map_err(error)?;
-                    if solid {
-                        members.push((entry.file_crc, entry.unpacked_size));
-                    }
-                    if entry.is_file() {
-                        visit(i, &entry.filename.to_string_lossy())
+                let encoding = archive.detect_legacy_name_encoding();
+                for (i, entry) in archive.members().enumerate() {
+                    let crc = match entry.detail {
+                        ArchiveMemberDetail::Rar15To40 { crc32, .. } => crc32,
+                        ArchiveMemberDetail::Rar50Plus { crc32, .. } => crc32.unwrap_or(0),
+                        _ => 0,
+                    };
+                    members.push((crc, entry.meta.unpacked_size));
+                    solid |= entry.is_solid();
+                    if !entry.meta.is_directory && !entry.meta.is_redirection {
+                        let name = entry.decoded_name(encoding).map_err(error)?;
+                        visit(i, &String::from_utf8_lossy(&name));
                     }
                 }
                 if solid {
-                    source = Source::Solid(crate::solid::Solid::new(path, cache, members)?);
+                    let mut indices: Vec<_> = pages.iter().map(|(_, i)| *i).collect();
+                    if let Some(i) = info {
+                        indices.push(i);
+                    }
+                    indices.sort_unstable();
+                    source = Source::Solid(crate::solid::Solid::new(
+                        archive.clone(),
+                        cache,
+                        members,
+                        indices,
+                    ));
                 }
             }
             Source::Solid(_) => unreachable!("solid reader is created after indexing"),
@@ -188,23 +196,7 @@ impl Comic {
                 Ok(bytes)
             }
             Source::Solid(solid) => solid.entry(index, limit, false),
-            Source::Rar(path) => {
-                let mut archive = Archive::new(path).open_for_processing().map_err(error)?;
-                for i in 0..=index {
-                    let header = archive
-                        .read_header()
-                        .map_err(error)?
-                        .ok_or("Missing comic archive entry")?;
-                    if i == index {
-                        if header.entry().unpacked_size > limit {
-                            return Err(large.into());
-                        }
-                        return header.read().map(|(bytes, _)| bytes).map_err(error);
-                    }
-                    archive = header.skip().map_err(error)?;
-                }
-                Err("Missing comic archive entry".into())
-            }
+            Source::Rar(archive) => crate::solid::member(archive, index, limit),
         }
     }
     pub fn page_bytes(&self, page: usize) -> Result<Vec<u8>> {

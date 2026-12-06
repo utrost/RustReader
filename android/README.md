@@ -1,12 +1,14 @@
 # RustReader for Android
 
+**More → Recent books…** reopens one of the ten most recently used books on this device. The metadata editor updates the entry after a rename. If a provider moves a document or its permission expires, choose the file again in Android’s picker.
+
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
-## Android 0.7.0
+## Android 0.8.0
 
 Install the signed APK and open a book from Files. Choose **RustReader → Always** for EPUB and PDF separately. For testing on a BOOX Go 10.3 or an 11-inch tablet, follow the [device check](../docs/android-device-check.md).
 
-**View → Fit to content** trims the margins of PDFs and comics. **More → Open from Nextcloud** lets you choose a device folder and browse a personal WebDAV account. **More → Sync changes to Nextcloud** lets you select the original remote book, choose an edited local copy if needed, and optionally rename the remote file to match. Confirm the displayed name to apply the change. A changed server revision or occupied destination is reported. **Look up** is available on selected words. In PDF region extraction, **Copy figure with source** lets you edit the caption. **Navigate → Notes & highlights → Export** can write a new PDF with standard annotations.
+**View → Auto-crop margins** trims the margins of PDFs and comics and fits the result to the screen width. In v0.7.0 the control is called **Fit to content**. Drag to read the rest of a tall page. **Show full page** fits the complete page again. **More → Open from Nextcloud** lets you choose a device folder and browse a personal WebDAV account. **More → Sync changes to Nextcloud** lets you select the original remote book, choose an edited local copy if needed, and optionally rename the remote file to match. Confirm the displayed name to apply the change. A changed server revision or occupied destination is reported. **Look up** is available on selected words. In PDF region extraction, **Copy figure with source** lets you edit the caption. **Navigate → Notes & highlights → Export** can write a new PDF with standard annotations.
 
 ## Reading tools in 0.5.0
 
@@ -73,7 +75,7 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.7.0/RustReader-0.7.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.7.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.8.0/RustReader-0.8.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.8.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
 
 ```sh
 adb install -r /path/to/RustReader-android.apk
@@ -103,6 +105,8 @@ adb shell mkdir -p /sdcard/Android/data/org.rustreader.app/files
 adb push sample.pdf /sdcard/Android/data/org.rustreader.app/files/benchmark.pdf
 adb shell am instrument -w -e file benchmark.pdf org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
 ```
+
+For a short margin check with the benchmark kit, stage `benchmark.pdf`, `benchmark.cbz` or `benchmark.cbr` in the reader’s app-specific files folder. Run `adb shell am instrument -w -e file benchmark.pdf -e mode margin-timing org.rustreader.benchmark/org.rustreader.app.TabletBenchmark` with the matching instrumentation APK installed. The probe times rendering, first crop and cached crop separately for up to three pages. In one Android 12 x86-64 emulator run at a 1080-pixel target width, first-crop times were 1.13–11.36 ms across three synthetic PDF pages, 1.04–1.59 ms across two CBZ pages, and 0.013–0.068 ms across three small CBR pages. Cached crop calls took at most 0.008 ms. These measurements cover the crop calculation after rendering.
 
 The runner resets only the dedicated benchmark document's position. It reports three trials of activity open, jump to page 20, enable pages 20–21, turn to 22–23 and reopen the saved spread. Timings end when the expected page images have been assigned to the view. Report device, storage and cache conditions alongside results. BOOX physical refresh latency needs a separate hardware measurement.
 

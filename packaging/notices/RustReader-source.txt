@@ -1,0 +1,2 @@
+RustReader is licensed under the GNU Affero General Public License, version 3 only.
+Source, build scripts and release tags: https://github.com/utrost/RustReader

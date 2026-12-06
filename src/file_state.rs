@@ -10,7 +10,7 @@ fn path_key(path: &Path) -> String {
     format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
 }
 
-// This fingerprint is used only while editing or following an explicit filename change.
+// Reading history and metadata edits use the same local file fingerprint.
 // It survives a same-directory rename and distinguishes a later occupant of the old path.
 pub fn identity(file: &File) -> io::Result<String> {
     let meta = file.metadata()?;
@@ -69,6 +69,9 @@ fn read_link(dir: &Path, path: &Path) -> Option<Link> {
         .ok()
         .filter(|l| key_ok(&l.state) && key_ok(&l.fallback))
 }
+pub(super) fn accepts(dir: &Path, path: &Path, id: &str) -> bool {
+    read_link(dir, path).is_some_and(|link| link.files.iter().any(|known| known == id))
+}
 pub fn position(dir: &Path, path: &Path) -> PathBuf {
     let key = if let Some(link) = read_link(dir, path) {
         if File::open(path)
@@ -84,7 +87,12 @@ pub fn position(dir: &Path, path: &Path) -> PathBuf {
     };
     dir.join(format!("{key}.json"))
 }
-fn write_link(dir: &Path, path: &Path, files: Vec<String>, state: &str) -> io::Result<()> {
+pub(super) fn write_link(
+    dir: &Path,
+    path: &Path,
+    files: Vec<String>,
+    state: &str,
+) -> io::Result<()> {
     let dest = link_path(dir, path);
     let links = dest.parent().unwrap();
     fs::create_dir_all(links)?;
@@ -114,27 +122,26 @@ pub fn lock(position: &Path) -> io::Result<File> {
         .parent()
         .ok_or_else(|| io::Error::other("Missing reading-state directory"))?;
     fs::create_dir_all(dir)?;
+    lock_file(dir.join("metadata-edits.lock"))
+}
+pub(super) fn lock_file(path: PathBuf) -> io::Result<File> {
     let f = File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join("metadata-edits.lock"))?;
+        .open(path)?;
     f.lock()?;
     Ok(f)
 }
 pub fn update_identity(path: &Path, position: &Path, old: &str, new: &str) -> io::Result<()> {
     let dir = position.parent().unwrap();
-    // Ordinary edits keep the legacy path key and need no routing record.
-    if read_link(dir, path).is_some() {
-        write_link(
-            dir,
-            path,
-            vec![old.into(), new.into()],
-            position.file_stem().unwrap().to_str().unwrap(),
-        )?;
-    }
-    Ok(())
+    write_link(
+        dir,
+        path,
+        vec![old.into(), new.into()],
+        position.file_stem().unwrap().to_str().unwrap(),
+    )
 }
 pub fn rename(source: &Path, destination: &Path, state: &Path, opened: &str) -> io::Result<()> {
     if source.parent() != destination.parent() {
@@ -159,7 +166,11 @@ pub fn rename(source: &Path, destination: &Path, state: &Path, opened: &str) -> 
     // using the same position and annotation files throughout the move.
     write_link(dir, source, vec![id.clone()], key)?;
     write_link(dir, destination, vec![id], key)?;
-    rename_new(source, destination)
+    rename_new(source, destination)?;
+    // The filesystem rename has already succeeded. Opening the new path also
+    // refreshes history if the recent list was temporarily unavailable.
+    let _ = crate::recent::renamed(dir, source, destination, opened);
+    Ok(())
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {

@@ -26,6 +26,7 @@ mod page_actions;
 mod pagination;
 mod passage;
 mod pdf_navigation;
+mod recent;
 mod search;
 mod section_range;
 use reader_core::search_cache;
@@ -47,7 +48,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Position {
     chapter: usize,
@@ -149,6 +150,7 @@ struct ReturnPlace {
 }
 
 struct Reader {
+    recent: Option<recent::Book>,
     dictionary: dictionary::Lookup,
     search_cache: Option<search_cache::SearchCache>,
     metadata_editor: metadata_editor::Editor,
@@ -198,13 +200,40 @@ impl Reader {
     }
 
     fn open(path: &Path) -> reader_core::Result<Self> {
+        Self::open_at(path, None, &[])
+    }
+
+    fn open_at(
+        path: &Path,
+        resume: Option<(&Path, Position, Option<&recent::Book>)>,
+        known: &[recent::Book],
+    ) -> reader_core::Result<Self> {
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         let dirs = ProjectDirs::from("", "RustReader", "RustReader")
             .ok_or("Could not locate application data folder")?;
-        let statefile = file_state::position(&dirs.data_local_dir().join("positions"), &path);
-        let saved: Option<Position> = fs::read(&statefile)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+        let dir = dirs.data_local_dir().join("positions");
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let identity = file_state::identity(&file).ok();
+        if let Some((_, _, Some(expected))) = &resume {
+            if !expected.identifies(identity.as_deref()) {
+                return Err("The file changed while reopening this tab.".into());
+            }
+        }
+        if let Some(id) = &identity {
+            let _ = recent::route(&dir, &path, id, known);
+        }
+        let statefile = file_state::position(&dir, &path);
+        let saved =
+            match resume {
+                Some((expected, pos, _)) if statefile == expected => Some(pos),
+                Some(_) => return Err(
+                    "The file at this location has changed. Open the book at its current location."
+                        .into(),
+                ),
+                None => fs::read(&statefile)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok()),
+            };
         let fresh = saved.is_none();
         let mut pos = saved.unwrap_or_default();
         let extension = path
@@ -214,7 +243,6 @@ impl Reader {
             .to_ascii_lowercase();
         let (doc, search_cache) = match extension.as_str() {
             "epub" | "pdf" => {
-                let file = fs::File::open(&path).map_err(|e| e.to_string())?;
                 let cache = search_cache::SearchCache::from_file(
                     path.as_os_str().as_encoded_bytes(),
                     &file,
@@ -227,13 +255,14 @@ impl Reader {
                 };
                 (doc, cache)
             }
-            "cbr" | "cbz" => (
-                Document::Comic(std::sync::Arc::new(Comic::open_cached(
-                    &path,
-                    Some(dirs.cache_dir()),
-                )?)),
-                None,
-            ),
+            "cbr" | "cbz" => {
+                let comic = if extension == "cbz" {
+                    Comic::from_zip(file)?
+                } else {
+                    Comic::from_rar_file(file, Some(dirs.cache_dir()))?
+                };
+                (Document::Comic(std::sync::Arc::new(comic)), None)
+            }
             _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),
         };
         let title = doc
@@ -263,7 +292,9 @@ impl Reader {
         pos.zoom = pos.zoom.clamp(0.25, 4.);
         let mut extract = extract::Extract::default();
         extract.ocr_pages = reader_core::ocr::Pages::new(search_cache.as_ref());
+        let recent = identity.map(|id| recent::Book::new(&path, &title, id, &statefile));
         let mut r = Self {
+            recent,
             dictionary: Default::default(),
             search_cache,
             find_phrase: None,
@@ -786,12 +817,22 @@ struct Opening {
 }
 impl Opening {
     fn start(path: PathBuf) -> Self {
+        Self::load(path, Reader::open)
+    }
+
+    fn load(
+        path: PathBuf,
+        read: impl FnOnce(&Path) -> reader_core::Result<Reader>
+            + Send
+            + std::panic::UnwindSafe
+            + 'static,
+    ) -> Self {
         let (send, result) = mpsc::channel();
         let context = std::sync::Arc::new(std::sync::OnceLock::<egui::Context>::new());
         let wake = context.clone();
         let file = path.clone();
         std::thread::spawn(move || {
-            let opened = std::panic::catch_unwind(|| Reader::open(&file))
+            let opened = std::panic::catch_unwind(|| read(&file))
                 .unwrap_or_else(|_| Err("The document loader stopped".into()));
             let _ = send.send(opened);
             if let Some(ctx) = wake.get() {
@@ -806,11 +847,98 @@ impl Opening {
     }
 }
 
+// glibc can keep freed decode buffers in worker-thread arenas. Reclaim unused
+// pages after a book unload, off the UI thread, coalescing rapid tab changes.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_unused_heap() {
+    static RECLAIM: std::sync::OnceLock<mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+    let worker = RECLAIM.get_or_init(|| {
+        let (send, recv) = mpsc::sync_channel(1);
+        let _ = std::thread::Builder::new()
+            .name("reader-memory".into())
+            .spawn(move || {
+                unsafe extern "C" {
+                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
+                }
+                while recv.recv().is_ok() {
+                    // Let the renderer retire textures and skip intermediate books in a burst.
+                    while recv.recv_timeout(Duration::from_millis(350)).is_ok() {}
+
+                    // glibc's thread-safe allocator takes a byte count and no pointers.
+                    unsafe {
+                        malloc_trim(0);
+                    }
+                }
+            });
+        send
+    });
+    let _ = worker.try_send(());
+}
+
+struct BookTab {
+    state: PathBuf,
+    title: String,
+    path: PathBuf,
+    recent: Option<recent::Book>,
+    suspended: Option<SuspendedTab>,
+}
+
+// Keep reading state and user-initiated work. Document handles, renderers,
+// page images, textures and text layout belong to the visible Reader.
+struct SuspendedTab {
+    pos: Position,
+    retry_save: bool,
+    back: Vec<ReturnPlace>,
+    selection: Option<Range<usize>>,
+    highlight: Option<Range<usize>>,
+    fixed_selection: Option<bookmarks::Bookmark>,
+    extended: epub_selection::Selection,
+    editor: metadata_editor::Editor,
+    extract: Option<extract::Extract>,
+}
+impl SuspendedTab {
+    fn from_reader(mut reader: Reader) -> Self {
+        reader.save();
+        reader.pos.layout = reader.pages.snapshot(reader.flow.chapter(&reader.chapter));
+        Self {
+            pos: reader.pos,
+            retry_save: reader.save_at.is_some()
+                || reader
+                    .warning
+                    .starts_with("Could not save reading position:"),
+            back: reader.back,
+            selection: reader.selection,
+            highlight: reader.highlight,
+            fixed_selection: reader.fixed.selected,
+            extended: reader.extended,
+            editor: reader.metadata_editor,
+            extract: reader.extract.pending_work().then_some(reader.extract),
+        }
+    }
+
+    fn restore(self, reader: &mut Reader) {
+        reader.back = self.back;
+        reader.selection = self.selection;
+        reader.highlight = self.highlight;
+        reader.fixed.selected = self.fixed_selection;
+        reader.extended = self.extended;
+        reader.metadata_editor = self.editor;
+        if let Some(extract) = self.extract {
+            reader.extract = extract;
+        }
+        if self.retry_save {
+            reader.changed();
+        }
+    }
+}
 #[derive(Default)]
 struct App {
+    tabs: Vec<BookTab>,
+    reveal_tab: bool,
+    recent_books: Option<Vec<recent::Book>>,
     cloud: cloud::Browser,
     opening: Option<Opening>,
-    queued: Option<PathBuf>,
+    queued: std::collections::VecDeque<PathBuf>,
     reader: Option<Reader>,
     error: String,
     details: bool,
@@ -834,11 +962,109 @@ impl App {
             r.save()
         }
         if self.opening.is_some() {
-            self.queued = Some(path.to_owned());
+            self.queued.push_back(path.to_owned());
         } else {
-            self.opening = Some(Opening::start(path.to_owned()));
+            // The open tabs can identify a moved book even after it has left the recent list.
+            let known: Vec<_> = self.tabs.iter().filter_map(|t| t.recent.clone()).collect();
+            self.opening = Some(Opening::load(path.to_owned(), move |path| {
+                Reader::open_at(path, None, &known)
+            }));
         }
         ctx.request_repaint();
+    }
+
+    fn park(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            if let Some(tab) = self
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.state == reader.statefile)
+            {
+                tab.suspended = Some(SuspendedTab::from_reader(reader));
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                release_unused_heap();
+            }
+        }
+    }
+
+    fn present(&mut self, mut reader: Reader, ctx: &egui::Context) {
+        self.reveal_tab = true;
+        self.error.clear();
+        if let Some(book) = &reader.recent {
+            if let Err(e) = book.remember(reader.statefile.parent().unwrap()) {
+                self.error = format!("Could not update recent books: {e}");
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{} — RustReader",
+            reader.title
+        )));
+        self.theme = reader.style().theme;
+        self.theme.apply(ctx);
+        reader.restore = true;
+        self.reader = Some(reader);
+        // Page-turn keys should reach the newly selected book after Ctrl+Tab.
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        self.page_actions = None;
+        self.find.reset();
+        self.details = false;
+        self.details_filter.clear();
+        self.marks_panel = Default::default();
+        self.contents = false;
+    }
+
+    fn select_tab(&mut self, index: usize, ctx: &egui::Context) {
+        let tab = &self.tabs[index];
+        let Some(suspended) = &tab.suspended else {
+            return;
+        };
+        if self.opening.is_some() {
+            return;
+        }
+        let state = tab.state.clone();
+        let pos = suspended.pos.clone();
+        let recent = tab.recent.clone();
+        self.opening = Some(Opening::load(tab.path.clone(), move |path| {
+            let book = recent
+                .map(|b| b.current(state.parent().unwrap()))
+                .transpose()?;
+            let path = book.as_ref().map_or(path, |b| b.path.as_path());
+            Reader::open_at(path, Some((&state, pos, book.as_ref())), &[])
+        }));
+        ctx.request_repaint();
+    }
+    fn close_tab(&mut self, index: usize, ctx: &egui::Context) {
+        if self.tabs[index].suspended.is_none() {
+            if let Some(mut reader) = self.reader.take() {
+                reader.save();
+            }
+            self.tabs.remove(index);
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            release_unused_heap();
+            if self.tabs.is_empty() {
+                self.focus_mode = false;
+                self.find.reset();
+                self.contents = false;
+                self.details = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustReader".into()));
+            } else {
+                self.select_tab(index.min(self.tabs.len() - 1), ctx);
+            }
+        } else {
+            self.tabs.remove(index);
+        }
+    }
+    fn show_recent(&mut self) {
+        if let Some(dirs) = ProjectDirs::from("", "RustReader", "RustReader") {
+            match recent::read(&dirs.data_local_dir().join("positions")) {
+                Ok(books) => self.recent_books = Some(books),
+                Err(e) => self.error = format!("Could not read recent books: {e}"),
+            }
+        }
     }
 
     fn finish_open(&mut self, ctx: &egui::Context) {
@@ -851,12 +1077,6 @@ impl App {
             Ok(result) => result,
         };
         let path = self.opening.take().unwrap().path;
-        if let Some(next) = self.queued.take() {
-            if path != next {
-                self.open(&next, ctx);
-                return;
-            }
-        }
         match result {
             Ok(mut r) => {
                 if let Document::Epub(e) = &r.doc {
@@ -872,24 +1092,43 @@ impl App {
                 if bookmarks::directory(&r.statefile).is_dir() {
                     r.marks.refresh(ctx);
                 }
-                if let Some(previous) = &mut self.reader {
-                    previous.save();
+                let state = r.statefile.clone();
+                self.park();
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.state == state) {
+                    if let Some(previous) = tab.suspended.take() {
+                        if tab
+                            .recent
+                            .as_ref()
+                            .zip(r.recent.as_ref())
+                            .is_some_and(|(a, b)| a.same_file(b))
+                        {
+                            previous.restore(&mut r);
+                        }
+                    }
+                    tab.recent = r.recent.clone();
+                    tab.title = r.title.clone();
+                    tab.path = r.path.clone();
+                } else {
+                    self.tabs.push(BookTab {
+                        state,
+                        title: r.title.clone(),
+                        path: r.path.clone(),
+                        recent: r.recent.clone(),
+                        suspended: None,
+                    });
                 }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "{} — RustReader",
-                    r.title
-                )));
-                self.theme = r.style().theme;
-                self.theme.apply(ctx);
-                self.page_actions = None;
-                self.reader = Some(r);
-                self.error.clear();
-                self.find.reset();
-                self.details_filter.clear();
-                self.marks_panel = Default::default();
-                self.contents = false
+                self.present(r, ctx);
             }
-            Err(e) => self.error = format!("{}: {e}", path.display()),
+            Err(e) => {
+                self.error = format!("{}: {e}", path.display());
+                if self.reader.is_none() {
+                    self.focus_mode = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustReader".into()));
+                }
+            }
+        }
+        if let Some(next) = self.queued.pop_front() {
+            self.open(&next, ctx);
         }
     }
 }
@@ -945,7 +1184,8 @@ impl eframe::App for App {
         let left_was_open = self.contents
             || self.find.open
             || self.reader.as_ref().is_some_and(|r| r.previews.open);
-        let busy = self.cloud.open
+        let busy = self.recent_books.is_some()
+            || self.cloud.open
             || self.reader.as_ref().is_some_and(|r| r.dictionary.active())
             || self.find.dialog()
             || self.options_open
@@ -1105,7 +1345,39 @@ impl eframe::App for App {
                     }
                 });
         }
-        let mut open = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        let mut show_recent = false;
+        let mut select_tab = None;
+        let mut close_tab = None;
+        if !busy && self.opening.is_none() {
+            if let Some(active) = self.tabs.iter().position(|t| t.suspended.is_none()) {
+                let back = ctx.input_mut(|i| {
+                    i.consume_key(
+                        egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                        egui::Key::Tab,
+                    )
+                });
+                if back || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab)) {
+                    select_tab = Some(
+                        (active + if back { self.tabs.len() - 1 } else { 1 }) % self.tabs.len(),
+                    );
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
+                    close_tab = Some(active);
+                }
+            }
+        }
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect::<Vec<_>>()
+        });
+        for path in dropped {
+            self.open(&path, ctx);
+        }
+        let mut open = None;
+        let mut picked_books = Vec::new();
         if !self.focus_mode {
             let frame = egui::Frame::side_top_panel(&ctx.style())
                 .fill(self.theme.chrome())
@@ -1122,6 +1394,7 @@ impl eframe::App for App {
                                 button.request_focus();
                             }
                             pick_book |= button.clicked();
+                            show_recent |= ui.button("Recent books…").clicked();
                             if ui.button("Open from Nextcloud…").clicked() {
                                 self.cloud.browse(false);
                             }
@@ -1257,11 +1530,16 @@ impl eframe::App for App {
                                             r.changed();
                                         }
                                     }
-                                    if ui
-                                        .checkbox(&mut r.pos.crop_margins, "Fit to content")
-                                        .changed()
-                                    {
+                                    let mut crop = r.pos.crop_margins;
+                                    ui.checkbox(&mut crop, "Auto-crop margins")
+                                        .on_hover_text("Trim the page borders and fit the content to the window width.");
+                                    if r.pos.crop_margins && ui.small_button("Show full page").clicked() {
+                                        crop = false;
+                                    }
+                                    if crop != r.pos.crop_margins {
+                                        r.pos.crop_margins = crop;
                                         r.pos.fit = true;
+                                        r.pos.fit_page = !r.pos.crop_margins;
                                         r.restore = true;
                                         r.pos.scroll = [0.; 2];
                                         r.changed();
@@ -1284,16 +1562,25 @@ impl eframe::App for App {
                                 });
                             }
                             ui.menu_button("More", |ui| {
+                                if ui.button("Open book…").clicked() {
+                                    pick_book = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Recent books…").clicked() {
+                                    show_recent = true;
+                                    ui.close_menu();
+                                }
+                                if ui.add_enabled(!busy && self.opening.is_none(), egui::Button::new("Close book"))
+                                    .on_hover_text("Ctrl/Cmd+W").clicked() {
+                                    close_tab = self.tabs.iter().position(|tab| tab.suspended.is_none());
+                                    ui.close_menu();
+                                }
                                 if ui.button("Open from Nextcloud…").clicked() {
                                     self.cloud.browse(false);
                                     ui.close_menu();
                                 }
                                 if ui.button("Sync changes to Nextcloud…").clicked() {
                                     self.cloud.browse(true);
-                                    ui.close_menu();
-                                }
-                                if ui.button("Open book…").clicked() {
-                                    pick_book = true;
                                     ui.close_menu();
                                 }
                                 if ui.selectable_label(self.details, "Book details").clicked() {
@@ -1352,7 +1639,7 @@ impl eframe::App for App {
                             self.options_open = true;
                         }
                         if pick_book {
-                            open = tinyfiledialogs::open_file_dialog(
+                            picked_books = tinyfiledialogs::open_file_dialog_multi(
                                 "Open book",
                                 "",
                                 Some((
@@ -1363,11 +1650,34 @@ impl eframe::App for App {
                                     "Books",
                                 )),
                             )
-                            .map(PathBuf::from)
+                            .unwrap_or_default();
                         }
                     });
+                    if self.tabs.len() > 1 || (self.reader.is_none() && !self.tabs.is_empty()) {
+                        ui.add_enabled_ui(!busy && self.opening.is_none(), |ui| {
+                            egui::ScrollArea::horizontal().id_salt("book-tabs").show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for (index, tab) in self.tabs.iter().enumerate() {
+                                        let selected = ui.selectable_label(tab.suspended.is_none(), &tab.title)
+                                            .on_hover_text(tab.path.display().to_string());
+                                        if tab.suspended.is_none() && self.reveal_tab {
+                                            selected.scroll_to_me(Some(egui::Align::Center));
+                                            self.reveal_tab = false;
+                                        }
+                                        if selected.clicked() {
+                                            select_tab = Some(index);
+                                        }
+                                        if ui.small_button("×").on_hover_text(format!("Close {}", tab.title)).clicked() {
+                                            close_tab = Some(index);
+                                        }
+                                        ui.separator();
+                                    }
+                                });
+                            });
+                        });
+                    }
                     if let Some(opening) = &self.opening {
-                        let path = self.queued.as_ref().unwrap_or(&opening.path);
+                        let path = &opening.path;
                         ui.label(format!(
                             "Opening {}…",
                             path.file_name().unwrap_or_default().to_string_lossy()
@@ -1385,7 +1695,8 @@ impl eframe::App for App {
                 }
             }
         }
-        let options_active = self.find.dialog()
+        let options_active = self.recent_books.is_some()
+            || self.find.dialog()
             || self.options_open
             || self.keyboard_help
             || self.page_actions.is_some()
@@ -1410,6 +1721,64 @@ impl eframe::App for App {
                 .dialog(ctx, &mut self.error, &mut self.keyboard_help)
         {
             self.options_open = false;
+        }
+        if let Some(index) = close_tab {
+            self.close_tab(index, ctx);
+        } else if let Some(index) = select_tab {
+            self.select_tab(index, ctx);
+        }
+        if show_recent {
+            self.show_recent();
+        }
+        if let Some(books) = &self.recent_books {
+            let mut selected = None;
+            let modal = egui::Modal::new("recent-books".into()).show(ctx, |ui| {
+                ui.heading("Recent books");
+                if books.is_empty() {
+                    ui.label("Books you open will appear here.");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(ctx.screen_rect().height() * 0.65)
+                    .show(ui, |ui| {
+                        for book in books {
+                            if ui
+                                .button(format!("{}\n{}", book.title, book.path.display()))
+                                .clicked()
+                            {
+                                selected = Some(book.clone());
+                            }
+                        }
+                    });
+                ui.button("Close").clicked()
+            });
+            if modal.inner || modal.should_close() || selected.is_some() {
+                self.recent_books = None;
+            }
+            if let Some(book) = selected {
+                let live = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.recent.as_ref() == Some(&book));
+                if let Some(tab) = live {
+                    self.select_tab(tab, ctx);
+                } else if book.matches(&book.path) {
+                    open = Some(book.path);
+                } else if let Some(path) = tinyfiledialogs::open_file_dialog(
+                    "Locate the renamed book",
+                    &book.path.to_string_lossy(),
+                    None,
+                ) {
+                    let path = PathBuf::from(path);
+                    if book.matches(&path) {
+                        open = Some(path);
+                    } else {
+                        self.error = "The selected file has a different identity. Use Open book to open it separately.".into();
+                    }
+                }
+            }
+        }
+        for path in picked_books {
+            self.open(Path::new(&path), ctx);
         }
         if let Some(path) = self.cloud.show(ctx) {
             open = Some(path);
@@ -2395,10 +2764,9 @@ fn main() -> eframe::Result {
     }
     #[cfg(target_os = "macos")]
     macos::listen();
-    let opening = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .map(Opening::start);
+    let mut books = std::env::args_os().skip(1).map(PathBuf::from);
+    let opening = books.next().map(Opening::start);
+    let queued = books.collect();
     eframe::run_native(
         "RustReader",
         eframe::NativeOptions {
@@ -2424,6 +2792,7 @@ fn main() -> eframe::Result {
             let mut app = App::default();
             app.options = options::Options::load();
             app.opening = opening;
+            app.queued = queued;
             app.finish_open(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
@@ -2447,6 +2816,44 @@ mod layout_tests {
             );
             assert_eq!(restored.layout.is_some(), geometry.starts_with('['));
         }
+    }
+
+    #[test]
+    fn sleeping_tab_drops_its_archive_and_restores_its_view_and_back_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("comic.cbr");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pages.cbr"),
+            &path,
+        )
+        .unwrap();
+        let mut reader = Reader::open(&path).unwrap();
+        let Document::Comic(comic) = &reader.doc else {
+            panic!("expected comic");
+        };
+        let archive = std::sync::Arc::downgrade(comic);
+        let state = reader.statefile.clone();
+        let book = reader.recent.clone().unwrap();
+        reader.pos.page = 1;
+        reader.remember();
+        reader.pos.page = 2;
+        reader.pos.zoom = 2.5;
+        reader.pos.spread = true;
+        reader.pos.scroll = [34., 56.];
+        let tab = SuspendedTab::from_reader(reader);
+        assert!(archive.upgrade().is_none());
+        let mut reopened =
+            Reader::open_at(&path, Some((&state, tab.pos.clone(), Some(&book))), &[]).unwrap();
+        tab.restore(&mut reopened);
+        assert_eq!(
+            (reopened.pos.page, reopened.pos.zoom, reopened.pos.scroll),
+            (2, 2.5, [34., 56.])
+        );
+        assert!(reopened.pos.spread);
+        assert!(matches!(
+            reopened.back.last().unwrap().place,
+            Place::Page(1)
+        ));
     }
 
     #[test]

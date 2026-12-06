@@ -78,6 +78,26 @@ public final class TabletBenchmark extends Instrumentation {
     File file = new File(dir, name);
     if (!file.isFile()) throw new IllegalStateException("Stage the file at " + file);
     uri = Uri.fromFile(file);
+    if ("margin-timing".equals(args.getString("mode"))) {
+      try (FixedDocument doc = new FixedDocument(getTargetContext(), uri)) {
+        for (int page = 0; page < Math.min(doc.count, 3); page++) {
+          long start = System.nanoTime();
+          FixedDocument.PageImage[] pages = doc.render(page, page + 1, 1080, 1800, 1, false);
+          if (pages[0].bitmap == null) throw new AssertionError("Page could not be rendered");
+          record(page + 1, "render", start);
+          start = System.nanoTime();
+          float[] first = doc.cropped(page, pages, 0)[0].crop;
+          record(page + 1, "first_crop", start);
+          start = System.nanoTime();
+          float[] again = doc.cropped(page, pages, 0)[0].crop;
+          record(page + 1, "cached_crop", start);
+          if (!java.util.Arrays.equals(first, again))
+            throw new AssertionError("Revisit changed crop");
+        }
+      }
+      result.putString("timings", rows.toString());
+      return;
+    }
     if ("pdf-profile".equals(args.getString("mode"))) {
       int end = Integer.parseInt(args.getString("last", "0"));
       if (end < 2) throw new IllegalArgumentException("Supply the last physical page of a spread");

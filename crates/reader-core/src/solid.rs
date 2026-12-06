@@ -1,39 +1,45 @@
 //! A solid RAR may need to decompress every earlier member to reach one page.
-//! Keep one decoder on its own thread and reuse verified pages on reopen.
+//! Reuse the sequential decoder between page reads and verified pages on reopen.
 use crate::Result;
+use rars::{Archive, ArchiveReadOptions, MembersIter};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
-};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
-use unrar::{Archive, CursorBeforeHeader, OpenArchive, Process};
 
-type Cursor = OpenArchive<Process, CursorBeforeHeader>;
 type Member = (u32, u64);
 const CACHE_BYTES: u64 = 128 << 20;
 const MAX_CACHED_PAGE: u64 = 32 << 20;
-
-enum Request {
-    Read(usize, u64, mpsc::SyncSender<Result<Vec<u8>>>),
-    Prepare(usize),
+pub(crate) fn options(limit: u64) -> ArchiveReadOptions<'static> {
+    ArchiveReadOptions::default()
+        .with_max_member_output_bytes(limit)
+        .with_max_header_bytes(64 << 20)
+        .with_solid_skip_budget(16 << 30)
+        .with_max_reader_workspace_bytes(256 << 20)
+}
+pub(crate) fn member(archive: &Archive, index: usize, limit: u64) -> Result<Vec<u8>> {
+    archive
+        .read_member_at_with_options(index, options(limit))
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Missing comic member".into())
 }
 
 pub(crate) struct Solid {
-    source: PathBuf,
-    requests: mpsc::Sender<Request>,
-    closed: Arc<AtomicBool>,
+    archive: Arc<Archive>,
+    indices: Vec<usize>,
+    cursor: Mutex<Option<(usize, MembersIter)>>,
     cache: Option<(PathBuf, String)>,
     members: Vec<Member>,
 }
-
 impl Solid {
-    pub fn new(path: &Path, root: Option<&Path>, members: Vec<Member>) -> Result<Self> {
-        let source = path.to_owned();
-        let path = source.clone();
+    pub fn new(
+        archive: Arc<Archive>,
+        root: Option<&Path>,
+        members: Vec<Member>,
+        indices: Vec<usize>,
+    ) -> Self {
         let cache = root.map(|root| {
             let mut signature = Sha256::new();
             for (crc, size) in &members {
@@ -45,60 +51,14 @@ impl Solid {
                 format!("{:x}", signature.finalize()),
             )
         });
-        let (requests, receive) = mpsc::channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let stop = closed.clone();
-        #[cfg(target_os = "android")]
-        let descriptor = File::open(&path).map_err(|e| e.to_string())?;
-        std::thread::Builder::new()
-            .name("solid comic".into())
-            .spawn(move || {
-                // An Android provider lends a descriptor. Retain our own while a
-                // cached page is already on screen and the decoder catches up.
-                #[cfg(target_os = "android")]
-                let path = {
-                    use std::os::fd::AsRawFd;
-                    PathBuf::from(format!("/proc/self/fd/{}", descriptor.as_raw_fd()))
-                };
-                let mut decoder = Decoder {
-                    path,
-                    cursor: None,
-                    next: 0,
-                };
-                let mut pending = None;
-                while let Some(request) = pending.take().or_else(|| receive.recv().ok()) {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match request {
-                        Request::Read(index, limit, reply) => {
-                            let data = decoder.read(index, limit);
-                            let _ = reply.send(data);
-                        }
-                        Request::Prepare(index) => {
-                            while decoder.next <= index && !stop.load(Ordering::Acquire) {
-                                if let Ok(next) = receive.try_recv() {
-                                    pending = Some(next);
-                                    break;
-                                }
-                                if decoder.skip().is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            source,
-            requests,
-            closed,
+        Self {
+            archive,
+            indices,
+            cursor: Mutex::default(),
             cache,
             members,
-        })
+        }
     }
-
     pub fn entry(&self, index: usize, limit: u64, metadata: bool) -> Result<Vec<u8>> {
         let &(crc, size) = self.members.get(index).ok_or("Missing comic member")?;
         if size > limit {
@@ -109,92 +69,42 @@ impl Solid {
             .as_ref()
             .filter(|_| crc != 0 && size <= MAX_CACHED_PAGE)
             .map(|(root, signature)| root.join(format!("{signature}-{index}.page")));
-        if let Some(path) = &cached {
-            if let Some(data) = cached_page(path, crc, size) {
-                if !metadata {
-                    let _ = self.requests.send(Request::Prepare(index));
-                }
-                return Ok(data);
-            }
+        if let Some(bytes) = cached
+            .as_deref()
+            .and_then(|path| cached_page(path, crc, size))
+        {
+            return Ok(bytes);
         }
-        let data = if metadata {
-            // ComicInfo.xml can be the last member of a large solid archive.
-            // Inspect it independently so page turns keep their streaming cursor.
-            Decoder {
-                path: self.source.clone(),
-                cursor: None,
-                next: 0,
-            }
-            .read(index, limit)?
+        let bytes = if metadata {
+            member(&self.archive, index, limit)?
         } else {
-            let (reply, result) = mpsc::sync_channel(1);
-            self.requests
-                .send(Request::Read(index, limit, reply))
-                .map_err(|_| "Comic decoder stopped")?;
-            result.recv().map_err(|_| "Comic decoder stopped")??
+            let mut guard = self.cursor.lock().map_err(|e| e.to_string())?;
+            let slot = self
+                .indices
+                .binary_search(&index)
+                .map_err(|_| "Missing comic page")?;
+            let mut iter = match guard.take() {
+                Some((next, iter)) if next == slot => iter,
+                _ => self
+                    .archive
+                    .read_members_iter(&self.indices[slot..], options(limit))
+                    .map_err(|e| e.to_string())?,
+            };
+            let (page, bytes) = iter
+                .next()
+                .ok_or("Missing comic member")?
+                .map_err(|e| e.to_string())?;
+            if page != index {
+                return Err("Unexpected comic page".into());
+            }
+            *guard = Some((slot + 1, iter));
+            bytes
         };
         if let Some(path) = cached {
-            if data.len() as u64 == size && crc32fast::hash(&data) == crc {
-                let _ = store_page(&path, &data);
+            if bytes.len() as u64 == size && crc32fast::hash(&bytes) == crc {
+                let _ = store_page(&path, &bytes);
             }
         }
-        Ok(data)
-    }
-}
-
-impl Drop for Solid {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
-struct Decoder {
-    path: PathBuf,
-    cursor: Option<Cursor>,
-    next: usize,
-}
-
-impl Decoder {
-    fn cursor(&mut self) -> Result<Cursor> {
-        if let Some(cursor) = self.cursor.take() {
-            return Ok(cursor);
-        }
-        self.next = 0;
-        Archive::new(&self.path)
-            .open_for_processing()
-            .map_err(|e| e.to_string())
-    }
-
-    fn skip(&mut self) -> Result<()> {
-        let header = self
-            .cursor()?
-            .read_header()
-            .map_err(|e| e.to_string())?
-            .ok_or("Missing comic member")?;
-        self.cursor = Some(header.skip().map_err(|e| e.to_string())?);
-        self.next += 1;
-        Ok(())
-    }
-
-    fn read(&mut self, index: usize, limit: u64) -> Result<Vec<u8>> {
-        if self.cursor.is_none() || index < self.next {
-            self.cursor = None;
-            self.next = 0;
-        }
-        while self.next < index {
-            self.skip()?;
-        }
-        let header = self
-            .cursor()?
-            .read_header()
-            .map_err(|e| e.to_string())?
-            .ok_or("Missing comic member")?;
-        if header.entry().unpacked_size > limit {
-            return Err("Comic archive entry exceeds the reading limit".into());
-        }
-        let (bytes, cursor) = header.read().map_err(|e| e.to_string())?;
-        self.cursor = Some(cursor);
-        self.next += 1;
         Ok(bytes)
     }
 }

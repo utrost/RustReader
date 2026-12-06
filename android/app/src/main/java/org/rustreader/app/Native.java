@@ -12,7 +12,10 @@ final class Native {
   static native void annotatedCopy(int fd, String library, String notes, String output)
       throws IOException;
 
-  static native float[] contentBounds(int width, int height, int[] pixels, float padding);
+  static native float[] contentBounds(int width, int height, int[] pixels);
+
+  static native float[] readingBounds(
+      float[] content, float previousWidth, float nextWidth, float padding);
 
   interface Transfer {
     boolean active(long bytes);
