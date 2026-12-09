@@ -27,6 +27,7 @@ final class CloudBrowser {
   private final Consumer<Uri> open;
   private final ArrayList<String> parents = new ArrayList<>();
   private String address, user, password;
+  private String requestedLink;
   private volatile int generation;
 
   CloudBrowser(Activity activity, Consumer<Uri> open) {
@@ -85,10 +86,17 @@ final class CloudBrowser {
   }
 
   void browse() {
+    requestedLink = null;
+    start(false);
+  }
+
+  void fileLink(String link) {
+    requestedLink = link;
     start(false);
   }
 
   void sync() {
+    requestedLink = null;
     start(true);
   }
 
@@ -218,6 +226,7 @@ final class CloudBrowser {
   void close() {
     generation++;
     password = null;
+    requestedLink = null;
   }
 
   private ProgressDialog progress(String label) {
@@ -245,16 +254,24 @@ final class CloudBrowser {
                     new JSONObject(Native.cloudFolder(server, login, secret, href));
                 JSONArray entries = listing.getJSONArray("entries");
                 String path = listing.getString("folder");
-                String[] names = new String[entries.length()];
-                for (int i = 0; i < names.length; i++) {
+                int offset = syncing ? 0 : 1;
+                String[] names = new String[entries.length() + offset];
+                if (offset > 0) names[0] = "Open file link…";
+                for (int i = 0; i < entries.length(); i++) {
                   JSONObject e = entries.getJSONObject(i);
-                  names[i] = e.getString("name") + (e.getBoolean("folder") ? "/" : "");
+                  names[i + offset] = e.getString("name") + (e.getBoolean("folder") ? "/" : "");
                 }
                 activity.runOnUiThread(
                     () -> {
                       if (!active(token)) return;
                       wait.dismiss();
                       if (connectedSettings != null) connectedSettings.apply();
+                      if (requestedLink != null) {
+                        String link = requestedLink;
+                        requestedLink = null;
+                        promptLink(link);
+                        return;
+                      }
                       int i = parents.indexOf(path);
                       if (i < 0) parents.add(path);
                       else while (parents.size() > i + 1) parents.remove(parents.size() - 1);
@@ -266,10 +283,14 @@ final class CloudBrowser {
                               .setItems(
                                   names,
                                   (d, index) -> {
-                                    JSONObject entry = entries.optJSONObject(index);
+                                    if (index < offset) {
+                                      promptLink("");
+                                      return;
+                                    }
+                                    JSONObject entry = entries.optJSONObject(index - offset);
                                     if (entry.optBoolean("folder")) list(entry.optString("href"));
                                     else if (syncing) confirmSync(entry, null);
-                                    else download(entry);
+                                    else download(entry.toString(), false);
                                   })
                               .setNegativeButton("Close", (d, w) -> close())
                               .setPositiveButton("Connection settings", (d, w) -> settings());
@@ -294,13 +315,44 @@ final class CloudBrowser {
         .start();
   }
 
-  private String copyKey(JSONObject entry) {
+  private void promptLink(String link) {
+    EditText input = new EditText(activity);
+    input.setSingleLine();
+    input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    input.setHint("https://…/f/123");
+    input.setText(link);
+    new AlertDialog.Builder(activity)
+        .setTitle("Open Nextcloud file link")
+        .setView(input)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Open link", (d, w) -> download(input.getText().toString().trim(), true))
+        .show();
+  }
+
+  private String pathKey(JSONObject entry) {
     String scope = prefs.getString("tree", "") + "/" + user + "/";
     String href = entry.optString("href");
     String old = "copy/" + scope + href;
     String stable =
         "copy2/" + scope + href.substring(0, href.lastIndexOf('/') + 1) + entry.optString("name");
     return !prefs.contains(stable) && prefs.contains(old) ? old : stable;
+  }
+
+  private String copyKey(JSONObject entry) {
+    if (entry.isNull("file_id")) return pathKey(entry);
+    return "copy3/"
+        + new JSONArray()
+            .put(prefs.getString("tree", ""))
+            .put(user)
+            .put(address.trim().replaceAll("/+$", ""))
+            .put(entry.optString("file_id"));
+  }
+
+  private JSONObject previousCopy(String key, JSONObject entry) throws JSONException {
+    if (prefs.contains(key)) return new JSONObject(prefs.getString(key, "{}"));
+    JSONObject previous = new JSONObject(prefs.getString(pathKey(entry), "{}"));
+    String tag = entry.optString("etag");
+    return !tag.isEmpty() && tag.equals(previous.optString("etag")) ? previous : new JSONObject();
   }
 
   void editedBook(Intent data) {
@@ -323,9 +375,9 @@ final class CloudBrowser {
   private void confirmSync(JSONObject entry, Uri selected) {
     final String key = copyKey(entry);
     try {
-      if (!prefs.contains(key))
+      JSONObject previous = previousCopy(key, entry);
+      if (!previous.has("uri"))
         throw new IOException("Download this book to the chosen folder before syncing changes.");
-      JSONObject previous = new JSONObject(prefs.getString(key, "{}"));
       String tag = previous.getString("etag");
       if (tag.isEmpty() || !tag.equals(entry.optString("etag")))
         throw new IOException(
@@ -386,7 +438,12 @@ final class CloudBrowser {
                 }
                 if (snapshot.length() == 0) throw new IOException("The selected file is empty.");
                 String message = "The local and downloaded copies already match.";
-                JSONObject remote = new JSONObject(entry.toString());
+                JSONObject remote =
+                    new JSONObject(
+                        Native.cloudBook(server, login, secret, entry.toString(), false));
+                if (!previous.getString("etag").equals(remote.getString("etag")))
+                  throw new IOException(
+                      "The remote book changed. Download and review it before syncing.");
                 String currentKey = key;
                 String completed = "";
                 try {
@@ -458,33 +515,43 @@ final class CloudBrowser {
     if (!change.commit()) throw new IOException("Could not save the sync revision on this device.");
   }
 
-  private void download(JSONObject entry) {
+  private Uri verifiedCopy(JSONObject record, int token) throws Exception {
+    if (!record.has("uri")) return null;
+    Uri stored = Uri.parse(record.getString("uri"));
+    try (InputStream in = activity.getContentResolver().openInputStream(stored)) {
+      if (in != null && record.getString("digest").equals(digest(in, token, null))) return stored;
+    } catch (FileNotFoundException | SecurityException ignored) {
+    }
+    return null;
+  }
+
+  private void download(String selection, boolean link) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
     final Uri tree = Uri.parse(prefs.getString("tree", ""));
-    final String key = copyKey(entry);
     new Thread(
             () -> {
               File tmp = null;
               Uri created = null;
               try {
+                JSONObject entry =
+                    new JSONObject(Native.cloudBook(server, login, secret, selection, link));
+                if (!active(token)) return;
+                String key = copyKey(entry);
                 String tag = entry.optString("etag", "");
-                JSONObject previous = new JSONObject(prefs.getString(key, "{}"));
+                JSONObject previous = previousCopy(key, entry);
                 Uri local = null;
-                if (!tag.isEmpty() && tag.equals(previous.optString("etag"))) {
-                  Uri stored = Uri.parse(previous.getString("uri"));
-                  try (InputStream in = activity.getContentResolver().openInputStream(stored)) {
-                    if (in != null && previous.getString("digest").equals(digest(in, token, null)))
-                      local = stored;
-                  } catch (FileNotFoundException | SecurityException ignored) {
-                  }
-                }
+                if (entry.optBoolean("strongRevision") && tag.equals(previous.optString("etag")))
+                  local = verifiedCopy(previous, token);
+                if (local != null && !prefs.contains(key))
+                  saveRecord(key, previous, pathKey(entry));
+                String hash = null;
                 if (local == null) {
                   if (!active(token)) return;
                   tmp = File.createTempFile("nextcloud-", ".part", activity.getCacheDir());
                   long[] last = {0};
-                  String hash =
+                  hash =
                       Native.cloudDownload(
                           server,
                           login,
@@ -504,6 +571,12 @@ final class CloudBrowser {
                             return active(token);
                           });
                   if (!active(token)) return;
+                  if (!entry.isNull("file_id") && hash.equals(previous.optString("digest"))) {
+                    local = verifiedCopy(previous, token);
+                    if (local != null) saveRecord(key, previous.put("etag", tag), pathKey(entry));
+                  }
+                }
+                if (local == null) {
                   String name = entry.getString("name");
                   String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
                   String type =
@@ -534,17 +607,14 @@ final class CloudBrowser {
                     }
                   }
                   local = created;
+                  saveRecord(
+                      key,
+                      new JSONObject()
+                          .put("uri", local.toString())
+                          .put("etag", tag)
+                          .put("digest", hash),
+                      pathKey(entry));
                   created = null;
-                  prefs
-                      .edit()
-                      .putString(
-                          key,
-                          new JSONObject()
-                              .put("uri", local.toString())
-                              .put("etag", tag)
-                              .put("digest", hash)
-                              .toString())
-                      .apply();
                 }
                 final Uri result = local;
                 activity.runOnUiThread(

@@ -61,7 +61,7 @@ jobs:
               throw "$binary depends on a separately installed Visual C++ runtime"
             }
           }
-          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,LICENSE,README.md,docs,packaging/notices -DestinationPath dist/RustReader-windows-x86_64.zip
+          Compress-Archive -Path $reader,target/release/pdfium.dll,target/release/pdfium-notices,LICENSE,README.md,docs,packaging/notices,packaging/register-nextcloud-links.ps1 -DestinationPath dist/RustReader-windows-x86_64.zip
       - name: Package macOS
         if: runner.os == 'macOS'
         env:
@@ -83,6 +83,8 @@ jobs:
         run: |
           Expand-Archive dist/RustReader-windows-x86_64.zip "$env:RUNNER_TEMP/reader"
           $reader = Get-Item "$env:RUNNER_TEMP/reader/rustreader.exe"
+          & "$env:RUNNER_TEMP/reader/register-nextcloud-links.ps1"
+          if ((Get-Item 'HKCU:\Software\Classes\rustreader\shell\open\command').GetValue('') -ne ('"{0}" "%1"' -f $reader.FullName)) { throw "Incorrect Nextcloud protocol handler" }
           if ($reader.VersionInfo.ProductName -ne "RustReader" -or !$reader.VersionInfo.ProductVersion) { throw "Missing program version information" }
           python packaging/test-open.py $reader.FullName
       - uses: actions/upload-artifact@v4

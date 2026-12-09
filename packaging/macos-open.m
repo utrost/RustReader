@@ -7,6 +7,12 @@ extern void rustreader_open_file(const char *path);
 @end
 
 @implementation RustReaderOpenDocuments
+- (void)openURL:(NSAppleEventDescriptor *)event withReply:(NSAppleEventDescriptor *)reply {
+    NSString *link = [event paramDescriptorForKeyword:keyDirectObject].stringValue;
+    if ([link hasPrefix:@"rustreader://"]) {
+        rustreader_open_file(link.UTF8String);
+    }
+}
 - (void)openDocuments:(NSAppleEventDescriptor *)event
             withReply:(NSAppleEventDescriptor *)reply {
     NSAppleEventDescriptor *items = [event paramDescriptorForKeyword:keyDirectObject];
@@ -31,5 +37,8 @@ void rustreader_listen_for_documents(void) {
             [[NSAppleEventManager sharedAppleEventManager]
                 setEventHandler:handler andSelector:@selector(openDocuments:withReply:)
                 forEventClass:kCoreEventClass andEventID:kAEOpenDocuments];
+            [[NSAppleEventManager sharedAppleEventManager]
+                setEventHandler:handler andSelector:@selector(openURL:withReply:)
+                forEventClass:kInternetEventClass andEventID:kAEGetURL];
         }];
 }

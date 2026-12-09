@@ -1203,6 +1203,10 @@ impl eframe::App for App {
         self.focused = focused;
         #[cfg(target_os = "macos")]
         for path in macos::pending() {
+            if let Some(link) = path.to_str().filter(|s| s.starts_with("rustreader://")) {
+                self.cloud.file_link(link.to_owned());
+                continue;
+            }
             if self.reader.is_none() && self.opening.is_none() {
                 self.open(&path, ctx);
             } else if let Err(e) = std::env::current_exe().and_then(|exe| {
@@ -2854,7 +2858,25 @@ fn main() -> eframe::Result {
     }
     #[cfg(target_os = "macos")]
     macos::listen();
-    let mut books = std::env::args_os().skip(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let link = args
+        .peek()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.starts_with("rustreader://"))
+        .map(str::to_owned);
+    if link.is_some() {
+        args.next();
+        if args.peek().is_some() {
+            eprintln!("Open one Nextcloud file link at a time.");
+            return Ok(());
+        }
+    }
+    let mut books = args.map(|arg| {
+        arg.to_str()
+            .filter(|s| s.starts_with("file://"))
+            .and_then(|s| url::Url::parse(s).ok()?.to_file_path().ok())
+            .unwrap_or_else(|| PathBuf::from(arg))
+    });
     let opening = books.next().map(Opening::start);
     let queued = books.collect();
     eframe::run_native(
@@ -2880,6 +2902,9 @@ fn main() -> eframe::Result {
             style.spacing.button_padding = egui::vec2(9., 6.);
             cc.egui_ctx.set_style(style);
             let mut app = App::default();
+            if let Some(link) = link {
+                app.cloud.file_link(link);
+            }
             app.options = options::Options::load();
             app.opening = opening;
             app.queued = queued;
