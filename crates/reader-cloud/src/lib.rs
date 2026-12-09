@@ -9,10 +9,14 @@ use url::Url;
 
 type Result<T> = std::result::Result<T, String>;
 const DAV: &str = "DAV:";
-const PROPS: &str = r#"<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/></d:prop></d:propfind>"#;
+const NS: &str = r#"xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns""#;
+const PROPS: &str =
+    "<d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/><oc:fileid/></d:prop>";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default)]
+    pub file_id: Option<u64>,
     pub href: String,
     pub name: String,
     pub folder: bool,
@@ -24,6 +28,20 @@ pub struct Account {
     root: Url,
     auth: String,
     agent: ureq::Agent,
+}
+
+impl Entry {
+    pub fn has_strong_revision(&self) -> bool {
+        require_revision(&self.etag).is_ok()
+    }
+}
+
+fn file_id(text: &str) -> Option<u64> {
+    text.bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
+        .filter(|id| *id != 0)
 }
 
 fn require_revision(tag: &str) -> Result<()> {
@@ -97,34 +115,123 @@ impl Account {
 
     pub fn list(&self, folder: &str) -> Result<Vec<Entry>> {
         let parent = self.location(folder)?;
+        let xml = self.properties(&parent, "1")?;
+        self.entries(&parent, &xml, false)
+    }
+
+    fn properties(&self, url: &Url, depth: &str) -> Result<String> {
         let request = ureq::http::Request::builder()
             .method("PROPFIND")
-            .uri(parent.as_str())
+            .uri(url.as_str())
             .header("Authorization", &self.auth)
-            .header("Depth", "1")
+            .header("Depth", depth)
             .header("Content-Type", "application/xml; charset=utf-8")
-            .body(PROPS)
+            .body(format!("<d:propfind {NS}>{PROPS}</d:propfind>"))
             .map_err(|e| e.to_string())?;
+        self.multistatus(request)
+    }
+
+    fn multistatus(&self, request: ureq::http::Request<String>) -> Result<String> {
         let mut response = self
             .agent
             .run(request)
-            .map_err(|e| format!("Could not list folder: {e}"))?;
+            .map_err(|e| format!("Nextcloud could not read this location: {e}"))?;
         if response.status().as_u16() != 207 {
             return Err(format!(
                 "Expected WebDAV folder listing, received HTTP {}.",
                 response.status()
             ));
         }
-        let xml = response
+        response
             .body_mut()
             .with_config()
             .limit(32 << 20)
             .read_to_string()
-            .map_err(|e| e.to_string())?;
-        self.entries(&parent, &xml)
+            .map_err(|e| e.to_string())
     }
 
-    fn entries(&self, parent: &Url, xml: &str) -> Result<Vec<Entry>> {
+    /// Validate the current resource even when the caller can reuse local bytes.
+    pub fn refresh(&self, selected: &Entry) -> Result<Entry> {
+        let url = self.location(&selected.href)?;
+        let parent = url.join(".").map_err(|e| e.to_string())?;
+        let xml = self.properties(&url, "0")?;
+        self.entries(&parent, &xml, false)?
+            .into_iter()
+            .find(|e| {
+                !e.folder
+                    && e.name == selected.name
+                    && (selected.file_id.is_none() || selected.file_id == e.file_id)
+            })
+            .ok_or_else(|| {
+                "This book moved, was replaced, or is no longer available. Refresh the folder."
+                    .into()
+            })
+    }
+
+    /// Resolve Nextcloud's /f/<fileid> permalink in the configured user's DAV tree.
+    pub fn resolve_link(&self, link: &str) -> Result<Entry> {
+        let (prefix, scope) = self
+            .root
+            .path()
+            .split_once("/remote.php/dav/")
+            .filter(|(_, s)| s.starts_with("files/"))
+            .ok_or(
+                "Use the personal WebDAV URL from Nextcloud Files settings to open a file link.",
+            )?;
+        let link = link.trim();
+        let https;
+        let link = if let Some(tail) = link.strip_prefix("rustreader://") {
+            https = format!("https://{tail}");
+            &https
+        } else {
+            link
+        };
+        let url =
+            Url::parse(link).map_err(|_| "Enter a Nextcloud file link ending in /f/<number>.")?;
+        if url.origin() != self.root.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Choose a file link from the connected Nextcloud server.".into());
+        }
+        let path = url.path().strip_prefix(prefix).unwrap_or("");
+        let id = path
+            .strip_prefix("/f/")
+            .or_else(|| path.strip_prefix("/index.php/f/"))
+            .and_then(file_id)
+            .ok_or("Enter a file link from this Nextcloud installation ending in /f/<number>.")?;
+        let endpoint = self
+            .root
+            .join(&format!("{prefix}/remote.php/dav/"))
+            .map_err(|e| e.to_string())?;
+        let scope = scope
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let body = format!("<d:searchrequest {NS}><d:basicsearch><d:select>{PROPS}</d:select>\
+            <d:from><d:scope><d:href>/{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from>\
+            <d:where><d:eq><d:prop><oc:fileid/></d:prop><d:literal>{id}</d:literal></d:eq></d:where>\
+            </d:basicsearch></d:searchrequest>");
+        let request = ureq::http::Request::builder()
+            .method("SEARCH")
+            .uri(endpoint.as_str())
+            .header("Authorization", &self.auth)
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(body)
+            .map_err(|e| e.to_string())?;
+        let xml = self.multistatus(request)?;
+        self.entries(&self.root, &xml, true)?
+            .into_iter()
+            .find(|e| !e.folder && e.file_id == Some(id))
+            .ok_or_else(|| {
+                "This file is unavailable to the connected account or has an unsupported format."
+                    .into()
+            })
+    }
+
+    fn entries(&self, parent: &Url, xml: &str, nested: bool) -> Result<Vec<Entry>> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
         if !doc.root_element().has_tag_name((DAV, "multistatus")) {
             return Err("Invalid WebDAV folder listing.".into());
@@ -151,13 +258,16 @@ impl Account {
             let Some(segment) = url.path().trim_end_matches('/').strip_prefix(parent.path()) else {
                 continue;
             };
-            if segment.is_empty() || segment.contains('/') {
+            if segment.is_empty() || (!nested && segment.contains('/')) {
                 continue;
             }
+            let segment = segment.rsplit('/').next().unwrap_or(segment);
             let name = percent_decode_str(segment).decode_utf8_lossy().into_owned();
             let mut folder = false;
             let mut bytes = None;
             let mut etag = String::new();
+            let mut id = None;
+            let mut found = false;
             for stat in row.children().filter(|n| n.has_tag_name((DAV, "propstat"))) {
                 let status = child(stat, "status").and_then(|n| n.text()).unwrap_or("");
                 if status.split_whitespace().nth(1) != Some("200") {
@@ -166,6 +276,13 @@ impl Account {
                 let Some(prop) = child(stat, "prop") else {
                     continue;
                 };
+                found = true;
+                if let Some(value) = prop
+                    .children()
+                    .find(|n| n.has_tag_name(("http://owncloud.org/ns", "fileid")))
+                {
+                    id = value.text().and_then(file_id);
+                }
                 folder |=
                     child(prop, "resourcetype").is_some_and(|n| child(n, "collection").is_some());
                 if let Some(value) = child(prop, "getetag").and_then(|n| n.text()) {
@@ -175,13 +292,14 @@ impl Account {
                     bytes = value.trim().parse().ok();
                 }
             }
-            if !folder
-                && !name.rsplit_once('.').is_some_and(|(_, ext)| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "pdf" | "epub" | "cbz" | "cbr"
-                    )
-                })
+            if !found
+                || !folder
+                    && !name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "pdf" | "epub" | "cbz" | "cbr"
+                        )
+                    })
             {
                 continue;
             }
@@ -190,6 +308,7 @@ impl Account {
                 href.push('/');
             }
             entries.push(Entry {
+                file_id: id,
                 href,
                 name,
                 folder,
@@ -235,9 +354,10 @@ impl Account {
 
     /// Move within the original folder, only if the source revision still matches
     /// and the destination is vacant.
-    pub fn rename(&self, href: &str, baseline: &str, name: &str) -> Result<Entry> {
+    pub fn rename(&self, entry: &Entry, name: &str) -> Result<Entry> {
+        let baseline = entry.etag.as_str();
         require_revision(baseline)?;
-        let source = self.location(href)?;
+        let source = self.location(&entry.href)?;
         let old_name = source
             .path_segments()
             .and_then(|mut s| s.next_back())
@@ -291,6 +411,7 @@ impl Account {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         Ok(Entry {
+            file_id: entry.file_id,
             href: destination.into(),
             name: name.into(),
             folder: false,
@@ -312,7 +433,11 @@ impl Account {
         let listed = self
             .list(parent.as_str())?
             .into_iter()
-            .find(|e| !e.folder && e.name == entry.name)
+            .find(|e| {
+                !e.folder
+                    && e.name == entry.name
+                    && (entry.file_id.is_none() || e.file_id == entry.file_id)
+            })
             .ok_or("Could not locate the synced book. Refresh the folder.")?;
         require_revision(&listed.etag)?;
         if self.download(&listed, &mut std::io::sink(), |_| true)? != digest {
@@ -383,6 +508,51 @@ pub fn transfer(
 mod tests {
     use super::*;
     #[test]
+    fn a_file_link_belongs_to_one_installation_and_contains_only_an_id() {
+        let a = Account::new(
+            "https://books.test/cloud/remote.php/dav/files/me/",
+            "me",
+            "test",
+        )
+        .unwrap();
+        for link in [
+            "https://elsewhere.test/cloud/f/7",
+            "https://books.test/other/f/7",
+            "http://books.test/cloud/f/7",
+            "rustreader://books.test:444/cloud/f/7",
+            "https://other@books.test/cloud/f/7",
+            "https://books.test/cloud/f/7?download=1",
+            "https://books.test/cloud/f/7#secret",
+            "https://books.test/cloud/f/0",
+            "https://books.test/cloud/f/7/book.pdf",
+            "https://books.test/cloud/f/+7",
+        ] {
+            let error = a.resolve_link(link).unwrap_err();
+            assert!(
+                !error.contains("could not read"),
+                "unexpected network request for {link}"
+            );
+        }
+    }
+
+    #[test]
+    fn stale_and_unsuccessful_properties_cannot_supply_a_file_id() {
+        let a = Account::new(
+            "https://books.test/cloud/remote.php/dav/files/me/",
+            "me",
+            "test",
+        )
+        .unwrap();
+        let xml = r#"<multistatus xmlns="DAV:" xmlns:o="http://owncloud.org/ns">
+          <response><href>removed.pdf</href><propstat><prop><o:fileid>6</o:fileid></prop><status>HTTP/1.1 403 Forbidden</status></propstat></response>
+          <response><href>book.pdf</href><propstat><prop><o:fileid>7</o:fileid></prop><status>HTTP/1.1 200 OK</status></propstat><propstat><prop><o:fileid>8</o:fileid></prop><status>HTTP/1.1 404 Not Found</status></propstat></response>
+          </multistatus>"#;
+        let entries = a.entries(&a.root, xml, false).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_id, Some(7));
+    }
+
+    #[test]
     fn lists_only_direct_books_and_folders_inside_account() {
         let a = Account::new("https://example.org/cloud/dav/files/Uwe", "Uwe", "secret").unwrap();
         let row = |href, typ| {
@@ -401,7 +571,7 @@ mod tests {
             ]
             .join("")
         );
-        let entries = a.entries(&a.root, &xml).unwrap();
+        let entries = a.entries(&a.root, &xml, false).unwrap();
         assert_eq!(
             entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["Bücher", "a b.PDF"]
@@ -422,6 +592,69 @@ mod transport_tests {
         thread,
     };
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
+
+    #[test]
+    #[ignore = "run via tests/check_nextcloud_identity.py with a disposable Nextcloud"]
+    fn resolves_disposable_nextcloud_file() {
+        let var = |key| std::env::var(key).unwrap();
+        let user = var("RR_TEST_DAV_USER");
+        let server = var("RR_TEST_DAV_SERVER");
+        let root = format!("{server}/remote.php/dav/files/{user}/");
+        let mut a = Account::new(&root, &user, &var("RR_TEST_DAV_PASSWORD")).unwrap();
+        let der = std::fs::read(var("RR_TEST_DAV_CERT")).unwrap();
+        a.agent = ureq::Agent::config_builder()
+            .allow_non_standard_methods(true)
+            .max_redirects(0)
+            .proxy(None)
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::new_with_certs(&[
+                        Certificate::from_der(&der).to_owned()
+                    ]))
+                    .build(),
+            )
+            .build()
+            .into();
+        let id: u64 = var("RR_TEST_DAV_ID").parse().unwrap();
+        let link = format!("{}/f/{id}", server.replacen("https://", "rustreader://", 1));
+        let resolved = a.resolve_link(&link);
+        let expected = var("RR_TEST_DAV_PATH");
+        if expected.is_empty() {
+            assert!(resolved.is_err(), "access survived removal of the share");
+        } else {
+            let entry = resolved.unwrap();
+            assert_eq!(entry.href, format!("{root}{expected}"));
+            let current = a.refresh(&entry).unwrap();
+            assert_eq!(current.file_id, Some(id));
+            assert!(current.has_strong_revision());
+            std::fs::write(
+                var("RR_TEST_DAV_ENTRY"),
+                serde_json::to_vec(&current).unwrap(),
+            )
+            .unwrap();
+            if let Ok(path) = std::env::var("RR_TEST_DAV_BYTES") {
+                let mut file = std::fs::File::create(path).unwrap();
+                assert_eq!(
+                    a.download(&current, &mut file, |_| true).unwrap(),
+                    var("RR_TEST_DAV_DIGEST")
+                );
+            }
+        }
+        if let Ok(path) = std::env::var("RR_TEST_DAV_STALE") {
+            let entry = Entry {
+                href: format!("{root}{path}"),
+                name: path.rsplit('/').next().unwrap().into(),
+                file_id: Some(id),
+                folder: false,
+                etag: String::new(),
+                bytes: None,
+            };
+            assert!(
+                a.refresh(&entry).is_err(),
+                "stale listing opened a different or revoked file"
+            );
+        }
+    }
 
     #[test]
     fn browses_uploads_and_renames_only_matching_revisions_over_tls() {
@@ -545,7 +778,9 @@ mod transport_tests {
         assert!(upload("\"v1\"").is_err());
         assert_eq!(upload("\"v1\"").unwrap(), "\"v2\"");
         std::fs::remove_file(path).unwrap();
-        let rename = |name| account.rename(&entries[0].href, "\"v2\"", name);
+        let mut synced = entries[0].clone();
+        synced.etag = "\"v2\"".into();
+        let rename = |name| account.rename(&synced, name);
         assert!(rename("../other.pdf").is_err());
         assert!(rename("other.epub").is_err());
         assert!(rename("Müller, Anna.pdf").is_err());

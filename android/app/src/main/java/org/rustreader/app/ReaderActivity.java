@@ -131,6 +131,10 @@ public final class ReaderActivity extends Activity
     status.setText("Open an EPUB, PDF or comic");
     Uri initial = saved == null ? null : saved.getParcelable("uri");
     if (initial == null) initial = getIntent().getData();
+    if (initial != null && "rustreader".equals(initial.getScheme())) {
+      cloud.fileLink(initial.toString());
+      return;
+    }
     if (initial == null && prefs.contains("last")) {
       initial = Uri.parse(prefs.getString("last", ""));
       if (RecentBooks.restore(this, initial, this::open)) return;
@@ -164,7 +168,10 @@ public final class ReaderActivity extends Activity
   protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
-    if (intent.getData() != null) open(intent.getData());
+    Uri selected = intent.getData();
+    if (selected != null && "rustreader".equals(selected.getScheme()))
+      cloud.fileLink(selected.toString());
+    else if (selected != null) open(selected);
   }
 
   private Button button(LinearLayout row, String label, Runnable action) {

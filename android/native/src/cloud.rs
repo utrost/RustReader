@@ -44,6 +44,34 @@ pub extern "system" fn Java_org_rustreader_app_Native_cloudFolder(
     deliver(&mut env, result)
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudBook(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    selection: JString,
+    is_link: jni::sys::jboolean,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let selection = string(&mut env, selection)?;
+        let entry = if is_link != 0 {
+            a.resolve_link(&selection)?
+        } else {
+            serde_json::from_str(&selection).map_err(|e| e.to_string())?
+        };
+        let current = a.refresh(&entry)?;
+        let mut result = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+        result["strongRevision"] = current.has_strong_revision().into();
+        env.new_string(result.to_string())
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_cloudDownload(
     mut env: JNIEnv,
     _: JClass,
@@ -112,8 +140,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_cloudRename(
         let entry: Entry =
             serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
         let arg = string(&mut env, name)?;
-        let value = serde_json::to_string(&a.rename(&entry.href, &entry.etag, &arg)?)
-            .map_err(|e| e.to_string())?;
+        let value = serde_json::to_string(&a.rename(&entry, &arg)?).map_err(|e| e.to_string())?;
         env.new_string(value)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())

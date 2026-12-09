@@ -9,6 +9,7 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 reader-core = {path = "crates/reader-core"}
 reader-cloud = {path = "crates/reader-cloud"}
+url = "2"
 keyring = {version = "3", features = ["apple-native","windows-native","sync-secret-service","crypto-rust","vendored"]}
 reader-pdf = {path = "crates/reader-pdf"}
 image = { version = "0.25", default-features = false, features = ["png","pnm","jpeg","webp","gif","bmp"] }

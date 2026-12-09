@@ -57,8 +57,9 @@ fn download(
     entry: &Entry,
     progress: &Progress,
 ) -> Result<PathBuf> {
-    download_to(&directory()?, settings, entry, progress, |file| {
-        account.download(entry, file, |n| {
+    let current = account.refresh(entry)?;
+    download_to(&directory()?, settings, &current, progress, |file| {
+        account.download(&current, file, |n| {
             progress.bytes.store(n, Ordering::Relaxed);
             !progress.cancelled.load(Ordering::Relaxed)
         })
@@ -82,6 +83,38 @@ fn record_path(records: &Path, user: &str, entry: &Entry, dest: &Path) -> PathBu
     }
 }
 
+fn identity_record(records: &Path, settings: &Settings, entry: &Entry, dest: &Path) -> PathBuf {
+    let Some(id) = entry.file_id else {
+        return record_path(records, &settings.user, entry, dest);
+    };
+    let scope = serde_json::to_vec(&(
+        "file-id",
+        settings.address.trim().trim_end_matches('/'),
+        &settings.user,
+        dest.as_os_str(),
+        id,
+    ))
+    .expect("serializable key");
+    records.join(format!("{:x}", Sha256::digest(scope)))
+}
+
+fn previous_copy(
+    records: &Path,
+    settings: &Settings,
+    entry: &Entry,
+    dest: &Path,
+    record: &Path,
+) -> Option<CopyRecord> {
+    let old = record_path(records, &settings.user, entry, dest);
+    let load = |p: &Path| serde_json::from_slice::<CopyRecord>(&fs::read(p).ok()?).ok();
+    load(record).or_else(|| {
+        if old == record || record.exists() {
+            return None;
+        }
+        load(&old).filter(|c| !entry.etag.is_empty() && c.etag == entry.etag)
+    })
+}
+
 struct Upload {
     entry: Entry,
     record: PathBuf,
@@ -89,18 +122,16 @@ struct Upload {
     local: PathBuf,
     rename: bool,
     destination: PathBuf,
-    user: String,
+    settings: Settings,
 }
 
 impl Upload {
     fn prepare(settings: &Settings, entry: Entry) -> Result<Self> {
         let dest = settings.destination.canonicalize().map_err(err)?;
-        let record = record_path(&directory()?, &settings.user, &entry, &dest);
-        let copy: CopyRecord = serde_json::from_slice(
-            &fs::read(&record)
-                .map_err(|_| "Download this book to this folder before syncing changes.")?,
-        )
-        .map_err(err)?;
+        let records = directory()?;
+        let record = identity_record(&records, settings, &entry, &dest);
+        let copy = previous_copy(&records, settings, &entry, &dest, &record)
+            .ok_or("Download this book to this folder before syncing changes.")?;
         if copy.etag.is_empty() || copy.etag != entry.etag {
             return Err("The remote revision differs from the downloaded copy. Download and review it before syncing.".into());
         }
@@ -112,11 +143,15 @@ impl Upload {
             local,
             rename: false,
             destination: dest,
-            user: settings.user.clone(),
+            settings: settings.clone(),
         })
     }
 
     fn send(self, account: &Account) -> Result<String> {
+        let verified = account.refresh(&self.entry)?;
+        if verified.etag != self.copy.etag {
+            return Err("The remote book changed. Download and review it before syncing.".into());
+        }
         let mut snapshot = tempfile::tempfile().map_err(err)?;
         let (size, digest) = reader_cloud::transfer(
             &mut File::open(&self.local).map_err(err)?,
@@ -158,17 +193,16 @@ impl Upload {
             save(&self.record, &copy)?;
         }
         if rename {
-            let moved = account
-                .rename(&entry.href, &copy.etag, local_name)
-                .map_err(|e| {
-                    if changed {
-                        format!("Edits uploaded under the original name. {e}")
-                    } else {
-                        e
-                    }
-                })?;
+            entry.etag = copy.etag.clone();
+            let moved = account.rename(&entry, local_name).map_err(|e| {
+                if changed {
+                    format!("Edits uploaded under the original name. {e}")
+                } else {
+                    e
+                }
+            })?;
             let records = self.record.parent().ok_or("Missing sync directory")?;
-            let new_record = record_path(records, &self.user, &moved, &self.destination);
+            let new_record = identity_record(records, &self.settings, &moved, &self.destination);
             copy.etag = moved.etag.clone();
             save(&new_record, &copy).map_err(|e| {
                 format!("Renamed on Nextcloud, but could not store the new location: {e}")
@@ -198,30 +232,46 @@ fn download_to(
     fetch: impl FnOnce(&mut NamedTempFile) -> Result<String>,
 ) -> Result<PathBuf> {
     let dest = settings.destination.canonicalize().map_err(err)?;
-    let record = record_path(records, &settings.user, entry, &dest);
+    let record = identity_record(records, settings, entry, &dest);
+    let _lock = crate::file_state::lock_file(record.with_extension("lock")).map_err(err)?;
     let active = || !progress.cancelled.load(Ordering::Relaxed);
-    if let Some(copy) = fs::read(&record)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<CopyRecord>(&b).ok())
-    {
-        if copy.path.parent() == Some(dest.as_path())
-            && !entry.etag.is_empty()
-            && copy.etag == entry.etag
-        {
-            if let Ok(mut input) = File::open(&copy.path) {
-                if reader_cloud::transfer(&mut input, &mut std::io::sink(), |_| active())
-                    .is_ok_and(|(_, hash)| hash == copy.digest)
-                {
-                    return Ok(copy.path);
-                }
-            }
+    let previous = previous_copy(records, settings, entry, &dest, &record)
+        .filter(|copy| copy.path.parent() == Some(dest.as_path()));
+    let local_matches = |copy: &CopyRecord| {
+        File::open(&copy.path).ok().is_some_and(|mut f| {
+            reader_cloud::transfer(&mut f, &mut std::io::sink(), |_| active())
+                .is_ok_and(|(_, digest)| digest == copy.digest)
+        })
+    };
+    let store = |copy: &CopyRecord| -> Result<()> {
+        save(&record, copy)?;
+        let legacy = record_path(records, &settings.user, entry, &dest);
+        if legacy != record && legacy.exists() {
+            fs::remove_file(legacy).map_err(err)?;
         }
+        Ok(())
+    };
+    if let Some(copy) = previous
+        .as_ref()
+        .filter(|c| entry.has_strong_revision() && c.etag == entry.etag && local_matches(c))
+    {
+        if !record.exists() {
+            store(copy)?;
+        }
+        return Ok(copy.path.clone());
     }
     if !active() {
         return Err("Download cancelled.".into());
     }
     let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
     let digest = fetch(&mut tmp)?;
+    if let Some(mut copy) =
+        previous.filter(|c| entry.file_id.is_some() && c.digest == digest && local_matches(c))
+    {
+        copy.etag = entry.etag.clone();
+        store(&copy)?;
+        return Ok(copy.path);
+    }
     tmp.as_file().sync_all().map_err(err)?;
     let clean = entry
         .name
@@ -246,15 +296,12 @@ fn download_to(
         let path = dest.join(filename);
         match tmp.persist_noclobber(&path) {
             Ok(_) => {
-                save(
-                    &record,
-                    &CopyRecord {
-                        source: None,
-                        path: path.clone(),
-                        etag: entry.etag.clone(),
-                        digest,
-                    },
-                )?;
+                store(&CopyRecord {
+                    source: None,
+                    path: path.clone(),
+                    etag: entry.etag.clone(),
+                    digest,
+                })?;
                 return Ok(path);
             }
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => tmp = e.file,
@@ -272,6 +319,7 @@ enum Update {
 #[derive(Default)]
 pub struct Browser {
     pub open: bool,
+    link: String,
     loaded: bool,
     syncing: bool,
     uploading: bool,
@@ -285,6 +333,11 @@ pub struct Browser {
     transferring: bool,
 }
 impl Browser {
+    pub fn file_link(&mut self, link: String) {
+        self.browse(false);
+        self.link = link;
+    }
+
     pub fn browse(&mut self, sync: bool) {
         self.open = true;
         self.syncing = sync;
@@ -469,12 +522,26 @@ impl Browser {
             } else if let Some((account, parents, entries)) = &self.folder {
                 let mut next = None;
                 let mut selected = None;
+                let mut open_link = false;
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.syncing, false, "Open a book");
                     ui.selectable_value(&mut self.syncing, true, "Sync local changes");
                 });
                 if self.syncing {
                     ui.label("Choose the remote book to update.");
+                } else {
+                    ui.label("Nextcloud file link");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.link).hint_text("https://…/f/123"),
+                        );
+                        open_link = ui
+                            .add_enabled(
+                                !self.link.trim().is_empty(),
+                                egui::Button::new("Open link"),
+                            )
+                            .clicked();
+                    });
                 }
                 ui.label(parents.last().unwrap());
                 if parents.len() > 1 && ui.button("Parent folder").clicked() {
@@ -512,7 +579,14 @@ impl Browser {
                 if ui.button("Connection settings").clicked() {
                     self.folder = None;
                 }
-                if let Some(path) = next {
+                if open_link {
+                    let link = self.link.clone();
+                    let settings = self.settings.clone();
+                    self.start(ctx, true, move |p| {
+                        let entry = account.resolve_link(&link)?;
+                        download(&account, &settings, &entry, &p).map(Update::Book)
+                    });
+                } else if let Some(path) = next {
                     self.start(ctx, false, move |_| {
                         let data = account.list(path.last().unwrap())?;
                         Ok(Update::Folder((account, path, data)))
@@ -592,6 +666,88 @@ impl Browser {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    #[ignore = "run via tests/check_nextcloud_identity.py with isolated reader settings"]
+    fn opens_disposable_nextcloud_book() {
+        let var = |key| std::env::var(key).unwrap();
+        let workspace = PathBuf::from(var("RR_TEST_DESKTOP"));
+        let entry: Entry =
+            serde_json::from_slice(&fs::read(var("RR_TEST_DAV_ENTRY")).unwrap()).unwrap();
+        let settings = Settings {
+            address: var("RR_TEST_DAV_SERVER"),
+            user: var("RR_TEST_DAV_USER"),
+            destination: workspace.join("downloads"),
+            ..Default::default()
+        };
+        let path = download_to(
+            &workspace.join("records"),
+            &settings,
+            &entry,
+            &Progress::default(),
+            |out| {
+                let incoming =
+                    std::env::var("RR_TEST_DAV_BYTES").expect("unexpected repeat download");
+                let mut input = File::open(incoming).map_err(err)?;
+                reader_cloud::transfer(&mut input, out, |_| true).map(|(_, sha)| sha)
+            },
+        )
+        .unwrap();
+        let mut reader = crate::Reader::open(&path).unwrap();
+        assert_eq!(
+            reader.pos.page + 1,
+            var("RR_TEST_PAGE").parse::<usize>().unwrap()
+        );
+        let dir = reader.statefile.parent().unwrap().to_owned();
+        reader.recent.as_ref().unwrap().remember(&dir).unwrap();
+        assert_eq!(
+            crate::recent::read(&dir).unwrap().len(),
+            var("RR_TEST_HISTORY").parse::<usize>().unwrap()
+        );
+        if var("RR_TEST_HISTORY") == "1" && reader.pos.page == 0 {
+            assert!(reader.doc.page_count() >= 20);
+            reader.pos.page = 19;
+            reader.changed();
+            reader.save();
+            assert_eq!(
+                reader.recent.as_ref().unwrap().location(&dir).as_deref(),
+                Some("Page 20")
+            );
+        }
+    }
+
+    #[test]
+    fn identity_records_follow_moves_and_isolate_replacements_and_accounts() {
+        let records = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            address: "https://example.test/cloud/remote.php/dav/files/me".into(),
+            user: "me".into(),
+            destination: downloads.path().into(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            href: format!("{}/Book.pdf", settings.address),
+            name: "Book.pdf".into(),
+            file_id: Some(31),
+            etag: "\"rev\"".into(),
+            bytes: Some(4),
+            folder: false,
+        };
+        let key = |s: &Settings, e: &Entry| identity_record(records.path(), s, e, downloads.path());
+        let first = key(&settings, &entry);
+        entry.href = format!("{}/Shelf/Renamed.pdf", settings.address);
+        entry.name = "Renamed.pdf".into();
+        assert_eq!(key(&settings, &entry), first);
+        let mut other = settings.clone();
+        other.user = "recipient".into();
+        assert_ne!(key(&other, &entry), first);
+        other = settings.clone();
+        other.address = "https://example.test/second/remote.php/dav/files/me".into();
+        assert_ne!(key(&other, &entry), first);
+        entry.file_id = Some(48);
+        assert_ne!(key(&settings, &entry), first);
+    }
     #[test]
     fn synced_record_matches_relisted_filename_and_recognizes_old_downloads() {
         let records = tempfile::tempdir().unwrap();
@@ -599,6 +755,7 @@ mod tests {
         let dir = records.path();
         let dest = downloads.path();
         let mut entry = Entry {
+            file_id: None,
             href: "https://example.test/books/M%C3%BCller,%20Anna.pdf".into(),
             name: "Müller, Anna.pdf".into(),
             folder: false,
@@ -627,10 +784,11 @@ mod tests {
             ..Default::default()
         };
         let mut entry = Entry {
+            file_id: None,
             href: "https://example.test/a/NUL.pdf".into(),
             name: "NUL.pdf".into(),
             folder: false,
-            etag: "1".into(),
+            etag: "\"1\"".into(),
             bytes: Some(4),
         };
         let progress = Progress::default();
@@ -654,7 +812,7 @@ mod tests {
         assert_ne!(first, second);
         entry.href = "https://example.test/b/NUL.pdf".into();
         assert_ne!(store(&entry), second);
-        entry.etag = "2".into();
+        entry.etag = "\"2\"".into();
         assert!(
             download_to(records.path(), &settings, &entry, &progress, |file| {
                 file.write_all(b"partial").unwrap();

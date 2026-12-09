@@ -24,6 +24,10 @@ final class Native {
   static native String cloudFolder(String address, String user, String password, String folder)
       throws IOException;
 
+  static native String cloudBook(
+      String address, String user, String password, String selection, boolean link)
+      throws IOException;
+
   static native String cloudUpload(
       String address, String user, String password, String href, String etag, String snapshot)
       throws IOException;
