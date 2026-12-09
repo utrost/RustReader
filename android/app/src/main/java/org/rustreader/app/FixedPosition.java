@@ -22,10 +22,10 @@ final class FixedPosition {
     autoSpread = store.getBoolean("autoSpread", false);
     pairCover = store.getBoolean("pairCover", false);
     rtl = store.getBoolean("rtl", false);
-    fitPage = store.getBoolean("fitPage", false);
-    zoom = Math.max(1, Math.min(4, store.getFloat("zoom", 1)));
-    x = store.getFloat("x", 0);
-    y = store.getFloat("y", 0);
+    fitPage = true;
+    zoom = 1;
+    // Continuous mode stores the vertical location as a fraction of this page.
+    y = continuous ? store.getFloat("y", 0) : 0;
   }
 
   android.os.Bundle snapshot() {

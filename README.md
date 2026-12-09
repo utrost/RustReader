@@ -6,6 +6,8 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+**In development.** PDFs and comics open at the saved page, fitted to the reader window. EPUB text reflows to the window at your chosen type size. In paged view, scroll down past the bottom to enter the next page, or up past the top to enter the previous page at its bottom. Press **Space** to advance one page or facing spread. Continuous vertical view scrolls through page boundaries. Switching back to an open desktop tab restores its zoom and scroll position.
+
 **New in 0.8.0.** Open multiple books in desktop tabs. Inactive tabs release their renderers and restore your reading position when selected. **More → Recent books…** remembers ten books on desktop and Android and follows in-app renames. **View → Auto-crop margins** fits PDFs and comics to their content. RustReader now uses AGPL-3.0-only.
 
 **New in 0.7.0.** Save EPUB and PDF metadata to the open book on writable Android storage or desktop. The filename dropdown includes a surname-first format. Sync an edited local copy back to Nextcloud and optionally rename the remote file to match. RustReader checks for server changes and filename collisions.
@@ -84,7 +86,7 @@ The desktop app also accepts a dropped file or a path on the command line.
 | Navigation | Paged text, adjustable type size, hierarchical contents, footnotes and return links | Page number, embedded bookmarks, fit width, fit page and zoom | Page number, natural filename order, fit width, fit page and zoom |
 | Search | Search chapter text and jump to a passage | Search embedded or locally recognized text and highlight the selected match | Metadata filter |
 | Book details | Contributors, identifiers, languages, subjects, descriptions, refinements and custom fields | Document information, custom properties and XMP fields | Embedded ComicInfo.xml fields |
-| Resume | Chapter, text offset or illustration and type size | Page, spread, zoom, fit and scroll | Page, spread, zoom, fit and scroll |
+| Resume | Chapter, text offset or illustration and type size | Saved page and layout, fitted on open | Saved page and layout, fitted on open |
 
 On desktop, arrows or Page Up and Page Down turn pages. Ctrl+O opens a file and Ctrl+F focuses Find. Use Command on a Mac. Enter runs the search, F3 and Shift+F3 visit the next and previous occurrence, and Escape closes the panel. **Book details** keeps the passage visible and lets you filter long metadata lists. Search results appear as chapters or PDF pages are scanned. For a scanned PDF, use **Recognize scanned pages** to make its text searchable. Android includes English and German language models. Desktop uses a local Tesseract installation.
 
@@ -124,7 +126,7 @@ Press **F1** for keyboard help. **F6** moves focus between the reading page and 
 
 | While reading | Keys |
 | --- | --- |
-| Turn pages | Left / Right or Page Up / Page Down |
+| Turn pages | Left / Right, Page Up / Page Down, or Space to advance |
 | Select and copy a passage | **F7** opens **Page actions**. On Android choose **Select passage**. Move the caret with arrows, extend the selection with **Shift+arrows**, then press **Ctrl+C** (**Command+C** on Mac). Press **Alt+H** to highlight or **Alt+N** to add a note. |
 | Follow a reference or enlarge an EPUB illustration | **F7**, then choose the link or illustration on this page. In a PDF spread, choose either page. |
 | Go to a PDF or comic page | **Ctrl+G** (**Command+G** on Mac), enter the page, then confirm. PDFs with the bundled engine also accept printed labels. |

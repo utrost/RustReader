@@ -8,9 +8,26 @@ Install **RustReader-android.apk** from the [GitHub release](https://github.com/
 2. Hold an English or German word and choose **Look up**. Choose a local dictionary for each language. Try a word containing an umlaut with Wi-Fi off. Dismiss the definition and check the same passage is visible.
 3. Open a different EPUB from the file manager. Record whether it opens directly. If the BOOX file manager uses a different label for the default reader, please include that label.
 
+### Physical BOOX results for 0.8.0
+
+On 7 December 2026, the signed release ran on a BOOX Go 10.3 (Go103), Android 12, firmware 4.2, at 1860 × 2480. After USB installation, Android reported RustReader disabled for the current user. Enabling the installed package made its EPUB activity available in the file chooser.
+
+In Android Files, opening the German sample **Der Apfelgarten** offered RustReader and NeoReader. Choosing **RustReader → Just once** opened the book. Tapping the right and left page edges moved forward and back. The visible passage matched pixel for pixel after sleep/wake and again after closing the app, stopping its process and reopening the EPUB from Files.
+
+The release benchmark ran three trials each on two small synthetic books, one English and one German. It checked that increasing the font size and reopening the book preserved the reading anchor.
+
+| Operation | Mean | Maximum |
+| --- | ---: | ---: |
+| Open an EPUB | 431 ms | 491 ms |
+| Advance 19 pages in sequence | 667 ms | 709 ms |
+| Reflow after increasing font size | 23 ms | 26 ms |
+| Reopen at the saved passage | 416 ms | 522 ms |
+
+These times measure when the app exposes the updated page. During a visual spot check of page turns in *Der Apfelgarten*, the tester reported no distracting ghosting. Panel refresh latency was not measured.
+
 ## 11-inch tablet
 
-1. Open a PDF from Files, choose **RustReader → Always** and turn to a numbered page. Open a different PDF, then reopen the first. Check the page and zoom. EPUB and PDF have independent defaults.
+1. Open a PDF from Files, choose **RustReader → Always** and turn to a numbered page. Open a different PDF, then reopen the first. In 0.8.0, check the page and zoom. In development builds, check that the saved page opens fitted to the screen. EPUB and PDF have independent defaults.
 2. Choose **View → Auto-crop margins** (**Fit to content** in v0.7.0) on a PDF with wide margins. Check that the content fits the width after switching from fit-page or manual zoom. Hold a word, extend the selection, and add a highlight and a note. Switch between a two-page spread and continuous vertical scrolling. Rotate the device and check the highlight still covers the same words. Use **Adjust margins** to bring marginal text back.
 3. In **Navigate → Notes & highlights**, export an annotated PDF copy. Open the copy in a second PDF viewer and check the highlight and note. Check a CBZ and a CBR for legible pages, correct spread order and resume.
 4. In **More → Open from Nextcloud**, enter your personal WebDAV URL from Nextcloud Files settings, username and an app password. Choose a device folder such as a subfolder of Documents. Download a book from a nested folder, advance a page, then reopen the downloaded file from Files with Wi-Fi off. Reconnect and choose the same remote book again. Check that the device folder still contains a single copy. Use a disposable EPUB or PDF for the write check. Open **Book details → Edit metadata**, change the title, use **Save to open book**, then reopen it. Choose the surname-first filename format and **Rename open file**. In **More → Sync changes to Nextcloud**, select the original remote book, choose the renamed device file and tick **Also rename on Nextcloud**. Verify the filename and title in Nextcloud Files.
@@ -24,5 +41,5 @@ Include the device model, Android version, RustReader version, document type, an
 
 In Android Files, tap the document normally. When Android asks which app to use, select RustReader and **Always**. To change an existing default, open **Settings → Apps → the current reader → Open by default → Clear defaults** (the wording varies). Tap the file again. A file manager's explicit **Open with…** chooser or its own reader assignment can override normal default resolution. Choose its file-type association when it offers one.
 
-We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. BOOX-specific menu wording, e-ink refresh, hardware keys, and tablet latency await checks on the physical devices.
+We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. The physical BOOX check above used **Just once**. Its persistent default and hardware keys still need confirmation, as does latency on the 11-inch tablet.
 

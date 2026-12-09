@@ -124,6 +124,13 @@ adb shell am instrument -w org.rustreader.benchmark/org.rustreader.app.EpubBench
 adb shell am instrument -w -e mode endurance -e minutes 30 org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
 ```
 
+In development builds, use the same staged EPUB to check that the mouse wheel moves forward and back to the same passage and that **Space** advances one page. The PDF and CBZ gesture check creates its own sample documents. It checks wheel scrolling within a zoomed page, turning at its edges, and reopening the saved page fitted to the screen.
+
+```sh
+adb shell am instrument -w -e mode paging org.rustreader.benchmark/org.rustreader.app.EpubBenchmark
+adb shell am instrument -w -e mode gestures org.rustreader.benchmark/org.rustreader.app.TabletBenchmark
+```
+
 The long-chapter check reconstructs every text character and visits every illustration across paragraph boundaries in an instrumented reading view. It also checks backward turns, reflow and restoring a deep location.
 
 ```sh

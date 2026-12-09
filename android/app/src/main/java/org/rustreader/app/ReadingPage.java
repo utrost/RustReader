@@ -615,6 +615,19 @@ final class ReadingPage extends View {
   }
 
   @Override
+  public boolean onGenericMotionEvent(MotionEvent event) {
+    float delta = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+    if (loaded
+        && event.getActionMasked() == MotionEvent.ACTION_SCROLL
+        && android.view.KeyEvent.metaStateHasNoModifiers(event.getMetaState())
+        && Math.abs(delta) > Math.abs(event.getAxisValue(MotionEvent.AXIS_HSCROLL))) {
+      listener.turn(delta < 0);
+      return true;
+    }
+    return super.onGenericMotionEvent(event);
+  }
+
+  @Override
   public boolean onTouchEvent(MotionEvent event) {
     if (selected.touch(event)) return true;
     if (event.getAction() == MotionEvent.ACTION_DOWN) {
