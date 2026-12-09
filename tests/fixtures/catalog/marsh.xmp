@@ -62,6 +62,7 @@
       <dc:subject>
         <rdf:Bag>
           <rdf:li>Garden shelf</rdf:li>
+          <rdf:li xml:lang="en">Garden shelf</rdf:li>
           <rdf:li>Dewey 580</rdf:li>
         </rdf:Bag>
       </dc:subject>

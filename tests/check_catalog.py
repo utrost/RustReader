@@ -4,41 +4,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import zipfile
 import xml.etree.ElementTree as ET
 
-FIXTURES = Path(__file__).parent / "fixtures" / "catalog"
+from catalog_corpus import FIXTURES, epub, pdf
+
 READER = Path(sys.argv[1]).resolve()
-
-
-def epub(path, package):
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("mimetype", "application/epub+zip")
-        archive.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="Book/book.opf"/></rootfiles></container>')
-        archive.writestr("Book/book.opf", package)
-        archive.writestr("Book/page.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Marsh Atlas</p></body></html>')
-
-
-def pdf(path, packet):
-    packet = packet.encode()
-    objects = [
-        b"<< /Type /Catalog /Metadata 4 0 R /Pages 2 0 R >>",
-        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 500] /Resources << >> >>",
-        f"<< /Type /Metadata /Subtype /XML /Length {len(packet)} >>\nstream\n".encode() + packet + b"\nendstream",
-        b"<< /Title (Marsh Atlas) /Subject (A field guide to marsh plants.) /Author (Ada Reed & Leo Fen) /Keywords (Garden shelf, Dewey 580) >>",
-    ]
-    data = bytearray(b"%PDF-1.6\n")
-    offsets = []
-    for index, obj in enumerate(objects, 1):
-        offsets.append(len(data))
-        data.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
-    offset = len(data)
-    data.extend(b"xref\n0 6\n0000000000 65535 f \n")
-    for pos in offsets:
-        data.extend(f"{pos:010} 00000 n \n".encode())
-    data.extend(f"trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n{offset}\n%%EOF\n".encode())
-    path.write_bytes(data)
 
 
 def catalog(path):

@@ -1,0 +1,20 @@
+{
+  "title": "Marsh Atlas",
+  "readerTitle": "Marsh Atlas – Ufer & Wiesen",
+  "curatedTitle": "Marsh Atlas (curated edition)",
+  "publisher": "Reed Press",
+  "libraryPublisher": "Éditions du Marais",
+  "authors": ["Ada Reed", "Leo Fen"],
+  "contributors": [["Mara Beck", "edt"], ["Mara Beck", "trl"]],
+  "subjects": ["Garden shelf", "Garden shelf", "Dewey 580"],
+  "isbn": "9780000000002",
+  "isbnSources": {"epub": 2, "pdf": 4},
+  "pdfInfoAuthor": "Ada Reed & Leo Fen",
+  "pdfInfoKeywords": "Garden shelf, Dewey 580",
+  "workReference": {"record": "DNB-WORK-7", "scope": "work"},
+  "providerRecord": {
+    "provider": "loc",
+    "id": "roundtrip-fixture",
+    "url": "https://example.invalid/editions/roundtrip-fixture"
+  }
+}
