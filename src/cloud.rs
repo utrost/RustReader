@@ -320,6 +320,7 @@ enum Update {
 pub struct Browser {
     pub open: bool,
     link: String,
+    handoff: bool,
     loaded: bool,
     syncing: bool,
     uploading: bool,
@@ -336,10 +337,12 @@ impl Browser {
     pub fn file_link(&mut self, link: String) {
         self.browse(false);
         self.link = link;
+        self.handoff = true;
     }
 
     pub fn browse(&mut self, sync: bool) {
         self.open = true;
+        self.handoff = false;
         self.syncing = sync;
         self.pending = None;
         self.error.clear();
@@ -364,9 +367,9 @@ impl Browser {
     }
     fn connect(&mut self, ctx: &egui::Context) {
         let settings = self.settings.clone();
-
+        let link = self.handoff.then(|| self.link.clone());
         let password = std::mem::take(&mut self.password);
-        self.start(ctx, false, move |progress| {
+        self.start(ctx, link.is_some(), move |progress| {
             let key = format!(
                 "{:x}",
                 Sha256::digest(format!("{}\0{}", settings.address.trim(), settings.user))
@@ -381,8 +384,14 @@ impl Browser {
                 password
             };
             let account = Arc::new(Account::new(&settings.address, &settings.user, &pass)?);
-            let root = account.root().to_owned();
-            let entries = account.list(&root)?;
+            let result = if let Some(link) = link {
+                let entry = account.resolve_link(&link)?;
+                Update::Book(download(&account, &settings, &entry, &progress)?)
+            } else {
+                let root = account.root().to_owned();
+                let entries = account.list(&root)?;
+                Update::Folder((account, vec![root], entries))
+            };
             if progress.cancelled.load(Ordering::Relaxed) {
                 return Err("Connection cancelled.".into());
             }
@@ -398,9 +407,19 @@ impl Browser {
                 }
             }
             save(&directory()?.join("settings.json"), &settings)?;
-            Ok(Update::Folder((account, vec![root], entries)))
+            Ok(result)
         });
     }
+
+    fn open_connected_link(&mut self, ctx: &egui::Context, account: Arc<Account>) {
+        let link = self.link.clone();
+        let settings = self.settings.clone();
+        self.start(ctx, true, move |progress| {
+            let entry = account.resolve_link(&link)?;
+            download(&account, &settings, &entry, &progress).map(Update::Book)
+        });
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
         if !self.open {
             return None;
@@ -412,7 +431,7 @@ impl Browser {
                 .and_then(|d| fs::read(d.join("settings.json")).ok())
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
-            if self.settings.remember && self.settings.destination.is_dir() {
+            if !self.handoff && self.settings.remember && self.settings.destination.is_dir() {
                 self.connect(ctx);
             }
         }
@@ -519,6 +538,15 @@ impl Browser {
                 } else if ui.button("Back to folder").clicked() {
                     self.pending = None;
                 }
+            } else if let Some((account, _, _)) = self.folder.as_ref().filter(|_| self.handoff) {
+                ui.label(&self.link);
+                ui.label(format!("Account: {}", self.settings.user));
+                if ui.button("Open link").clicked() {
+                    self.open_connected_link(ctx, account.clone());
+                }
+                if ui.button("Connection settings").clicked() {
+                    self.folder = None;
+                }
             } else if let Some((account, parents, entries)) = &self.folder {
                 let mut next = None;
                 let mut selected = None;
@@ -580,12 +608,7 @@ impl Browser {
                     self.folder = None;
                 }
                 if open_link {
-                    let link = self.link.clone();
-                    let settings = self.settings.clone();
-                    self.start(ctx, true, move |p| {
-                        let entry = account.resolve_link(&link)?;
-                        download(&account, &settings, &entry, &p).map(Update::Book)
-                    });
+                    self.open_connected_link(ctx, account);
                 } else if let Some(path) = next {
                     self.start(ctx, false, move |_| {
                         let data = account.list(path.last().unwrap())?;
@@ -608,6 +631,9 @@ impl Browser {
                     });
                 }
             } else {
+                if self.handoff {
+                    ui.label(&self.link);
+                }
                 ui.label("WebDAV URL from Nextcloud Files settings");
                 ui.text_edit_singleline(&mut self.settings.address);
                 ui.label("Username");
@@ -630,7 +656,7 @@ impl Browser {
                 if ui
                     .add_enabled(
                         self.settings.destination.is_dir(),
-                        egui::Button::new("Connect"),
+                        egui::Button::new(if self.handoff { "Open link" } else { "Connect" }),
                     )
                     .clicked()
                 {
@@ -666,6 +692,28 @@ impl Browser {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn external_link_is_checked_before_browsing_the_account() {
+        let mut browser = Browser::default();
+        browser.file_link("rustreader://other.invalid/f/123".into());
+        browser.settings.address = "https://127.0.0.1:1/remote.php/dav/files/reader/".into();
+        browser.settings.user = "reader".into();
+        browser.password = "fixture".into();
+        browser.connect(&egui::Context::default());
+        let result = browser
+            .job
+            .take()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Choose a file link from the connected Nextcloud server.")
+        );
+        browser.browse(false);
+        assert!(!browser.handoff);
+    }
 
     #[test]
     #[ignore = "run via tests/check_nextcloud_identity.py with isolated reader settings"]

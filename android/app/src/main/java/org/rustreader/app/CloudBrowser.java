@@ -112,7 +112,7 @@ final class CloudBrowser {
     try {
       password = credential(null);
       parents.clear();
-      list("");
+      connect(null);
     } catch (Exception failure) {
       settings();
     }
@@ -176,7 +176,7 @@ final class CloudBrowser {
 
                         dialog.dismiss();
                         parents.clear();
-                        list("", settings);
+                        connect(settings);
                       } catch (Exception e) {
                         error(e);
                       }
@@ -243,6 +243,16 @@ final class CloudBrowser {
     list(href, null);
   }
 
+  private void connect(SharedPreferences.Editor settings) {
+    if (requestedLink == null) {
+      list("", settings);
+    } else {
+      String link = requestedLink;
+      requestedLink = null;
+      promptLink(link, settings);
+    }
+  }
+
   private void list(String href, SharedPreferences.Editor connectedSettings) {
     final String server = address, login = user, secret = password;
     int token = ++generation;
@@ -266,12 +276,6 @@ final class CloudBrowser {
                       if (!active(token)) return;
                       wait.dismiss();
                       if (connectedSettings != null) connectedSettings.apply();
-                      if (requestedLink != null) {
-                        String link = requestedLink;
-                        requestedLink = null;
-                        promptLink(link);
-                        return;
-                      }
                       int i = parents.indexOf(path);
                       if (i < 0) parents.add(path);
                       else while (parents.size() > i + 1) parents.remove(parents.size() - 1);
@@ -284,7 +288,7 @@ final class CloudBrowser {
                                   names,
                                   (d, index) -> {
                                     if (index < offset) {
-                                      promptLink("");
+                                      promptLink("", null);
                                       return;
                                     }
                                     JSONObject entry = entries.optJSONObject(index - offset);
@@ -315,7 +319,7 @@ final class CloudBrowser {
         .start();
   }
 
-  private void promptLink(String link) {
+  private void promptLink(String link, SharedPreferences.Editor connectedSettings) {
     EditText input = new EditText(activity);
     input.setSingleLine();
     input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -323,9 +327,12 @@ final class CloudBrowser {
     input.setText(link);
     new AlertDialog.Builder(activity)
         .setTitle("Open Nextcloud file link")
+        .setMessage("Account: " + user)
         .setView(input)
         .setNegativeButton("Cancel", null)
-        .setPositiveButton("Open link", (d, w) -> download(input.getText().toString().trim(), true))
+        .setPositiveButton(
+            "Open link",
+            (d, w) -> download(input.getText().toString().trim(), true, connectedSettings))
         .show();
   }
 
@@ -526,6 +533,11 @@ final class CloudBrowser {
   }
 
   private void download(String selection, boolean link) {
+    download(selection, link, null);
+  }
+
+  private void download(
+      String selection, boolean link, SharedPreferences.Editor connectedSettings) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
@@ -538,6 +550,7 @@ final class CloudBrowser {
                 JSONObject entry =
                     new JSONObject(Native.cloudBook(server, login, secret, selection, link));
                 if (!active(token)) return;
+                if (connectedSettings != null) connectedSettings.apply();
                 String key = copyKey(entry);
                 String tag = entry.optString("etag", "");
                 JSONObject previous = previousCopy(key, entry);

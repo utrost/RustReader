@@ -35,6 +35,8 @@ def fixture_proxy(upstream, directory):
         def forward(self):
             if self.command == "GET":
                 self.server.downloads += 1
+            if self.command == "PROPFIND" and self.headers.get("Depth") == "1":
+                self.server.folder_listings += 1
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             headers = {k: self.headers[k] for k in ("Authorization", "If-Match", "Depth", "Content-Type")
                        if k in self.headers}
@@ -57,6 +59,7 @@ def fixture_proxy(upstream, directory):
 
     proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
     proxy.downloads = 0
+    proxy.folder_listings = 0
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
     proxy.socket = tls.wrap_socket(proxy.socket, server_side=True)
@@ -127,6 +130,7 @@ def run(container):
                             "transport_tests::resolves_disposable_nextcloud_file", "--", "--exact", "--ignored"],
                            cwd=ROOT, env={**os.environ, **config}, check=True)
             assert proxy.downloads - start == int(download)
+            assert proxy.folder_listings == 0, "Opening a file link enumerated a folder"
             if path and sys.platform.startswith("linux"):
                 subprocess.run(["cargo", "test", "--locked", "--bin", "rustreader",
                                 "cloud::tests::opens_disposable_nextcloud_book", "--", "--exact", "--ignored"],
