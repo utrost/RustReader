@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cloud"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "percent-encoding",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "reader-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "reader-pdf"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "crc32fast",
  "otf-pdf-syntax",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "rustreader-android"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "jni",
  "reader-cloud",

@@ -1,6 +1,6 @@
-# Android reading check for 0.8.0
+# Android reading check for 0.9.0
 
-Install **RustReader-android.apk** from the [GitHub release](https://github.com/utrost/RustReader/releases/tag/v0.8.0). Installing over the previous GitHub release keeps its local settings. The optional benchmark ZIP is for automated timing with a computer. The checks below need only the device and a few of your own books.
+Install **RustReader-android.apk** from the [GitHub release](https://github.com/utrost/RustReader/releases/tag/v0.9.0). Installing over the previous GitHub release keeps its local settings. The optional benchmark ZIP is for automated timing with a computer. The checks below need only the device and a few of your own books.
 
 ## BOOX Go 10.3
 
@@ -27,7 +27,7 @@ These times measure when the app exposes the updated page. During a visual spot 
 
 ## 11-inch tablet
 
-1. Open a PDF from Files, choose **RustReader → Always** and turn to a numbered page. Open a different PDF, then reopen the first. In 0.8.0, check the page and zoom. In development builds, check that the saved page opens fitted to the screen. EPUB and PDF have independent defaults.
+1. Open a PDF from Files, choose **RustReader → Always** and turn to a numbered page. Open a different PDF, then reopen the first. In 0.8.0, check the page and zoom. In 0.9.0, check that the saved page opens fitted to the screen. EPUB and PDF have independent defaults.
 2. Choose **View → Auto-crop margins** (**Fit to content** in v0.7.0) on a PDF with wide margins. Check that the content fits the width after switching from fit-page or manual zoom. Hold a word, extend the selection, and add a highlight and a note. Switch between a two-page spread and continuous vertical scrolling. Rotate the device and check the highlight still covers the same words. Use **Adjust margins** to bring marginal text back.
 3. In **Navigate → Notes & highlights**, export an annotated PDF copy. Open the copy in a second PDF viewer and check the highlight and note. Check a CBZ and a CBR for legible pages, correct spread order and resume.
 4. In **More → Open from Nextcloud**, enter your personal WebDAV URL from Nextcloud Files settings, username and an app password. Choose a device folder such as a subfolder of Documents. Download a book from a nested folder, advance a page, then reopen the downloaded file from Files with Wi-Fi off. Reconnect and choose the same remote book again. Check that the device folder still contains a single copy. Use a disposable EPUB or PDF for the write check. Open **Book details → Edit metadata**, change the title, use **Save to open book**, then reopen it. Choose the surname-first filename format and **Rename open file**. In **More → Sync changes to Nextcloud**, select the original remote book, choose the renamed device file and tick **Also rename on Nextcloud**. Verify the filename and title in Nextcloud Files.
