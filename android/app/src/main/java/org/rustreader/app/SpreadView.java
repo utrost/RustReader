@@ -69,6 +69,11 @@ final class SpreadView extends View {
     invalidate();
   }
 
+  void alignBottom() {
+    scrollY = Math.max(0, height * scale() - getHeight());
+    invalidate();
+  }
+
   private float[] endpoint(boolean end) {
     int index = markedPage - first;
     float[] line = boxes;
@@ -172,6 +177,8 @@ final class SpreadView extends View {
 
   interface Listener {
     void turn(boolean forward);
+
+    void wheelTurn(boolean forward);
 
     void moved();
 
@@ -777,10 +784,18 @@ final class SpreadView extends View {
 
   @Override
   public boolean onGenericMotionEvent(MotionEvent event) {
-    if (continuous && event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-      scrollY -=
-          event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-              * ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor();
+    float delta = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+    if (event.getActionMasked() == MotionEvent.ACTION_SCROLL
+        && android.view.KeyEvent.metaStateHasNoModifiers(event.getMetaState())
+        && Math.abs(delta) > Math.abs(event.getAxisValue(MotionEvent.AXIS_HSCROLL))
+        && pages.length > 0) {
+      boolean forward = delta < 0;
+      float bottom = Math.max(0, height * scale() - getHeight());
+      if (!continuous && (forward ? scrollY >= bottom - .5f : scrollY <= .5f)) {
+        listener.wheelTurn(forward);
+        return true;
+      }
+      scrollY -= delta * ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor();
       clamp();
       invalidate();
       listener.moved();

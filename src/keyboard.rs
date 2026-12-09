@@ -2,8 +2,76 @@ use eframe::egui::{
     self, Color32, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Stroke, Vec2,
 };
 
-pub const HELP: &str = "Tab / Shift+Tab move between controls. Enter or Space activates a control. In a focused scroll area, use arrows or Page Up / Down to scroll. F6 switches between the toolbar and reading. Left / Right or Page Up / Page Down turn pages. F7 opens page text, links and illustrations. F9 hides or shows controls. In PDFs and comics, Ctrl/Cmd+G goes to a page, + / − zoom and Shift+arrows pan. Ctrl/Cmd+O opens a book in a tab. Ctrl+Tab and Ctrl+Shift+Tab switch books. Ctrl/Cmd+W closes the current tab. In a book, Ctrl/Cmd+F finds text, Ctrl/Cmd+Shift+C copies the current Find match, Ctrl/Cmd+Shift+E selects or exports a range, and Alt+Left returns to your previous place.";
+pub const HELP: &str = "Tab / Shift+Tab move between controls. Enter or Space activates a control. In a focused scroll area, use arrows or Page Up / Down to scroll. F6 switches between the toolbar and reading. Left / Right or Page Up / Page Down turn pages. Space advances while reading. Scroll past the top or bottom of a page to turn it. F7 opens page text, links and illustrations. F9 hides or shows controls. In PDFs and comics, Ctrl/Cmd+G goes to a page, + / − zoom and Shift+arrows pan. Ctrl/Cmd+O opens a book in a tab. Ctrl+Tab and Ctrl+Shift+Tab switch books. Ctrl/Cmd+W closes the current tab. In a book, Ctrl/Cmd+F finds text, Ctrl/Cmd+Shift+C copies the current Find match, Ctrl/Cmd+Shift+E selects or exports a range, and Alt+Left returns to your previous place.";
 pub const POINTER_HELP: &str = "F8 enables a keyboard pointer for any part of the window. Arrows move it, Shift moves precisely and Ctrl moves faster. Space clicks. Enter starts or ends a drag. Page Up / Down scroll the area under the pointer. Esc or F8 leaves pointer mode.";
+
+/// A physical wheel reports discrete lines; trackpads can send a stream of pixel
+/// deltas including momentum. Allow one page turn per continuous pixel gesture.
+#[derive(Default)]
+pub struct WheelPaging {
+    last_pixel: Option<(f64, bool)>,
+    pixel_distance: f32,
+    turned: bool,
+}
+
+impl WheelPaging {
+    pub fn turn(
+        &mut self,
+        input: &mut egui::InputState,
+        offset: f32,
+        extent: Option<f32>,
+    ) -> Option<bool> {
+        let mut turn = None;
+        for event in &input.events {
+            let Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+            } = event
+            else {
+                continue;
+            };
+            if !modifiers.is_none() || delta.y.abs() <= delta.x.abs() {
+                continue;
+            }
+            let forward = delta.y < 0.;
+            let at_edge = extent.is_some_and(|max| {
+                if forward {
+                    offset >= max - 0.5
+                } else {
+                    offset <= 0.5
+                }
+            });
+            if *unit == egui::MouseWheelUnit::Point {
+                if self
+                    .last_pixel
+                    .is_none_or(|(time, dir)| input.time - time > 0.18 || dir != forward)
+                {
+                    self.turned = false;
+                    self.pixel_distance = 0.;
+                }
+                self.last_pixel = Some((input.time, forward));
+                self.pixel_distance += delta.y.abs();
+                if self.turned || self.pixel_distance < 8. || !at_edge {
+                    continue;
+                }
+            } else {
+                self.last_pixel = None;
+                self.turned = false;
+            }
+            if at_edge {
+                self.turned = true;
+                turn = Some(forward);
+            }
+        }
+        // egui spreads a wheel notch across frames. Keep that remaining motion
+        // from panning the page that the notch just opened.
+        if self.turned {
+            input.smooth_scroll_delta.y = 0.;
+        }
+        turn
+    }
+}
 
 pub fn focus_ring(ctx: &egui::Context) {
     let Some(response) = ctx
@@ -223,6 +291,28 @@ impl Pointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trackpad_turns_once_at_an_edge_and_ignores_momentum_on_the_new_page() {
+        let mut wheel = WheelPaging::default();
+        let mut input = egui::InputState::default();
+        let mut scroll = |time, dy, offset| {
+            input.time = time;
+            input.events = vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., dy),
+                modifiers: Modifiers::NONE,
+            }];
+            input.smooth_scroll_delta.y = dy;
+            let turn = wheel.turn(&mut input, offset, Some(40.));
+            (turn, input.smooth_scroll_delta.y)
+        };
+        assert_eq!(scroll(0., -12., 20.), (None, -12.));
+        assert_eq!(scroll(0.02, -12., 40.), (Some(true), 0.));
+        assert_eq!(scroll(0.04, -9., 0.), (None, 0.));
+        assert_eq!(scroll(0.30, -15., 0.), (None, -15.));
+        assert_eq!(scroll(0.33, 12., 0.), (Some(false), 0.));
+    }
 
     #[test]
     fn keyboard_drag_releases_on_focus_loss_and_returns_arrow_keys_to_the_reader() {

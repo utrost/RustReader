@@ -89,11 +89,31 @@ public final class EpubBenchmark extends Instrumentation {
           if (!file.isFile())
             throw new IllegalArgumentException("Stage benchmark.epub in the app's external files");
           uri = Uri.fromFile(file);
-          for (int trial = 1; trial <= 3; trial++) {
+          if ("paging".equals(arguments.getString("mode"))) {
             reset();
-            trial(trial);
+            launch();
+            try {
+              String initial = awaitChange(null);
+              runOnMainSync(() -> TabletBenchmark.wheel(surface, -1));
+              String next = awaitChange(initial);
+              runOnMainSync(() -> TabletBenchmark.wheel(surface, 1));
+              if (!awaitChange(next).equals(initial))
+                throw new AssertionError("Wheel did not return to passage");
+              runOnMainSync(() -> surface.requestFocusFromTouch());
+              sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_SPACE);
+              if (!awaitChange(initial).equals(next))
+                throw new AssertionError("Space did not advance to passage");
+              result.putString("verified", "EPUB wheel forward, backward and Space");
+            } finally {
+              close();
+            }
+          } else {
+            for (int trial = 1; trial <= 3; trial++) {
+              reset();
+              trial(trial);
+            }
+            result.putString("timings", rows.toString());
           }
-          result.putString("timings", rows.toString());
         }
       } finally {
         if (previous == null) prefs.edit().remove("last").commit();

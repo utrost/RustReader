@@ -251,13 +251,13 @@ final class ReadingWindow {
         .setTitle("Keyboard controls")
         .setMessage(
             "Tab and Shift+Tab move between controls. Enter activates them. F6 switches between the"
-                + " toolbar and the page. Page Up and Page Down turn pages. Left and Right also"
-                + " turn pages while reading. Ctrl+Shift+E selects or exports a text range. F7"
-                + " opens page actions. Use Shift and the arrow keys to select text. F9 hides or"
-                + " shows controls. Ctrl+O opens a book, Ctrl+F finds text, Ctrl+Shift+C copies the"
-                + " current Find match. F3 and Shift+F3 visit matches, and Alt+Left returns to the"
-                + " previous place. In a PDF or comic, Ctrl+G goes to a page, + and − zoom, and"
-                + " Shift+arrows pan.")
+                + " toolbar and the page. Page Up and Page Down turn pages. Space advances while"
+                + " reading. Left and Right also turn pages while reading. Ctrl+Shift+E selects or"
+                + " exports a text range. F7 opens page actions. Use Shift and the arrow keys to"
+                + " select text. F9 hides or shows controls. Ctrl+O opens a book, Ctrl+F finds"
+                + " text, Ctrl+Shift+C copies the current Find match. F3 and Shift+F3 visit"
+                + " matches, and Alt+Left returns to the previous place. In a PDF or comic, Ctrl+G"
+                + " goes to a page, + and − zoom, and Shift+arrows pan.")
         .setPositiveButton("Close", null)
         .show();
   }
@@ -328,6 +328,10 @@ final class ReadingWindow {
           if (!reading) return false;
           action =
               () -> listener.turn((code == KeyEvent.KEYCODE_DPAD_RIGHT) != listener.rightToLeft());
+          break;
+        case KeyEvent.KEYCODE_SPACE:
+          if (!reading) return false;
+          action = () -> listener.turn(true);
           break;
         case KeyEvent.KEYCODE_PAGE_DOWN:
         case KeyEvent.KEYCODE_PAGE_UP:

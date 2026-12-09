@@ -27,6 +27,7 @@ public final class FixedActivity extends Activity
   private boolean ready;
   private int focusPage = -1;
   private Float layoutFraction;
+  private boolean landAtBottom;
   private float[] focusBounds, linkPoint, focusFacing;
   private final java.util.ArrayDeque<Bundle> history = new java.util.ArrayDeque<>();
   private java.util.function.Consumer<org.json.JSONArray> updateFields;
@@ -387,6 +388,7 @@ public final class FixedActivity extends Activity
   }
 
   private void render() {
+    landAtBottom = false;
     layoutFraction = null;
     focusPage = -1;
     focusBounds = null;
@@ -473,7 +475,10 @@ public final class FixedActivity extends Activity
           position.fitPage,
           position.continuous,
           position.page);
-    if (layoutFraction != null) {
+    if (landAtBottom) {
+      view.alignBottom();
+      landAtBottom = false;
+    } else if (layoutFraction != null) {
       view.alignPage(position.page, layoutFraction);
       layoutFraction = null;
     }
@@ -540,6 +545,14 @@ public final class FixedActivity extends Activity
     }
     position.resetPan();
     render();
+  }
+
+  @Override
+  public void wheelTurn(boolean forward) {
+    if (!ready) return;
+    int previousPage = position.page;
+    turn(forward);
+    landAtBottom = !forward && position.page != previousPage;
   }
 
   void updatePageLabel() {

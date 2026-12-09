@@ -67,8 +67,8 @@ public final class TabletBenchmark extends Instrumentation {
       }
       result.putString(
           "verified",
-          "CBZ and PDF: cover, page colors, natural order, two-finger pinch, rotation, final"
-              + " unpaired page, reopen");
+          "CBZ and PDF: wheel, Space, cover, page colors, natural order, pinch, rotation, final"
+              + " unpaired page, fitted reopen");
       return;
     }
     String name = args.getString("file", "");
@@ -371,17 +371,79 @@ public final class TabletBenchmark extends Instrumentation {
     launch();
     await("22–23");
     float[] after = values(surface());
-    for (int i = 0; i < before.length; i++)
-      if (Math.abs(after[i] - before[i]) > .01f)
-        throw new AssertionError("Lost zoom or pan on reopen");
-    record(trial, "resume_zoom", start);
+    if (after[0] != 1 || after[1] != 0 || after[2] != 0 || !surface().fitsPage())
+      throw new AssertionError("Reopened spread did not fit the screen");
+    record(trial, "resume_fitted", start);
     close();
+  }
+
+  private void wheel(float delta) {
+    SpreadView view = surface();
+    runOnMainSync(() -> wheel(view, delta));
+  }
+
+  static void wheel(View view, float delta) {
+    long now = SystemClock.uptimeMillis();
+    MotionEvent.PointerCoords point = new MotionEvent.PointerCoords();
+    point.setAxisValue(MotionEvent.AXIS_VSCROLL, delta);
+    MotionEvent.PointerProperties mouse = new MotionEvent.PointerProperties();
+    mouse.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+    MotionEvent event =
+        MotionEvent.obtain(
+            now,
+            now,
+            MotionEvent.ACTION_SCROLL,
+            1,
+            new MotionEvent.PointerProperties[] {mouse},
+            new MotionEvent.PointerCoords[] {point},
+            0,
+            0,
+            1,
+            1,
+            0,
+            0,
+            android.view.InputDevice.SOURCE_MOUSE,
+            0);
+    try {
+      view.dispatchGenericMotionEvent(event);
+    } finally {
+      event.recycle();
+    }
+  }
+
+  private void verifyWheelAndSpace() {
+    wheel(-1);
+    await("2");
+    wheel(1);
+    await("1");
+    runOnMainSync(() -> attachedSurface().requestFocusFromTouch());
+    sendKeyDownUpSync(KeyEvent.KEYCODE_SPACE);
+    await("2");
+    runOnMainSync(
+        () -> {
+          for (int step = 0; step < 5; step++) attachedSurface().adjustView(KeyEvent.KEYCODE_PLUS);
+        });
+    wheel(-1000);
+    await("2");
+    float bottom = values(surface())[2];
+    if (bottom <= 0) throw new AssertionError("Wheel did not pan a zoomed page");
+    wheel(-1);
+    await("3");
+    if (values(surface())[2] != 0) throw new AssertionError("Next page did not start at the top");
+    wheel(1);
+    await("2");
+    if (Math.abs(values(surface())[2] - bottom) > .02f)
+      throw new AssertionError("Previous page did not open at the bottom");
+    runOnMainSync(() -> attachedSurface().fit(true));
+    runOnMainSync(() -> activity.goToPage(1));
+    await("1");
   }
 
   private void verifyGestures() {
     launch();
     await("1");
     colors(0, 0);
+    verifyWheelAndSpace();
     verifyDelayedTaps();
     runOnMainSync(() -> activity.setLayout(1));
     click("›");
@@ -481,6 +543,9 @@ public final class TabletBenchmark extends Instrumentation {
     launch();
     await("4");
     colors(3, 3);
+    SpreadView reopened = surface();
+    if (!reopened.fitsPage() || values(reopened)[0] != 1)
+      throw new AssertionError("Reopened final page did not fit the screen");
     close();
   }
 

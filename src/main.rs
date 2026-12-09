@@ -91,7 +91,7 @@ impl Default for Position {
             appearance_version: 0,
             zoom: 1.,
             fit: true,
-            fit_page: false,
+            fit_page: true,
             crop_margins: false,
             crop_padding: 0.,
             spread: false,
@@ -179,6 +179,7 @@ struct Reader {
     pages: Pages,
     legacy_scroll: f32,
     fixed: fixed::FixedPages,
+    wheel: keyboard::WheelPaging,
     extract: extract::Extract,
     previews: thumbnails::Thumbnails,
     restore: bool,
@@ -223,6 +224,7 @@ impl Reader {
             let _ = recent::route(&dir, &path, id, known);
         }
         let statefile = file_state::position(&dir, &path);
+        let waking_tab = resume.is_some();
         let saved =
             match resume {
                 Some((expected, pos, _)) if statefile == expected => Some(pos),
@@ -290,6 +292,16 @@ impl Reader {
         pos.font = pos.style.unwrap_or_default().apply(defaults).size;
         pos.appearance_version = 1;
         pos.zoom = pos.zoom.clamp(0.25, 4.);
+        let fit_on_open = !waking_tab && !matches!(doc, Document::Epub(_));
+        if fit_on_open {
+            pos.fit = true;
+            pos.fit_page = true;
+            pos.zoom = 1.;
+            pos.scroll[0] = 0.;
+            if !pos.continuous {
+                pos.scroll[1] = 0.;
+            }
+        }
         let mut extract = extract::Extract::default();
         extract.ocr_pages = reader_core::ocr::Pages::new(search_cache.as_ref());
         let recent = identity.map(|id| recent::Book::new(&path, &title, id, &statefile));
@@ -323,10 +335,11 @@ impl Reader {
             pages: Pages::default(),
             legacy_scroll: 0.,
             fixed: Default::default(),
+            wheel: Default::default(),
             extract,
             previews: Default::default(),
             restore: true,
-            save_at: None,
+            save_at: fit_on_open.then(Instant::now),
             warning: String::new(),
         };
         if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
@@ -2361,8 +2374,11 @@ impl eframe::App for App {
                     }
                 }
                 let rtl = matches!(r.doc, Document::Comic(_)) && r.pos.rtl;
+                let space = !busy
+                    && !ctx.memory(|m| m.any_popup_open())
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
                 let turn = ctx.input(|i| {
-                    if i.key_pressed(egui::Key::PageDown) {
+                    if space || i.key_pressed(egui::Key::PageDown) {
                         Some(true)
                     } else if i.key_pressed(egui::Key::PageUp) {
                         Some(false)
@@ -2380,6 +2396,22 @@ impl eframe::App for App {
             }
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if ui.rect_contains_pointer(ui.available_rect_before_wrap())
+                && !busy
+                && !options_active
+                && !ctx.memory(|m| m.any_popup_open())
+            {
+                let extent = if matches!(r.doc, Document::Epub(_)) {
+                    Some(0.)
+                } else {
+                    r.fixed.wheel_extent
+                };
+                if let Some(forward) = ctx.input_mut(|i| r.wheel.turn(i, r.pos.scroll[1], extent)) {
+                    let old_page = r.pos.page;
+                    r.turn(forward, ctx);
+                    r.fixed.land_at_bottom = !forward && r.pos.page != old_page;
+                }
+            }
             let width = ui.available_width();
             if let Document::Epub(e) = &r.doc {
                 let style = r.style();

@@ -136,6 +136,8 @@ pub struct FixedPages {
     pub annotate_selection: Option<bool>,
     pub missed_selection: Option<usize>,
     pub fitted_zoom: Option<f32>,
+    pub wheel_extent: Option<f32>,
+    pub land_at_bottom: bool,
 }
 
 impl FixedPages {
@@ -208,6 +210,8 @@ impl FixedPages {
     pub fn retry(&mut self) {
         self.cancel_selection();
         self.fitted_zoom = None;
+        self.land_at_bottom = false;
+        self.wheel_extent = None;
         self.navigation.cancel();
         self.focus_page = None;
         self.focus_point = None;
@@ -346,6 +350,7 @@ impl FixedPages {
         marks: &Bookmarks,
         ocr: &crate::search::OcrPages,
     ) -> Result<bool> {
+        self.wheel_extent = None;
         let visible = if pos.continuous {
             pos.page.saturating_sub(1)..(pos.page.saturating_add(4)).min(doc.page_count())
         } else {
@@ -541,7 +546,12 @@ impl FixedPages {
                 scroll.scroll_offset(egui::vec2(pos.scroll[0], prefix + pos.scroll[1] * ratio));
             *restore = false;
         } else if *restore {
-            scroll = scroll.scroll_offset(egui::vec2(pos.scroll[0], pos.scroll[1] * ratio));
+            let y = if std::mem::take(&mut self.land_at_bottom) {
+                sizes.iter().map(|s| s.y * scale).fold(0., f32::max) - view.size.y
+            } else {
+                pos.scroll[1] * ratio
+            };
+            scroll = scroll.scroll_offset(egui::vec2(pos.scroll[0], y.max(0.)));
             *restore = false;
         }
         let mut selection = None;
@@ -761,6 +771,7 @@ impl FixedPages {
             }
         } else {
             pos.page_height = heights[target];
+            self.wheel_extent = Some((area.content_size.y - area.inner_rect.height()).max(0.));
         }
         let changed = pos.scroll != offset || pos.page != old_page;
         pos.scroll = offset;
