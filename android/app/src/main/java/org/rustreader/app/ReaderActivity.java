@@ -18,6 +18,8 @@ import org.json.*;
 
 public final class ReaderActivity extends Activity
     implements Dictionary.Host, ReadingPage.Listener, ReadingWindow.Listener {
+  private MatchNavigation matchNavigation;
+  private EpubNarration narration;
   private ReadingWindow window;
   private ReaderToolbar toolbar;
   private Button openBook;
@@ -37,7 +39,7 @@ public final class ReaderActivity extends Activity
   private JSONArray chapters, fields, contents;
   private int chapter, font;
   private volatile int generation, figureRequest;
-  private boolean loading;
+  private boolean loading, restoreAccessiblePlace;
   private final java.util.ArrayDeque<int[]> history = new java.util.ArrayDeque<>();
   private final ArrayList<Button> controls = new ArrayList<>();
 
@@ -52,6 +54,27 @@ public final class ReaderActivity extends Activity
   @Override
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
+    narration =
+        new EpubNarration(
+            this,
+            new EpubNarration.Listener() {
+              public void sentence(int offset) {
+                page.revealSentence(offset);
+                position
+                    .edit()
+                    .putString("speechSpine", chapters.optJSONArray(chapter).optString(0))
+                    .putInt("speechOffset", offset)
+                    .apply();
+              }
+
+              public void nextChapter() {
+                if (chapter + 1 < chapters.length()) loadNarrated(chapter + 1, 0);
+                else {
+                  position.edit().remove("speechSpine").remove("speechOffset").apply();
+                  narration.pause();
+                }
+              }
+            });
     dictionary = new Dictionary(this);
     cloud = new CloudBrowser(this, this::open);
     export = new FileExport(this, saved);
@@ -81,6 +104,8 @@ public final class ReaderActivity extends Activity
     Button cancelSelection = new Button(this);
     extended = new EpubSelection(this, cancelSelection);
     root.addView(cancelSelection);
+    matchNavigation = new MatchNavigation(this, this::stepSearch);
+    root.addView(matchNavigation);
     LinearLayout footer = new LinearLayout(this);
     returnButton = button(footer, "Back", this::returnToPlace);
     returnButton.setContentDescription("Back to reading position");
@@ -201,6 +226,7 @@ public final class ReaderActivity extends Activity
 
   @Override
   protected void onPause() {
+    narration.pause();
     save();
     super.onPause();
   }
@@ -225,6 +251,8 @@ public final class ReaderActivity extends Activity
   }
 
   private void open(Uri selected) {
+    narration.pause();
+    matchNavigation.hide();
     export.cancelRange();
     nextMatchChapter = -1;
     save();
@@ -348,7 +376,25 @@ public final class ReaderActivity extends Activity
 
   private void load(
       int target, int anchor, int figure, int direction, String fragment, int matchEnd) {
+    narration.pause();
+    load(target, anchor, figure, direction, fragment, matchEnd, false);
+  }
+
+  private void loadNarrated(int target, int offset) {
+    load(target, offset, -1, 0, "", -1, true);
+  }
+
+  private void load(
+      int target,
+      int anchor,
+      int figure,
+      int direction,
+      String fragment,
+      int matchEnd,
+      boolean narrate) {
     if (target < 0 || target >= chapters.length()) return;
+    boolean restoringLink = restoreAccessiblePlace;
+    restoreAccessiblePlace = false;
     int token = ++generation;
     final long handle = book;
     loading = true;
@@ -357,13 +403,16 @@ public final class ReaderActivity extends Activity
     worker.execute(
         () -> {
           ChapterText parsed;
+          boolean readable = true;
           try {
             String text = Native.readChapter(handle, target, fragment);
             parsed = new ChapterText(text, new JSONObject(Native.figures(handle)));
           } catch (IOException | JSONException e) {
+            readable = false;
             parsed = new ChapterText("Could not display this chapter: " + e.getMessage());
           }
           final ChapterText result = parsed;
+          final boolean canSpeak = readable;
           final int destination = fragment.isEmpty() ? anchor : result.anchor;
           runOnUiThread(
               () -> {
@@ -374,9 +423,15 @@ public final class ReaderActivity extends Activity
                   page.show(result, destination, figure, direction, font);
                   if (target == nextMatchChapter && matchEnd < 0) page.highlight(0, nextMatchEnd);
                   else page.highlight(destination, matchEnd);
+                  if (!fragment.isEmpty() || restoringLink) page.focusPassage();
                   updateHighlights();
                   marks.refresh();
                   save();
+                  if (narrate && narration.active()) {
+                    if (canSpeak)
+                      narration.chapter(result.text.toString(), speechLanguage(), destination);
+                    else narration.pause();
+                  }
                 }
               });
         });
@@ -432,6 +487,7 @@ public final class ReaderActivity extends Activity
   @Override
   public void turn(boolean forward) {
     if (loading || book == 0) return;
+    narration.pause();
     if (page.step(forward)) {
       save();
       return;
@@ -514,6 +570,7 @@ public final class ReaderActivity extends Activity
   public void follow(ChapterText.Link link) {
     if (loading || book == 0) return;
     remember();
+    restoreAccessiblePlace = true;
     load(link.chapter, 0, -1, link.fragment.isEmpty() ? 1 : 0, link.fragment);
   }
 
@@ -628,6 +685,7 @@ public final class ReaderActivity extends Activity
   private void returnToPlace() {
     if (history.isEmpty() || loading) return;
     int[] last = history.removeLast();
+    restoreAccessiblePlace = true;
     load(last[0], last[1], last[2], 0);
   }
 
@@ -642,6 +700,7 @@ public final class ReaderActivity extends Activity
 
   @Override
   public void stepSearch(int direction) {
+    if (book == 0 || loading) return;
     long handle = book;
     int token = generation;
     search.open(
@@ -661,6 +720,7 @@ public final class ReaderActivity extends Activity
           remember();
           load(section, start, -1, 0, "", end);
         },
+        matchNavigation,
         direction);
   }
 
@@ -765,6 +825,45 @@ public final class ReaderActivity extends Activity
     toolbar.menu("Navigate", items);
   }
 
+  private java.util.Locale speechLanguage() {
+    for (int i = 0; fields != null && i < fields.length(); i++) {
+      JSONArray pair = fields.optJSONArray(i);
+      if (pair != null && "language".equalsIgnoreCase(pair.optString(0))) {
+        java.util.Locale language =
+            java.util.Locale.forLanguageTag(pair.optString(1).replace('_', '-'));
+        if (!language.getLanguage().isEmpty()) return language;
+      }
+    }
+    return java.util.Locale.getDefault();
+  }
+
+  private void readAloud() {
+    if (narration.active()) {
+      narration.pause();
+      return;
+    }
+    String saved = position.getString("speechSpine", "");
+    for (int i = 0; i < chapters.length(); i++) {
+      if (!saved.equals(chapters.optJSONArray(i).optString(0))) continue;
+      final int target = i;
+      new AlertDialog.Builder(this)
+          .setTitle("Read aloud")
+          .setMessage("Resume the saved sentence in chapter " + (i + 1) + "?")
+          .setPositiveButton(
+              "Resume", (d, w) -> startSpeech(target, position.getInt("speechOffset", 0)))
+          .setNeutralButton("Read from here", (d, w) -> startSpeech(chapter, page.anchor()))
+          .setNegativeButton("Cancel", null)
+          .show();
+      return;
+    }
+    startSpeech(chapter, page.anchor());
+  }
+
+  private void startSpeech(int chapter, int offset) {
+    narration.start(speechLanguage());
+    loadNarrated(chapter, offset);
+  }
+
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
@@ -772,6 +871,7 @@ public final class ReaderActivity extends Activity
     items.put("Open from Nextcloud…", cloud::browse);
     items.put("Sync changes to Nextcloud…", cloud::sync);
     if (book != 0 && !loading) {
+      items.put(narration.active() ? "Pause reading aloud" : "Read aloud…", this::readAloud);
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);
       items.put("Page actions", this::pageActions);
@@ -784,6 +884,7 @@ public final class ReaderActivity extends Activity
 
   @Override
   protected void onDestroy() {
+    narration.pause();
     export.cancelRange();
     ++generation;
     ++figureRequest;

@@ -40,6 +40,7 @@ final class ReadingPage extends View {
   private final Paint marker = new Paint();
   private final Paint highlighter = new Paint();
   private final PassageSelection selected;
+  private final AccessiblePage accessible;
   private final java.util.ArrayList<int[]> highlighted = new java.util.ArrayList<>();
   private final android.graphics.Path selection = new android.graphics.Path();
   private int matchStart, matchEnd = -1;
@@ -80,6 +81,7 @@ final class ReadingPage extends View {
     super(context);
     this.listener = listener;
     selected = new PassageSelection(this);
+    accessible = new AccessiblePage(this);
     margin = Math.round(18 * getResources().getDisplayMetrics().density);
     swipeThreshold = margin;
     paint.setColor(0xff171717);
@@ -265,6 +267,54 @@ final class ReadingPage extends View {
     return page + 1 == starts.length ? text.length() : starts[page + 1];
   }
 
+  @Override
+  public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+    return accessible != null && accessible.active()
+        ? accessible
+        : super.getAccessibilityNodeProvider();
+  }
+
+  @Override
+  public boolean dispatchHoverEvent(MotionEvent event) {
+    return accessible.hover(event) || super.dispatchHoverEvent(event);
+  }
+
+  void accessibleParts(java.util.List<AccessiblePage.Part> parts) {
+    if (chapter == null || layout == null || activeFigure >= 0) return;
+    int end = visibleEnd();
+    for (int at = visibleStart(); at < end; ) {
+      int stop = text.nextSpanTransition(at, end, ChapterText.Link.class);
+      int newline = android.text.TextUtils.indexOf(text, '\n', at, stop);
+      if (newline >= 0) stop = newline == at ? at + 1 : newline;
+      final int start = at;
+      at = stop;
+      String label = selectedText(start, stop).trim();
+      int figure = flow.figureAt(start);
+      if (label.isEmpty() && figure >= 0 && text.charAt(start) == '\ufffc')
+        label = chapter.captions[figure];
+      if (label.isEmpty()) continue;
+      int h = Arrays.binarySearch(headings, start);
+      boolean heading = h >= 0 ? h % 2 == 0 : (-h - 1) % 2 != 0;
+      ChapterText.Link[] links = text.getSpans(start, stop, ChapterText.Link.class);
+      Runnable follow =
+          links.length == 0
+              ? null
+              : () -> {
+                anchor = start;
+                listener.follow(links[0]);
+              };
+      android.graphics.Path shape = new android.graphics.Path();
+      layout.getSelectionPath(start, stop, shape);
+      RectF bounds = new RectF();
+      shape.computeBounds(bounds, true);
+      bounds.offset(margin, margin - layout.getLineTop(layout.getLineForOffset(visibleStart())));
+      android.graphics.Rect rect = new android.graphics.Rect();
+      bounds.roundOut(rect);
+      if (rect.intersect(0, 0, getWidth(), getHeight()))
+        parts.add(new AccessiblePage.Part(stop, label, rect, heading, follow));
+    }
+  }
+
   void actions(android.app.Activity activity) {
     if (chapter == null || flow == null || layout == null) return;
     PageActions actions = new PageActions(activity);
@@ -348,6 +398,32 @@ final class ReadingPage extends View {
     int x = margin + Math.round(layout.getPrimaryHorizontal(offset));
     return new android.graphics.Rect(
         x, top + layout.getLineTop(line), x + 1, top + layout.getLineBottom(line));
+  }
+
+  void focusPassage() {
+    accessible.focusPassage(anchor);
+  }
+
+  void revealSentence(int source) {
+    int index = Arrays.binarySearch(chapter.blocks, source);
+    int target = index >= 0 ? index : -index - 2;
+    if (target != block) {
+      showBlock(target, source, -1, 0);
+      return;
+    }
+    int offset = flow.after(source - chapter.blocks[block]);
+    if (offset < visibleStart() || offset >= visibleEnd()) {
+      int next = textPage(offset);
+      for (int i = 0; i < items.length; i++) {
+        if (items[i] == ~next) {
+          select(i);
+          update();
+          break;
+        }
+      }
+    }
+    anchor = offset;
+    refreshStatus();
   }
 
   int anchor() {
@@ -495,6 +571,7 @@ final class ReadingPage extends View {
         activeFigure >= 0
             ? (image == null ? imageError : chapter.captions[figure()])
             : selectedText(starts[page], end));
+    accessible.changed();
     invalidate();
   }
 

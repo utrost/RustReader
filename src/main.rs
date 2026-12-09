@@ -949,6 +949,7 @@ struct App {
     tabs: Vec<BookTab>,
     reveal_tab: bool,
     recent_books: Option<Vec<recent::Book>>,
+    start_books: Option<(Vec<recent::Book>, Option<String>)>,
     cloud: cloud::Browser,
     opening: Option<Opening>,
     queued: std::collections::VecDeque<PathBuf>,
@@ -1059,6 +1060,7 @@ impl App {
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             release_unused_heap();
             if self.tabs.is_empty() {
+                self.start_books = None;
                 self.focus_mode = false;
                 self.find.reset();
                 self.contents = false;
@@ -1071,6 +1073,30 @@ impl App {
             self.tabs.remove(index);
         }
     }
+    fn reopen_recent(&mut self, book: recent::Book, ctx: &egui::Context) -> Option<PathBuf> {
+        let live = self
+            .tabs
+            .iter()
+            .position(|tab| tab.recent.as_ref() == Some(&book));
+        if let Some(tab) = live {
+            self.select_tab(tab, ctx);
+        } else if book.matches(&book.path) {
+            return Some(book.path);
+        } else if let Some(path) = tinyfiledialogs::open_file_dialog(
+            "Locate the renamed book",
+            &book.path.to_string_lossy(),
+            None,
+        ) {
+            let path = PathBuf::from(path);
+            if book.matches(&path) {
+                return Some(path);
+            } else {
+                self.error = "The selected file has a different identity. Use Open book to open it separately.".into();
+            }
+        }
+        None
+    }
+
     fn show_recent(&mut self) {
         if let Some(dirs) = ProjectDirs::from("", "RustReader", "RustReader") {
             match recent::read(&dirs.data_local_dir().join("positions")) {
@@ -1768,26 +1794,7 @@ impl eframe::App for App {
                 self.recent_books = None;
             }
             if let Some(book) = selected {
-                let live = self
-                    .tabs
-                    .iter()
-                    .position(|tab| tab.recent.as_ref() == Some(&book));
-                if let Some(tab) = live {
-                    self.select_tab(tab, ctx);
-                } else if book.matches(&book.path) {
-                    open = Some(book.path);
-                } else if let Some(path) = tinyfiledialogs::open_file_dialog(
-                    "Locate the renamed book",
-                    &book.path.to_string_lossy(),
-                    None,
-                ) {
-                    let path = PathBuf::from(path);
-                    if book.matches(&path) {
-                        open = Some(path);
-                    } else {
-                        self.error = "The selected file has a different identity. Use Open book to open it separately.".into();
-                    }
-                }
+                open = self.reopen_recent(book, ctx);
             }
         }
         for path in picked_books {
@@ -1801,13 +1808,55 @@ impl eframe::App for App {
             self.open(&path, ctx)
         }
         let Some(r) = &mut self.reader else {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                if self.opening.is_none() {
-                    ui.centered_and_justified(|ui| {
-                        ui.heading("Open or drop an EPUB, PDF, CBZ or CBR")
-                    });
-                }
+            if self.opening.is_some() {
+                return;
+            }
+            let (books, location) = self.start_books.get_or_insert_with(|| {
+                let Some(dirs) = ProjectDirs::from("", "RustReader", "RustReader") else {
+                    return Default::default();
+                };
+                let dir = dirs.data_local_dir().join("positions");
+                let books = recent::read(&dir).unwrap_or_default();
+                let location = books.first().and_then(|b| b.location(&dir));
+                (books, location)
             });
+            let mut selected = None;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.12);
+                    if let Some((latest, others)) = books.split_first() {
+                        ui.heading("Continue reading");
+                        if ui
+                            .button(&latest.title)
+                            .on_hover_text(latest.path.display().to_string())
+                            .clicked()
+                        {
+                            selected = Some(latest.clone());
+                        }
+                        if let Some(place) = location {
+                            ui.label(place.as_str());
+                        }
+                        if !others.is_empty() {
+                            ui.add_space(12.);
+                            ui.strong("Recent books");
+                            for book in others.iter().take(4) {
+                                if ui
+                                    .button(&book.title)
+                                    .on_hover_text(book.path.display().to_string())
+                                    .clicked()
+                                {
+                                    selected = Some(book.clone());
+                                }
+                            }
+                        }
+                    } else {
+                        ui.heading("Open or drop an EPUB, PDF, CBZ or CBR");
+                    }
+                });
+            });
+            if let Some(path) = selected.and_then(|book| self.reopen_recent(book, ctx)) {
+                self.open(&path, ctx);
+            }
             return;
         };
         if self
@@ -2395,6 +2444,7 @@ impl eframe::App for App {
                 }
             }
         }
+        let mut selection_bounds = egui::Rect::NOTHING;
         egui::CentralPanel::default().show(ctx, |ui| {
             if ui.rect_contains_pointer(ui.available_rect_before_wrap())
                 && !busy
@@ -2599,6 +2649,10 @@ impl eframe::App for App {
                 }
                 if let Some(range) = &r.selection {
                     passage::rectangles(&galley, origin, start, display_range(range), |rect| {
+                        let visible = rect.intersect(ui.clip_rect());
+                        if visible.is_positive() {
+                            selection_bounds = selection_bounds.union(visible);
+                        }
                         ui.painter()
                             .rect_filled(rect, 1., ui.visuals().selection.bg_fill);
                     });
@@ -2633,6 +2687,7 @@ impl eframe::App for App {
                 &mut r.restore,
                 &r.marks,
                 &r.extract.ocr_pages,
+                &mut selection_bounds,
             ) {
                 Ok(true) => r.changed(),
                 Ok(false) => (),
@@ -2693,10 +2748,13 @@ impl eframe::App for App {
             && !r.fixed.navigation.dialog
         {
             if let Some(mark) = epub_selection.or_else(|| r.fixed.selected.clone()) {
-                if self
-                    .marks_panel
-                    .selection(ctx, r, mark, self.options.copy_with_source)
-                {
+                if self.marks_panel.selection(
+                    ctx,
+                    r,
+                    mark,
+                    self.options.copy_with_source,
+                    selection_bounds,
+                ) {
                     r.selection = None;
                     r.fixed.selected = None;
                 }

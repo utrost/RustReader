@@ -64,6 +64,19 @@ impl Book {
                 .into(),
         }
     }
+    pub fn location(&self, dir: &Path) -> Option<String> {
+        if self.state.len() != 64 || !self.state.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let bytes = fs::read(dir.join(format!("{}.json", self.state))).ok()?;
+        let pos: crate::Position = serde_json::from_slice(&bytes).ok()?;
+        Some(if self.path.extension()?.eq_ignore_ascii_case("epub") {
+            format!("Chapter {}", pos.chapter.saturating_add(1))
+        } else {
+            format!("Page {}", pos.page.saturating_add(1))
+        })
+    }
+
     pub fn same_file(&self, other: &Self) -> bool {
         self.identity == other.identity
     }

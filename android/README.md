@@ -4,6 +4,14 @@
 
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
+## Reading tools in development
+
+**Find in an EPUB or PDF.** Open a match to see it on the page. Use the arrows beside the match count to move between occurrences, including across chapters or pages. Tap the count to reopen the result list, or tap **×** to dismiss the match controls. The page-turn arrows in the footer still turn pages.
+
+**Navigate an EPUB with TalkBack.** Swipe through the visible paragraphs and links, or choose headings in TalkBack’s reading controls. Activate a footnote link to follow it. **Back to reading position** returns focus to the passage you came from.
+
+**Listen to an EPUB offline.** Choose **More → Read aloud…**. RustReader uses a local voice for the book’s language. If prompted, install a matching voice in the device’s speech settings. Choose **More → Pause reading aloud** to stop. After reopening the book, **Resume** restarts the interrupted sentence and **Read from here** starts at your current reading position. Narration advances into the next chapter and pauses when you leave the reader.
+
 ## Android 0.8.0
 
 Install the signed APK and open a book from Files. Choose **RustReader → Always** for EPUB and PDF separately. For testing on a BOOX Go 10.3 or an 11-inch tablet, follow the [device check](../docs/android-device-check.md).

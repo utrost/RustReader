@@ -17,6 +17,7 @@ public final class FixedActivity extends Activity
   private FileExport export;
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private FixedDocument document;
+  MatchNavigation matchNavigation;
   private PdfTools tools;
   private SpreadView view;
   private TextView status;
@@ -84,6 +85,8 @@ public final class FixedActivity extends Activity
     toolbar.more(this::more);
     view = new SpreadView(this, this);
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+    matchNavigation = new MatchNavigation(this, this::stepSearch);
+    root.addView(matchNavigation);
     LinearLayout bottom = new LinearLayout(this);
     root.addView(bottom);
     returnButton = button(bottom, "Back", this::back);

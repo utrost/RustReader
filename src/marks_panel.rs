@@ -295,13 +295,32 @@ impl Panel {
         r: &mut Reader,
         mark: Bookmark,
         with_source: bool,
+        bounds: egui::Rect,
     ) -> bool {
         let mut dismiss = false;
-        egui::Area::new("selection actions".into())
+        let id = egui::Id::new("selection actions");
+        let screen = ctx.available_rect();
+        let size = ctx
+            .memory(|m| m.area_rect(id))
+            .map_or(egui::vec2(420., 42.), |r| r.size());
+        let target = if bounds.is_positive() {
+            bounds
+        } else {
+            egui::Rect::from_center_size(screen.center_bottom(), egui::Vec2::ZERO)
+        };
+        let below = target.bottom() + 6.;
+        let top = if below + size.y <= screen.bottom() {
+            below
+        } else {
+            target.top() - size.y - 6.
+        };
+        egui::Area::new(id)
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_BOTTOM, [0., -48.])
+            .fixed_pos(egui::pos2(target.center().x - size.x * 0.5, top))
+            .constrain_to(screen)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width((screen.width() - 20.).max(60.));
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Copy").clicked()
                             || (!ctx.wants_keyboard_input()

@@ -224,6 +224,7 @@ final class PdfTools implements Closeable {
                 }
               });
         },
+        activity.matchNavigation,
         direction);
   }
 
