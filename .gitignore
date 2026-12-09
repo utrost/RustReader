@@ -2,3 +2,4 @@
 /android/build/
 /android/app/build/
 /android/native/target/
+__pycache__/

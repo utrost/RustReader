@@ -629,6 +629,24 @@ impl Editor {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "invoked by tests/check_library_roundtrip.py with generated Marsh Atlas editions"]
+    fn edit_shared_catalog_editions() {
+        let root = PathBuf::from(std::env::var_os("RUSTREADER_ROUNDTRIP_DIR").unwrap());
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/catalog/roundtrip.json")).unwrap();
+        for name in ["marsh-epub2.epub", "marsh-epub3.epub", "marsh.pdf"] {
+            let path = root.join("original").join(name);
+            let draft = load(&path).unwrap();
+            assert_eq!(draft.old.values[editing::TITLE], expected["title"].as_str().unwrap());
+            let mut edited = draft.old.clone();
+            edited.values[editing::TITLE] = expected["readerTitle"].as_str().unwrap().into();
+            let copy = root.join("reader").join(name);
+            write_copy(&path, &copy, &draft.old, &edited, &draft.revision, None).unwrap();
+            assert_eq!(read(&copy).unwrap(), edited);
+        }
+    }
+
+    #[test]
     #[ignore = "set RUSTREADER_EDIT_FIXTURES to the OS-separated paths to EPUB/PDF acceptance copies"]
     fn verify_local_editions_after_editing() {
         let paths = std::env::var_os("RUSTREADER_EDIT_FIXTURES").unwrap();

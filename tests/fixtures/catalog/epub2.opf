@@ -6,10 +6,14 @@
     <dc:title>Marsh Atlas</dc:title>
     <dc:language>en</dc:language>
     <dc:subject>Garden shelf</dc:subject>
+    <dc:subject xml:lang="en">Garden shelf</dc:subject>
     <dc:identifier opf:scheme="ISBN">9780000000002</dc:identifier>
     <meta name="ebooksorter:display-labels" content="[&quot;Dewey 580&quot;]"/>
     <dc:creator opf:file-as="Reed, Ada &amp; Fen, Leo">Ada Reed</dc:creator>
     <dc:creator>Leo Fen</dc:creator>
+    <dc:identifier>urn:isbn:978-0-00-000000-2</dc:identifier>
+    <dc:contributor opf:role="edt">Mara Beck</dc:contributor>
+    <dc:contributor opf:role="trl">Mara Beck</dc:contributor>
     <dc:description>A field guide to marsh plants.</dc:description>
     <dc:publisher>Reed Press</dc:publisher>
     <dc:date>2024-05</dc:date>

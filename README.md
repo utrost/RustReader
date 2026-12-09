@@ -182,6 +182,8 @@ The roadmap lists the next features and the devices used to verify each change. 
 
 ## Export book metadata
 
+The shared Marsh Atlas corpus checks metadata edits in EPUB 2, EPUB 3 and PDF. Its integration test follows an edit through a Library rescan and write-back, then reopens the result in RustReader. [Run the round-trip checks](tests/fixtures/catalog/README.md)
+
 Open **Book details → Save metadata JSON** on desktop or Android to export the current EPUB or PDF. The report includes the filename, byte size and SHA-256. Extraction runs on demand. On desktop you can also export one JSON record per line for several files.
 
 ```sh
