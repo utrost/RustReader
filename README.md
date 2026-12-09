@@ -8,6 +8,10 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 **In development.** PDFs and comics open at the saved page, fitted to the reader window. EPUB text reflows to the window at your chosen type size. In paged view, scroll down past the bottom to enter the next page, or up past the top to enter the previous page at its bottom. Press **Space** to advance one page or facing spread. Continuous vertical view scrolls through page boundaries. Switching back to an open desktop tab restores its zoom and scroll position.
 
+On desktop, **Continue reading** opens the most recent book at its saved chapter or page. The start window also lists up to four other recent books. In **Find**, open **Filters** to change the scope or use regular expressions, case matching and whole words. Active filters remain visible when collapsed. Selecting EPUB or PDF text places its actions beside the passage. In **Book details → Edit metadata → Review changes**, choose **Save to open book** or **Save edited copy…** directly from the comparison.
+
+On Android, opening a Find result shows previous and next match controls on the reading page. Tap the count to return to the result list. EPUB pages expose paragraphs, headings and links to TalkBack. **More → Read aloud…** reads EPUB text with an installed offline voice and remembers the current sentence when paused.
+
 **New in 0.8.0.** Open multiple books in desktop tabs. Inactive tabs release their renderers and restore your reading position when selected. **More → Recent books…** remembers ten books on desktop and Android and follows in-app renames. **View → Auto-crop margins** fits PDFs and comics to their content. RustReader now uses AGPL-3.0-only.
 
 **New in 0.7.0.** Save EPUB and PDF metadata to the open book on writable Android storage or desktop. The filename dropdown includes a surname-first format. Sync an edited local copy back to Nextcloud and optionally rename the remote file to match. RustReader checks for server changes and filename collisions.

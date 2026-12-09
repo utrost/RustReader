@@ -17,6 +17,7 @@ pub struct Panel {
     scope: Option<std::ops::Range<usize>>,
     range_picker: Option<crate::section_range::SectionRange>,
     options: reader_core::search::Options,
+    filters_open: bool,
     search_error: String,
     search_due: Option<std::time::Instant>,
     pub pattern: Option<reader_core::search::SearchQuery>,
@@ -187,9 +188,8 @@ impl Panel {
         let pdf = matches!(r.doc, Document::Pdf(_));
         let current = if pdf { r.pos.page } else { r.pos.chapter };
         let count = r.doc.page_count();
-        let (scope_changed, submit) = ui
+        let submit = ui
             .horizontal_wrapped(|ui| {
-                let changed = self.scope_picker(ui, current, count, pdf);
                 let submit = ui
                     .add_enabled(!self.query.trim().is_empty(), egui::Button::new("Search"))
                     .clicked();
@@ -202,7 +202,8 @@ impl Panel {
                     input.mark_changed();
                     input.request_focus();
                 }
-                (changed, submit)
+                ui.toggle_value(&mut self.filters_open, "Filters");
+                submit
             })
             .inner;
         let mut recalled = false;
@@ -227,19 +228,42 @@ impl Panel {
                 recalled = true;
             }
         }
-        let toggle = ui.checkbox(&mut self.options.regex, "Regular expression");
-        let filter_changed = ui
-            .horizontal_wrapped(|ui| {
-                let case = ui
+        let mut scope_changed = false;
+        let mut regex_changed = false;
+        let mut filter_changed = false;
+        if self.filters_open {
+            scope_changed = self.scope_picker(ui, current, count, pdf);
+            ui.horizontal_wrapped(|ui| {
+                regex_changed = ui
+                    .checkbox(&mut self.options.regex, "Regular expression")
+                    .changed();
+                filter_changed |= ui
                     .checkbox(&mut self.options.match_case, "Match case")
                     .changed();
-                let words = ui
+                filter_changed |= ui
                     .checkbox(&mut self.options.whole_words, "Whole words")
                     .changed();
-                case || words
-            })
-            .inner;
-        if input.changed() || toggle.changed() || filter_changed || scope_changed {
+            });
+        } else {
+            let mut active = Vec::new();
+            if let Some(range) = &self.scope {
+                let unit = if pdf { "Pages" } else { "Chapters" };
+                active.push(format!("{unit} {}–{}", range.start + 1, range.end));
+            }
+            for (enabled, label) in [
+                (self.options.regex, "Regex"),
+                (self.options.match_case, "Match case"),
+                (self.options.whole_words, "Whole words"),
+            ] {
+                if enabled {
+                    active.push(label.to_owned());
+                }
+            }
+            if !active.is_empty() {
+                ui.small(active.join(" · "));
+            }
+        }
+        if input.changed() || regex_changed || filter_changed || scope_changed {
             let repeat_search = (filter_changed || scope_changed) && self.pattern.is_some();
             self.search = None;
             self.compiling = None;
@@ -257,7 +281,7 @@ impl Panel {
                 || !self.options.regex && self.query.trim().chars().take(2).count() == 2)
                 .then(|| std::time::Instant::now() + std::time::Duration::from_millis(300));
         }
-        if self.options.regex {
+        if self.filters_open && self.options.regex {
             ui.small(r"Examples: Kapitel\s+\d+  ·  (?s)word.*end");
         }
         if self.missing.count > 0 {

@@ -141,13 +141,29 @@ final class BookSearch {
       BooleanSupplier current,
       boolean pdf,
       Document source,
-      Selection selection,
+      Selection openHit,
+      MatchNavigation navigation,
       int direction) {
+    Selection selection =
+        (section, start, end, nextEnd) -> {
+          Results found = results;
+          if (found == null) return;
+          String matchCount =
+              found.selected >= 0
+                  ? (found.selected + 1)
+                      + " of "
+                      + found.hits.size()
+                      + (found.scanned < found.area.size() ? "+" : "")
+                  : "Results";
+          navigation.showMatch(matchCount);
+          openHit.open(section, start, end, nextEnd);
+        };
     int token = ++visit;
     if (direction != 0 && results != null && !results.hits.isEmpty()) {
       step(results, activity, worker, current, pdf, source, selection, direction, token);
       return;
     }
+    navigation.hide();
     if (showing != null) showing.dialog.dismiss();
     showing =
         new Prompt(

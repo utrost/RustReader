@@ -340,7 +340,7 @@ pub struct Editor {
     saving: Option<Receiver<Result<(PathBuf, bool)>>>,
     message: String,
     destination: Option<DestinationCheck>,
-    review: Option<Vec<editing::Change>>,
+    review: Option<(Vec<editing::Change>, CopyDestination)>,
     copy: Option<CopyDestination>,
 }
 impl Editor {
@@ -405,7 +405,9 @@ impl Editor {
             }
             return Ok(None);
         }
-        if let Some(changes) = &self.review {
+        if let Some((changes, _)) = &self.review {
+            let mut save_original = false;
+            let mut save_copy = false;
             let mut back = false;
             let modal = egui::Modal::new("review metadata changes".into()).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() * 0.76).min(620.));
@@ -436,9 +438,19 @@ impl Editor {
                             ui.separator();
                         }
                     });
-                back = ui.button("Back to editing").clicked();
+                ui.label(format!("Open book: {}", path.display()));
+                ui.horizontal_wrapped(|ui| {
+                    save_original = ui.button("Save to open book").clicked();
+                    save_copy = ui.button("Save edited copy…").clicked();
+                    back = ui.button("Back to editing").clicked();
+                });
             });
-            if back || modal.should_close() {
+            if save_copy {
+                self.copy = self.review.take().map(|(_, destination)| destination);
+            } else if save_original {
+                self.review = None;
+                self.saving = Some(draft.save(ctx, path, path.to_owned(), Some(state)));
+            } else if back || modal.should_close() {
                 self.review = None;
             }
             return Ok(None);
@@ -545,7 +557,12 @@ impl Editor {
                         .clicked()
                     {
                         match draft.values.changes(&draft.old, pdf) {
-                            Ok(changes) => self.review = Some(changes),
+                            Ok(changes) => {
+                                self.review = Some((
+                                    changes,
+                                    CopyDestination::new(path, suggested.as_deref().ok(), occupied),
+                                ))
+                            }
                             Err(e) => self.message = e,
                         }
                     }

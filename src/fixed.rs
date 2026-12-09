@@ -349,6 +349,7 @@ impl FixedPages {
         restore: &mut bool,
         marks: &Bookmarks,
         ocr: &crate::search::OcrPages,
+        selection_bounds: &mut egui::Rect,
     ) -> Result<bool> {
         self.wheel_extent = None;
         let visible = if pos.continuous {
@@ -627,6 +628,10 @@ impl FixedPages {
                     }
                     if let Some(mark) = &self.selected {
                         for &bounds in mark.page_boxes(i) {
+                            let visible = screen_rect(bounds).intersect(paint.clip_rect());
+                            if visible.is_positive() {
+                                *selection_bounds = selection_bounds.union(visible);
+                            }
                             paint.rect_filled(
                                 screen_rect(bounds),
                                 1.,
