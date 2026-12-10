@@ -625,6 +625,14 @@ public final class ReaderActivity extends Activity
         displayName,
         marks,
         window,
+        (spine, offset, text) -> {
+          for (int i = 0; i < chapters.length(); i++) {
+            if (chapters.optJSONArray(i).optString(0).equals(spine)) {
+              linkedNote(i, offset, text);
+              return;
+            }
+          }
+        },
         () -> book == id && !isFinishing() && !isDestroyed());
   }
 
@@ -889,7 +897,22 @@ public final class ReaderActivity extends Activity
   }
 
   private void prepareLibraryPlace() {
-    final int epoch = generation, here = chapter, offset = page.anchor();
+    prepareLibraryPlace(chapter, page.anchor());
+  }
+
+  @Override
+  public void linkedNote(int offset, String quote) {
+    linkedNote(chapter, offset, quote);
+  }
+
+  private void linkedNote(int section, int offset, String quote) {
+    if (loading || book == 0) return;
+    prepareLibraryPlace(section, offset);
+    new LibraryNote(libraryPlace, cloud, quote).choose();
+  }
+
+  private void prepareLibraryPlace(int here, int offset) {
+    final int epoch = generation;
     final long handle = book;
     final JSONArray spine = chapters;
     libraryPlace =

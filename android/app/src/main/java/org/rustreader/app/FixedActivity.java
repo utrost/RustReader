@@ -384,8 +384,12 @@ public final class FixedActivity extends Activity
   }
 
   private void prepareLibraryPlace() {
+    prepareLibraryPlace(position.page);
+  }
+
+  private void prepareLibraryPlace(int selectedPage) {
     final FixedDocument book = document;
-    final int here = position.page + 1;
+    final int here = selectedPage + 1;
     libraryPlace =
         new LibraryPlace(
             this,
@@ -747,12 +751,16 @@ public final class FixedActivity extends Activity
         () -> applySelection(page, PageActions.Action.HIGHLIGHT, quote, bounds, facing),
         () -> applySelection(page, PageActions.Action.NOTE, quote, bounds, facing),
         () -> tools.findSelection(quote),
-        () -> Dictionary.show(this, quote))) return;
+        () -> Dictionary.show(this, quote),
+        () -> applySelection(page, PageActions.Action.LINKED_NOTE, quote, bounds, facing))) return;
     Button find = new Button(this);
     find.setText("Find in book");
     LinearLayout actions = new LinearLayout(this);
     actions.addView(find);
     button(actions, "Look up", () -> Dictionary.show(this, quote));
+    Button send = new Button(this);
+    send.setText("Send to Library note…");
+    actions.addView(send);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle("Selected PDF text")
@@ -775,6 +783,11 @@ public final class FixedActivity extends Activity
           if (tools != null) tools.findSelection(quote);
         };
     find.setOnClickListener(v -> search.run());
+    send.setOnClickListener(
+        v -> {
+          dialog.dismiss();
+          applySelection(page, PageActions.Action.LINKED_NOTE, quote, bounds, facing);
+        });
     dialog.setOnKeyListener(
         (d, key, event) -> {
           if (key != KeyEvent.KEYCODE_F || !event.isCtrlPressed()) return false;
@@ -944,7 +957,10 @@ public final class FixedActivity extends Activity
       String quote,
       org.json.JSONArray bounds,
       org.json.JSONArray facing) {
-    if (action == PageActions.Action.COPY) {
+    if (action == PageActions.Action.LINKED_NOTE) {
+      prepareLibraryPlace(page);
+      new LibraryNote(libraryPlace, cloud, quote).choose();
+    } else if (action == PageActions.Action.COPY) {
       java.util.function.Consumer<String> clipboard = window.copyPassage(quote);
       if (window.copyWithSource())
         tools.copySource(page, facing == null ? page : page + 1, document.name, clipboard);

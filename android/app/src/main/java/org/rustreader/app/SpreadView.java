@@ -38,7 +38,12 @@ final class SpreadView extends View {
 
   private boolean directSelection;
   private ActionMode selectionActions;
-  private Runnable copySelection, highlightSelection, noteSelection, findSelection, lookupSelection;
+  private Runnable copySelection,
+      highlightSelection,
+      noteSelection,
+      findSelection,
+      lookupSelection,
+      linkedNoteSelection;
   private final Runnable hold =
       () -> {
         if (pinching || dragging || secondTap || !selectable || pages.length == 0) return;
@@ -95,9 +100,15 @@ final class SpreadView extends View {
   }
 
   boolean offerDirect(
-      Runnable copy, Runnable highlight, Runnable note, Runnable find, Runnable lookup) {
+      Runnable copy,
+      Runnable highlight,
+      Runnable note,
+      Runnable find,
+      Runnable lookup,
+      Runnable linkedNote) {
     if (!directSelection) return false;
     lookupSelection = lookup;
+    linkedNoteSelection = linkedNote;
     copySelection = copy;
     highlightSelection = highlight;
     noteSelection = note;
@@ -111,7 +122,14 @@ final class SpreadView extends View {
         startActionMode(
             new ActionMode.Callback2() {
               public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                String[] names = {"Copy", "Highlight", "Add note", "Find in book", "Look up"};
+                String[] names = {
+                  "Copy",
+                  "Highlight",
+                  "Add note",
+                  "Find in book",
+                  "Look up",
+                  "Send to Library note…"
+                };
                 for (int i = 0; i < names.length; i++)
                   menu.add(0, i, i, names[i]).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
                 return true;
@@ -127,7 +145,14 @@ final class SpreadView extends View {
                   return true;
                 }
                 Runnable action =
-                    new Runnable[] {copySelection, highlightSelection, noteSelection, findSelection}
+                    new Runnable[] {
+                          copySelection,
+                          highlightSelection,
+                          noteSelection,
+                          findSelection,
+                          lookupSelection,
+                          linkedNoteSelection
+                        }
                         [item.getItemId()];
                 mode.finish();
                 action.run();

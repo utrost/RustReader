@@ -16,6 +16,7 @@ mod fixed;
 mod illustrations;
 mod keyboard;
 mod library_passage;
+mod linked_note;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marks_panel;
@@ -153,6 +154,8 @@ struct ReturnPlace {
 struct Reader {
     recent: Option<recent::Book>,
     exchange_job: Option<library_passage::Job>,
+    note_selection: Option<Bookmark>,
+    linked_note: Option<linked_note::Dialog>,
     dictionary: dictionary::Lookup,
     search_cache: Option<search_cache::SearchCache>,
     metadata_editor: metadata_editor::Editor,
@@ -343,6 +346,8 @@ impl Reader {
             restore: true,
             save_at: fit_on_open.then(Instant::now),
             exchange_job: None,
+            note_selection: None,
+            linked_note: None,
             warning: String::new(),
         };
         if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
@@ -2754,6 +2759,7 @@ impl eframe::App for App {
         }
         if let Some((mark, action)) = r.extended.preview(ctx) {
             match action {
+                epub_selection::Action::LinkedNote => r.note_selection = Some(mark),
                 epub_selection::Action::Copy => {
                     r.copy_passage(ctx, &mark, self.options.copy_with_source)
                 }
@@ -2797,6 +2803,17 @@ impl eframe::App for App {
                     r.selection = None;
                     r.fixed.selected = None;
                 }
+            }
+        }
+        if let Some(mark) = r.note_selection.take() {
+            if let Err(message) = r.start_linked_note(mark, &self.cloud, ctx) {
+                r.warning = message;
+            }
+        }
+        if let Some(dialog) = &mut r.linked_note {
+            if let Some(message) = dialog.show(ctx) {
+                r.linked_note = None;
+                r.warning = message;
             }
         }
         if r.save_at.is_some_and(|deadline| deadline <= Instant::now()) {

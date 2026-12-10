@@ -11,6 +11,7 @@ import java.util.ArrayList;
 final class PageActions {
   enum Action {
     COPY,
+    LINKED_NOTE,
     HIGHLIGHT,
     NOTE,
     EXTEND,
@@ -116,6 +117,10 @@ final class PageActions {
             if (a >= 0 && b >= 0 && a != b)
               Dictionary.show(activity, text.substring(Math.min(a, b), Math.max(a, b)));
           });
+      actionButton(
+          fields,
+          "Send to Library note…",
+          () -> submit(dialog, field, text, action, Action.LINKED_NOTE));
       actionButton(actions, "Find in book", () -> submit(dialog, field, text, action, Action.FIND));
     }
     dialog.setView(scroll);

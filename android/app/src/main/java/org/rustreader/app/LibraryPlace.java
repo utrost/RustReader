@@ -126,7 +126,7 @@ final class LibraryPlace {
     return start;
   }
 
-  private void verify(JSONObject e) throws Exception {
+  void verify(JSONObject e) throws Exception {
     long size = e.getLong("bytes");
     if (size < 1 || size > 2147483648L || !e.getString("file").matches("[1-9][0-9]{0,18}"))
       throw new IOException("Invalid file identity.");

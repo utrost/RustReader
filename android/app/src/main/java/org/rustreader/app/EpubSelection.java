@@ -38,6 +38,10 @@ final class EpubSelection {
     cancel.setVisibility(View.GONE);
   }
 
+  interface SendNote {
+    void send(String spine, int offset, String text);
+  }
+
   void select(
       int chapter,
       int start,
@@ -47,6 +51,7 @@ final class EpubSelection {
       String name,
       Bookmarks marks,
       ReadingWindow window,
+      SendNote linkedNote,
       BooleanSupplier current) {
     if (anchor == null) {
       anchor = new int[] {chapter, start, end};
@@ -106,19 +111,29 @@ final class EpubSelection {
                 () -> {
                   if (token != revision || !current.getAsBoolean()) return;
                   clear();
-                  new AlertDialog.Builder(activity)
-                      .setTitle("Selected passage")
-                      .setMessage(preview)
-                      .setPositiveButton(
-                          "Copy",
-                          (d, w) ->
-                              window
-                                  .copyPassage(quote)
-                                  .accept(window.copyWithSource() ? source : null))
-                      .setNegativeButton(
-                          "Highlight", (d, w) -> marks.selection(place, quote, false))
-                      .setNeutralButton("Add note", (d, w) -> marks.selection(place, quote, true))
-                      .show();
+                  Button send = new Button(activity);
+                  send.setText("Send to Library note…");
+                  AlertDialog dialog =
+                      new AlertDialog.Builder(activity)
+                          .setView(send)
+                          .setTitle("Selected passage")
+                          .setMessage(preview)
+                          .setPositiveButton(
+                              "Copy",
+                              (d, w) ->
+                                  window
+                                      .copyPassage(quote)
+                                      .accept(window.copyWithSource() ? source : null))
+                          .setNegativeButton(
+                              "Highlight", (d, w) -> marks.selection(place, quote, false))
+                          .setNeutralButton(
+                              "Add note", (d, w) -> marks.selection(place, quote, true))
+                          .show();
+                  send.setOnClickListener(
+                      v -> {
+                        dialog.dismiss();
+                        linkedNote.send(first.optString("spine"), first.optInt("offset"), quote);
+                      });
                 });
           } catch (IOException | JSONException e) {
             activity.runOnUiThread(

@@ -25,6 +25,10 @@ final class Native {
       String address, String user, String password, String file, String revision, String body)
       throws IOException;
 
+  static native String cloudNotes(
+      String address, String user, String password, String file, String revision, String body)
+      throws IOException;
+
   static native String cloudCatalogue(
       String address, String user, String password, String page, String query) throws IOException;
 

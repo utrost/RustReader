@@ -72,6 +72,8 @@ final class ReadingPage extends View {
 
     default void extend(int start, int end) {}
 
+    void linkedNote(int offset, String quote);
+
     void annotate(int offset, String quote, boolean note);
   }
 
@@ -326,6 +328,7 @@ final class ReadingPage extends View {
           listener.extendAction(),
           (choice, a, b, quote) -> {
             if (choice == PageActions.Action.COPY) listener.copy(base + a, base + b, quote);
+            else if (choice == PageActions.Action.LINKED_NOTE) listener.linkedNote(base + a, quote);
             else if (choice == PageActions.Action.FIND) listener.findSelection(quote);
             else if (choice == PageActions.Action.EXTEND) listener.extend(base + a, base + b);
             else listener.annotate(base + a, quote, choice == PageActions.Action.NOTE);
@@ -368,6 +371,10 @@ final class ReadingPage extends View {
 
   int readerPageInChapter() {
     return block == 0 ? page + 1 : 0;
+  }
+
+  void linkedNote(int start, String quote) {
+    listener.linkedNote(chapter.blocks[block] + flow.source(start), quote);
   }
 
   void annotate(int start, String quote, boolean note) {

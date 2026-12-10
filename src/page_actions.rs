@@ -202,6 +202,10 @@ impl PageActions {
                     };
                     let mut mark = Bookmark::quotation(place, quote.to_owned());
                     close = match action {
+                        Action::LinkedNote => {
+                            r.note_selection = Some(mark);
+                            true
+                        }
                         Action::Copy => {
                             r.copy_passage(ctx, &mark, with_source);
                             true
@@ -288,6 +292,7 @@ impl PageActions {
 
 #[derive(PartialEq, Debug)]
 enum Action {
+    LinkedNote,
     Copy,
     Find,
     Lookup,
@@ -383,6 +388,9 @@ fn select_text(
                     || find)
             {
                 action = Some(Action::Find);
+            }
+            if annotations && ui.button("Send to Library note…").clicked() {
+                action = Some(Action::LinkedNote);
             }
             if annotations && ui.button("Look up").clicked() {
                 action = Some(Action::Lookup);

@@ -351,6 +351,10 @@ impl Panel {
                                 dismiss = true;
                             }
                         }
+                        if ui.button("Send to Library note…").clicked() {
+                            r.note_selection = Some(mark.clone());
+                            dismiss = true;
+                        }
                         if ui.button("Add note").clicked() {
                             dismiss |= self.annotate(r, mark, true);
                         }

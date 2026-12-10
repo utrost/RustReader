@@ -16,6 +16,7 @@ pub enum Selection {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    LinkedNote,
     Copy,
     Highlight,
     Note,
@@ -121,6 +122,9 @@ impl Selection {
                 }
                 if ui.button("Add note").clicked() {
                     choice = Some(Action::Note);
+                }
+                if ui.button("Send to Library note…").clicked() {
+                    choice = Some(Action::LinkedNote);
                 }
                 close = ui.button("Close").clicked();
             });
