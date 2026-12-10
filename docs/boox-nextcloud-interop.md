@@ -1,10 +1,23 @@
 # BOOX and Nextcloud interoperability, 10 December 2026
 
-On the same Wi-Fi network as Nextcloud, **KOReader could browse Library, download a book and synchronize its exact reading position. RustReader 0.9.0 could read and annotate downloaded books, but could not connect its native WebDAV browser to this installation.** The server offered HTTP on the LAN. Its advertised HTTPS address required a tailnet connection the BOOX did not have.
+**With Tailscale active on the BOOX, RustReader browsed Nextcloud over HTTPS, downloaded an EPUB and uploaded an edit made on the reader.** The original Wi-Fi-only test reached Nextcloud over LAN HTTP. KOReader could browse Library and synchronize its reading position on that route. RustReader requires HTTPS.
 
 The physical device was a BOOX Go 10.3, Android 12, firmware 4.2, with Chromium 111. The live server reported Nextcloud 34.0.6 and Library 0.4.0-rc.1. Its deployed reader routes included OPDS and KOReader sync. The account had Nextcloud Text enabled and Notes disabled. Tests used two temporary accounts, two synthetic EPUBs, a 24-page PDF and a CBZ.
 
-## Results by workflow
+## Follow-up with Tailscale on the BOOX
+
+The BOOX reached the live Nextcloud 34.0.6 instance at its advertised tailnet hostname with normal certificate verification. An anonymous WebDAV request received the expected HTTP 401 challenge. USB provided device control only. The test used the Android build from [RustReader #62](https://github.com/utrost/RustReader/pull/62), installed alongside the released app.
+
+| Check | Result |
+| --- | --- |
+| Browse and download | **Check connection** accepted the personal HTTPS WebDAV address. After sign-in with a temporary app password, RustReader listed the test folder and opened its EPUB. The downloaded file’s SHA-256 matched the source. |
+| Edit and upload | In **Book details → Edit metadata**, the tester changed the title and saved the open book. **Upload edited book to Nextcloud** updated the remote EPUB. An independent download matched the edited BOOX file byte for byte and contained the new title. |
+| Open a file link | An Android VIEW intent carrying the Nextcloud file ID opened RustReader’s confirmation. The reader returned to the edited book with a single local copy. |
+| Protect a newer revision | After a separate client replaced the server file, selecting it for upload showed the revision-conflict message. An independent download confirmed that the newer server bytes survived. |
+
+The temporary Nextcloud account, device folder and test installation were removed after verification.
+
+## Original Wi-Fi-only results
 
 | Workflow | Result on the BOOX |
 | --- | --- |
