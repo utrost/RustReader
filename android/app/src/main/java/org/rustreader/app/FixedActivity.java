@@ -374,6 +374,10 @@ public final class FixedActivity extends Activity
   }
 
   private void libraryPlace(boolean loadPlace) {
+    libraryPlace(loadPlace, false);
+  }
+
+  private void libraryPlace(boolean loadPlace, boolean sync) {
     final FixedDocument book = document;
     final int here = position.page + 1;
     libraryPlace =
@@ -398,7 +402,8 @@ public final class FixedActivity extends Activity
                 return () -> goToPage(page);
               }
             });
-    libraryPlace.pick(loadPlace);
+    if (sync) libraryPlace.sync(cloud, loadPlace);
+    else libraryPlace.pick(loadPlace);
   }
 
   private void more() {
@@ -418,6 +423,8 @@ public final class FixedActivity extends Activity
     items.put("Keyboard controls", window::help);
     if (document != null && ready) {
       items.put("Forget Library pairing…", () -> LibraryPlace.forget(this, document.identity));
+      items.put("Pull synced Library place", () -> libraryPlace(true, true));
+      items.put("Publish current Library place", () -> libraryPlace(false, true));
       items.put("Import Library reading place…", () -> libraryPlace(true));
       items.put("Export Library reading place…", () -> libraryPlace(false));
     }

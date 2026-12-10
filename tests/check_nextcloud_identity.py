@@ -52,7 +52,7 @@ def fixture_proxy(upstream, directory):
             finally:
                 connection.close()
 
-        do_PROPFIND = do_SEARCH = do_GET = forward
+        do_PROPFIND = do_SEARCH = do_GET = do_POST = forward
 
         def log_message(self, *args):
             pass

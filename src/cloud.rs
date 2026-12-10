@@ -336,6 +336,10 @@ pub struct Browser {
     transferring: bool,
 }
 impl Browser {
+    pub fn passage_account(&self)->Result<Arc<Account>> {
+        self.folder.as_ref().map(|listing|listing.0.clone()).ok_or_else(||"Connect using Open from Nextcloud, then return to the book.".into())
+    }
+
     pub fn file_link(&mut self, link: String) {
         self.browse(false);
         self.link = link;

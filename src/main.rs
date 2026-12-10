@@ -1635,6 +1635,12 @@ impl eframe::App for App {
                                             if let Err(message) = r.exchange_file(import, ctx) { r.warning = message; }
                                         }
                                     }
+                                    for (label,pull) in [("Pull synced place",true),("Publish current place",false)] {
+                                        if ui.add_enabled(r.exchange_job.is_none(),egui::Button::new(label)).clicked(){
+                                            ui.close_menu();
+                                            if let Err(message)=r.cloud_place(pull,&self.cloud,ctx){r.warning=message;}
+                                        }
+                                    }
                                     if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
                                         ui.close_menu();
                                         if tinyfiledialogs::message_box_yes_no("Forget Library pairing", "Remove the pairing for this book? Reading progress will be kept.", tinyfiledialogs::MessageBoxIcon::Question, tinyfiledialogs::YesNo::No) == tinyfiledialogs::YesNo::Yes {

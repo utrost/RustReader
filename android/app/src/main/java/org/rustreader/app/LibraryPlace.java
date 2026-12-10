@@ -144,6 +144,68 @@ final class LibraryPlace {
     }
   }
 
+  void sync(CloudBrowser cloud, boolean pull) {
+    worker.execute(
+        () -> {
+          try {
+            android.content.SharedPreferences prefs =
+                activity.getSharedPreferences("library-place-v1", 0);
+            String paired = prefs.getString(key, null);
+            if (paired == null)
+              throw new IOException("First import a reading place from this book in Library.");
+            JSONObject edition = new JSONObject(paired);
+            verify(edition);
+            String versionKey = "generation:" + edition.getString("binding");
+            String body = "";
+            if (!pull) {
+              JSONObject token =
+                  new JSONObject()
+                      .put("protocol", "library-passage")
+                      .put("version", 1)
+                      .put("edition", edition)
+                      .put("point", reader.current());
+              body =
+                  new JSONObject()
+                      .put("generation", prefs.getString(versionKey, resource("")))
+                      .put("passage", token)
+                      .toString();
+            }
+            JSONObject reply =
+                new JSONObject(
+                    cloud.passage(edition.getString("file"), edition.getString("revision"), body));
+            if (!reply.getString("protocol").equals("library-passage")
+                || reply.getInt("version") != 1)
+              throw new IOException("Unsupported Library passage protocol.");
+            String next = reply.getString("generation");
+            if (!next.matches("[a-f0-9]{64}")) throw new IOException("Invalid Library generation.");
+            if (pull) {
+              if (reply.getJSONArray("places").length() == 0)
+                throw new IOException("Publish a reading place in Library first.");
+              JSONObject p = reply.getJSONArray("places").getJSONObject(0).getJSONObject("passage"),
+                  remote = p.getJSONObject("edition");
+              if (!p.getString("protocol").equals("library-passage") || p.getInt("version") != 1)
+                throw new IOException("Invalid Library reading place.");
+              for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"})
+                if (!remote.getString(field).equals(edition.getString(field)))
+                  throw new IOException("The paired file or revision differs.");
+              Runnable jump = reader.resolve(p.getJSONObject("point"));
+              activity.runOnUiThread(
+                  () -> {
+                    if (reader.active()) {
+                      jump.run();
+                      prefs.edit().putString(versionKey, next).apply();
+                    }
+                  });
+            } else {
+              prefs.edit().putString(versionKey, next).apply();
+              message("Published your reading place.");
+            }
+          } catch (Exception e) {
+            message(e.getMessage() == null ? "Could not sync this reading place." : e.getMessage());
+          }
+        });
+  }
+
   void finish(boolean load, Uri file) {
     if (file == null || !reader.active()) return;
     if (DocumentAccess.sameFile(activity, source, file)) {

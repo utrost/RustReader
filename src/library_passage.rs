@@ -97,8 +97,13 @@ fn offset_of(text: &str, quote: &str) -> Result<usize> {
 fn resource(path: &str) -> String {
     format!("{:x}", Sha256::digest(path.as_bytes()))
 }
+struct Outcome {
+    imported: Option<Passage>,
+    cursor: Option<(std::path::PathBuf, (String, String))>,
+}
+
 pub(super) struct Job {
-    rx: mpsc::Receiver<Result<Option<Passage>>>,
+    rx: mpsc::Receiver<Result<Outcome>>,
     cancel: Arc<AtomicBool>,
 }
 impl Drop for Job {
@@ -179,6 +184,118 @@ impl Reader {
             _ => Err("Location unsupported for this edition.".into()),
         }
     }
+    fn exchange_work(
+        &mut self,
+        edition: &Edition,
+        ctx: &egui::Context,
+        action: impl FnOnce() -> Result<Outcome> + Send + 'static,
+    ) -> Result<()> {
+        let expected = edition.clone();
+        let mut file = File::open(&self.path).map_err(|e| e.to_string())?;
+        if !self
+            .recent
+            .as_ref()
+            .is_some_and(|r| r.identifies(crate::file_state::identity(&file).ok().as_deref()))
+        {
+            return Err("The open book has changed. Reopen it first.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let context = ctx.clone();
+        std::thread::spawn(move || {
+            let check = || {
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if meta.len() != expected.bytes {
+                    return Err("The local file has a different size.".into());
+                }
+                let (size, digest) = reader_cloud::transfer(&mut file, &mut io::sink(), |_| {
+                    !stop.load(Ordering::Relaxed)
+                })?;
+                if size != meta.len()
+                    || digest != expected.sha256
+                    || file.metadata().and_then(|v| v.modified()).ok() != meta.modified().ok()
+                {
+                    return Err("The local file differs from the Library edition.".into());
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Cancelled.".into());
+                }
+                action()
+            };
+            let _ = tx.send(check());
+            context.request_repaint();
+        });
+        self.exchange_job = Some(Job { rx, cancel });
+        self.warning = "Verifying the selected edition…".into();
+        Ok(())
+    }
+
+    pub(super) fn cloud_place(
+        &mut self,
+        pull: bool,
+        cloud: &super::cloud::Browser,
+        ctx: &egui::Context,
+    ) -> Result<()> {
+        if self.exchange_job.is_some() {
+            return Err("A reading-place operation is already running.".into());
+        }
+        let edition: Edition = read(&self.statefile.with_extension("library-edition.json"))
+            .map_err(|_| "First import a reading place from this book in Library.")?;
+        let cursor = self.statefile.with_extension("library-sync.json");
+        let account = cloud.passage_account()?;
+        let target = edition.clone();
+        let publish = if pull {
+            None
+        } else {
+            Some(Passage {
+                protocol: "library-passage".into(),
+                version: 1,
+                edition: edition.clone(),
+                point: self.portable_point()?,
+            })
+        };
+        self.exchange_work(&edition, ctx, move || {
+            let payload = publish.as_ref().map(|p| {
+                let previous = read::<(String, String)>(&cursor)
+                    .ok()
+                    .filter(|v| v.0 == target.binding)
+                    .map(|v| v.1)
+                    .unwrap_or_else(|| format!("{:x}", Sha256::digest([])));
+                serde_json::json!({"generation":previous,"passage":p}).to_string()
+            });
+            let body =
+                account.library_passage(&target.file, &target.revision, payload.as_deref())?;
+            let reply: serde_json::Value =
+                serde_json::from_str(&body).map_err(|_| "Invalid Library response.")?;
+            if reply["protocol"] != "library-passage" || reply["version"] != 1 {
+                return Err("Unsupported Library passage protocol.".into());
+            }
+            let generation = reply["generation"]
+                .as_str()
+                .filter(|s| digest(s))
+                .ok_or("Missing Library generation.")?;
+            let imported = if pull {
+                let value = reply["places"]
+                    .as_array()
+                    .and_then(|v| v.first())
+                    .ok_or("Publish a reading place in Library first.")?;
+                let p: Passage = serde_json::from_value(value["passage"].clone())
+                    .map_err(|_| "Invalid Library place.")?;
+                if p.protocol != "library-passage" || p.version != 1 || p.edition != target {
+                    return Err("The paired Library file or revision differs.".into());
+                }
+                Some(p)
+            } else {
+                None
+            };
+            Ok(Outcome {
+                imported,
+                cursor: Some((cursor, (target.binding, generation.to_owned()))),
+            })
+        })
+    }
+
     pub(super) fn exchange_file(&mut self, import: bool, ctx: &egui::Context) -> Result<()> {
         if self.exchange_job.is_some() {
             return Err("An edition check is already running.".into());
@@ -234,46 +351,21 @@ impl Reader {
         {
             return Err("Unsupported Library edition or protocol.".into());
         }
-        let mut file = File::open(&self.path).map_err(|e| e.to_string())?;
-        if !self
-            .recent
-            .as_ref()
-            .is_some_and(|r| r.identifies(crate::file_state::identity(&file).ok().as_deref()))
-        {
-            return Err("The open book has changed. Reopen it first.".into());
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
-        let (tx, rx) = mpsc::channel();
-        let context = ctx.clone();
-        std::thread::spawn(move || {
-            let check = || -> Result<Option<Passage>> {
-                let meta = file.metadata().map_err(|e| e.to_string())?;
-                if meta.len() != passage.edition.bytes {
-                    return Err("The local file has a different size.".into());
-                }
-                let (bytes, hash) = reader_cloud::transfer(&mut file, &mut io::sink(), |_| {
-                    !stop.load(Ordering::Relaxed)
-                })?;
-                if bytes != meta.len()
-                    || hash != passage.edition.sha256
-                    || file.metadata().and_then(|m| m.modified()).ok() != meta.modified().ok()
-                {
-                    return Err("The local file differs from the Library edition.".into());
-                }
-                if let Some(path) = output {
-                    write(&path, &passage)?;
-                    Ok(None)
-                } else {
-                    Ok(Some(passage))
-                }
-            };
-            let _ = tx.send(check());
-            context.request_repaint();
-        });
-        self.exchange_job = Some(Job { rx, cancel });
-        self.warning = "Verifying the selected edition…".into();
-        Ok(())
+        let edition = passage.edition.clone();
+        self.exchange_work(&edition, ctx, move || {
+            if let Some(path) = output {
+                write(&path, &passage)?;
+                Ok(Outcome {
+                    imported: None,
+                    cursor: None,
+                })
+            } else {
+                Ok(Outcome {
+                    imported: Some(passage),
+                    cursor: None,
+                })
+            }
+        })
     }
     pub(super) fn poll_exchange(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.exchange_job else {
@@ -285,21 +377,27 @@ impl Reader {
             Err(_) => Err("Edition check interrupted.".into()),
         };
         self.exchange_job = None;
-        self.warning = match result {
-            Ok(Some(p)) => match self.portable_place(&p.point).and_then(|place| {
+        let applied = result.and_then(|outcome| {
+            let synced = outcome.cursor.is_some();
+            let message = if let Some(p) = outcome.imported {
+                let place = self.portable_place(&p.point)?;
                 write(
                     &self.statefile.with_extension("library-edition.json"),
                     &p.edition,
                 )?;
                 self.jump(&place, Vec::new(), ctx);
-                Ok(())
-            }) {
-                Ok(()) => "Opened the verified Library passage.".into(),
-                Err(e) => e,
-            },
-            Ok(None) => "Reading place exported.".into(),
-            Err(e) => e,
-        }
+                "Opened the verified Library passage."
+            } else if synced {
+                "Reading place published."
+            } else {
+                "Reading place exported."
+            };
+            if let Some((path, cursor)) = outcome.cursor {
+                write(&path, &cursor)?;
+            }
+            Ok(message)
+        });
+        self.warning = applied.map(str::to_owned).unwrap_or_else(|e| e);
     }
 }
 

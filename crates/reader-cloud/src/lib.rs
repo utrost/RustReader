@@ -200,6 +200,63 @@ impl Account {
             .map_err(|e| e.to_string())
     }
 
+    /// Exchange locations only with the Library API on the configured Nextcloud installation.
+    pub fn library_passage(
+        &self,
+        file: &str,
+        revision: &str,
+        body: Option<&str>,
+    ) -> Result<String> {
+        let id = file_id(file).ok_or("Invalid Nextcloud file ID.")?;
+        if revision.len() != 64
+            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || body.is_some_and(|s| s.len() > 8192)
+        {
+            return Err("Invalid Library passage.".into());
+        }
+        let (prefix, tail) = self
+            .root
+            .path()
+            .split_once("/remote.php/dav/files/")
+            .ok_or("Use the personal WebDAV URL from Nextcloud Files settings.")?;
+        if tail.trim_matches('/').is_empty() {
+            return Err("Use a personal WebDAV URL.".into());
+        }
+        let mut url = self.root.clone();
+        url.set_path(&format!(
+            "{prefix}/index.php/apps/library/api/v1/rustreader/{id}/place"
+        ));
+        url.query_pairs_mut().append_pair("revision", revision);
+        let response = match body {
+            Some(json) => self
+                .agent
+                .post(url.as_str())
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "application/json")
+                .send(json),
+            None => self
+                .agent
+                .get(url.as_str())
+                .header("Authorization", &self.auth)
+                .call(),
+        };
+        let mut response=response.map_err(|e|match e{
+            ureq::Error::StatusCode(401|403)=>"Register this app password for RustReader passage exchange in Library Reading apps.".into(),
+            ureq::Error::StatusCode(409)=>"The edition or synced place changed. Pull the published place before trying again.".into(),
+            ureq::Error::StatusCode(404)=>"The Library book or passage service is unavailable.".into(),
+            _=>format!("Library passage request failed: {e}")
+        })?;
+        if response.status().as_u16() != 200 {
+            return Err("Unexpected Library response.".into());
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(65536)
+            .read_to_string()
+            .map_err(|e| e.to_string())
+    }
+
     /// Validate the current resource even when the caller can reuse local bytes.
     pub fn refresh(&self, selected: &Entry) -> Result<Entry> {
         let url = self.location(&selected.href)?;
@@ -643,9 +700,7 @@ mod transport_tests {
     };
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-    #[test]
-    #[ignore = "run via tests/check_nextcloud_identity.py with a disposable Nextcloud"]
-    fn resolves_disposable_nextcloud_file() {
+    fn disposable_account() -> Account {
         let var = |key| std::env::var(key).unwrap();
         let user = var("RR_TEST_DAV_USER");
         let server = var("RR_TEST_DAV_SERVER");
@@ -665,6 +720,38 @@ mod transport_tests {
             )
             .build()
             .into();
+        a
+    }
+
+    #[test]
+    #[ignore = "requires the disposable Library passage endpoint and fixture certificate"]
+    fn exchanges_disposable_library_passage() {
+        let a = disposable_account();
+        let fixture = std::env::var("RR_TEST_PASSAGE").unwrap();
+        let token: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+        let file = token["edition"]["file"].as_str().unwrap();
+        let revision = token["edition"]["revision"].as_str().unwrap();
+        let body = a.library_passage(file, revision, None).unwrap();
+        let remote: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(remote["protocol"], "library-passage");
+        let payload =
+            serde_json::json!({"generation":remote["generation"],"passage":token}).to_string();
+        let after = a.library_passage(file, revision, Some(&payload)).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&after).unwrap();
+        let actual: serde_json::Value =
+            serde_json::from_str(&a.library_passage(file, revision, None).unwrap()).unwrap();
+        assert_eq!(actual["generation"], written["generation"]);
+        assert_eq!(actual["places"][0]["passage"]["point"], token["point"]);
+    }
+
+    #[test]
+    #[ignore = "run via tests/check_nextcloud_identity.py with a disposable Nextcloud"]
+    fn resolves_disposable_nextcloud_file() {
+        let var = |key| std::env::var(key).unwrap();
+        let server = var("RR_TEST_DAV_SERVER");
+        let a = disposable_account();
+        let root = a.root().to_string();
         let id: u64 = var("RR_TEST_DAV_ID").parse().unwrap();
         let link = format!("{}/f/{id}", server.replacen("https://", "rustreader://", 1));
         let resolved = a.resolve_link(&link);
