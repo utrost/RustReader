@@ -1641,11 +1641,17 @@ impl eframe::App for App {
                                             if let Err(message)=r.cloud_place(pull,&self.cloud,ctx){r.warning=message;}
                                         }
                                     }
+                                    if r.exchange_job.is_none() && r.statefile.with_extension("library-unsent.json").exists() && ui.button("Restore last unsent place").clicked() {
+                                        ui.close_menu();
+                                        if let Err(message) = r.restore_unsent(ctx) { r.warning = message; }
+                                    }
                                     if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
                                         ui.close_menu();
                                         if tinyfiledialogs::message_box_yes_no("Forget Library pairing", "Remove the pairing for this book? Reading progress will be kept.", tinyfiledialogs::MessageBoxIcon::Question, tinyfiledialogs::YesNo::No) == tinyfiledialogs::YesNo::Yes {
-                                            if let Err(e) = std::fs::remove_file(r.statefile.with_extension("library-edition.json")) {
-                                                if e.kind()!=std::io::ErrorKind::NotFound { r.warning=e.to_string(); }
+                                            for suffix in ["library-edition.json", "library-sync.json", "library-unsent.json"] {
+                                                if let Err(e) = std::fs::remove_file(r.statefile.with_extension(suffix)) {
+                                                    if e.kind()!=std::io::ErrorKind::NotFound { r.warning=e.to_string(); }
+                                                }
                                             }
                                         }
                                     }

@@ -46,7 +46,12 @@ final class LibraryPlace {
         .setPositiveButton(
             "Forget",
             (dialog, which) ->
-                activity.getSharedPreferences("library-place-v1", 0).edit().remove(key).apply())
+                activity
+                    .getSharedPreferences("library-place-v1", 0)
+                    .edit()
+                    .remove(key)
+                    .remove("unsent:" + key)
+                    .apply())
         .show();
   }
 
@@ -76,7 +81,7 @@ final class LibraryPlace {
         text.substring(offset, Math.min(text.length(), offset + 512))
             .trim()
             .split("[\\r\\n]", 2)[0]
-            .replaceAll("[\\\\s\\\\p{Z}\\\\u0085]+", " ")
+            .replaceAll("[\\s\\p{Z}\\u0085]+", " ")
             .trim();
     candidate =
         candidate
@@ -144,6 +149,32 @@ final class LibraryPlace {
     }
   }
 
+  void restoreUnsent() {
+    worker.execute(
+        () -> {
+          try {
+            android.content.SharedPreferences prefs =
+                activity.getSharedPreferences("library-place-v1", 0);
+            JSONObject token = new JSONObject(prefs.getString("unsent:" + key, ""));
+            JSONObject edition = token.getJSONObject("edition");
+            JSONObject paired = new JSONObject(prefs.getString(key, ""));
+            for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"}) {
+              if (!edition.getString(field).equals(paired.getString(field)))
+                throw new IOException("The unsent place belongs to a different edition.");
+            }
+            verify(edition);
+            Runnable jump = reader.resolve(token.getJSONObject("point"));
+            activity.runOnUiThread(
+                () -> {
+                  if (reader.active()) jump.run();
+                });
+          } catch (Exception e) {
+            message(
+                e.getMessage() == null ? "Could not restore the unsent place." : e.getMessage());
+          }
+        });
+  }
+
   void sync(CloudBrowser cloud, boolean pull) {
     worker.execute(
         () -> {
@@ -170,9 +201,21 @@ final class LibraryPlace {
                       .put("passage", token)
                       .toString();
             }
-            JSONObject reply =
-                new JSONObject(
-                    cloud.passage(edition.getString("file"), edition.getString("revision"), body));
+            JSONObject reply;
+            try {
+              reply =
+                  new JSONObject(
+                      cloud.passage(
+                          edition.getString("file"), edition.getString("revision"), body));
+            } catch (Exception error) {
+              if (pull) throw error;
+              String unsent = new JSONObject(body).getJSONObject("passage").toString();
+              if (!prefs.edit().putString("unsent:" + key, unsent).commit())
+                throw new IOException(
+                    "Publish failed and the unsent place could not be saved.", error);
+              throw new IOException(
+                  error.getMessage() + " Your unsent place was saved on this device.", error);
+            }
             if (!reply.getString("protocol").equals("library-passage")
                 || reply.getInt("version") != 1)
               throw new IOException("Unsupported Library passage protocol.");

@@ -4,7 +4,7 @@
 
 Install the signed APK from [GitHub Releases](https://github.com/utrost/RustReader/releases). It supports Android 8.0+ on ARM64 and x86-64 phones and tablets. Reading, search and saved positions work offline.
 
-## Reading tools in 0.9.0
+## Reading tools
 
 **Find in an EPUB or PDF.** Open a match to see it on the page. Use the arrows beside the match count to move between occurrences, including across chapters or pages. Tap the count to reopen the result list, or tap **×** to dismiss the match controls. The page-turn arrows in the footer still turn pages.
 
@@ -83,7 +83,7 @@ The independent Android workflow produces the aligned unsigned APK. Sign it usin
 
 ## Run the tablet timing suite
 
-Download the optional [device benchmark kit](https://github.com/utrost/RustReader/releases/download/v0.9.0/RustReader-0.9.0-device-benchmark.zip) and the [reader APK](https://github.com/utrost/RustReader/releases/download/v0.9.0/RustReader-android.apk). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
+Download the optional device benchmark kit and the reader APK from the same [GitHub release](https://github.com/utrost/RustReader/releases/latest). The kit includes a matching signed instrumentation APK and a Python 3.9+ host script. Enable USB debugging, connect the unlocked device and use Android SDK Platform-Tools. From the extracted kit directory run
 
 ```sh
 adb install -r /path/to/RustReader-android.apk

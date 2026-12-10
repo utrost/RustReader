@@ -243,7 +243,8 @@ impl Reader {
         let edition: Edition = read(&self.statefile.with_extension("library-edition.json"))
             .map_err(|_| "First import a reading place from this book in Library.")?;
         let cursor = self.statefile.with_extension("library-sync.json");
-        let account = cloud.passage_account()?;
+        let unsent = self.statefile.with_extension("library-unsent.json");
+        let account = cloud.passage_account();
         let target = edition.clone();
         let publish = if pull {
             None
@@ -264,8 +265,19 @@ impl Reader {
                     .unwrap_or_else(|| format!("{:x}", Sha256::digest([])));
                 serde_json::json!({"generation":previous,"passage":p}).to_string()
             });
-            let body =
-                account.library_passage(&target.file, &target.revision, payload.as_deref())?;
+            let request = account.and_then(|client| {
+                client.library_passage(&target.file, &target.revision, payload.as_deref())
+            });
+            let body = match (request, publish.as_ref()) {
+                (Err(error), Some(passage)) => {
+                    write(&unsent, passage)
+                        .map_err(|e| format!("{error} Could not save the unsent place: {e}"))?;
+                    return Err(format!(
+                        "{error} Your unsent place was saved on this device."
+                    ));
+                }
+                (response, _) => response?,
+            };
             let reply: serde_json::Value =
                 serde_json::from_str(&body).map_err(|_| "Invalid Library response.")?;
             if reply["protocol"] != "library-passage" || reply["version"] != 1 {
@@ -292,6 +304,20 @@ impl Reader {
             Ok(Outcome {
                 imported,
                 cursor: Some((cursor, (target.binding, generation.to_owned()))),
+            })
+        })
+    }
+
+    pub(super) fn restore_unsent(&mut self, ctx: &egui::Context) -> Result<()> {
+        let edition: Edition = read(&self.statefile.with_extension("library-edition.json"))?;
+        let saved: Passage = read(&self.statefile.with_extension("library-unsent.json"))?;
+        if saved.edition != edition || saved.protocol != "library-passage" || saved.version != 1 {
+            return Err("The unsent place belongs to a different edition.".into());
+        }
+        self.exchange_work(&edition, ctx, move || {
+            Ok(Outcome {
+                imported: Some(saved),
+                cursor: None,
             })
         })
     }
