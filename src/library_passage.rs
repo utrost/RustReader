@@ -469,6 +469,119 @@ mod tests {
         write(Path::new(&output), &Passage { point, ..token }).unwrap();
     }
     #[test]
+    #[ignore = "requires a disposable cross-device OPDS and passage fixture"]
+    fn device_catalogue_and_passage() {
+        let env = |name| std::env::var(name).unwrap();
+        let account = reader_cloud::Account::new(
+            &env("RR_TEST_DAV_SERVER"),
+            &env("RR_TEST_DAV_USER"),
+            &env("RR_TEST_DAV_PASSWORD"),
+        )
+        .unwrap();
+        let row = |page: &reader_cloud::Catalogue, title: &str| {
+            page.entries
+                .iter()
+                .find(|row| row.title.contains(title))
+                .unwrap()
+                .clone()
+        };
+        let root = account.catalogue("", None).unwrap();
+        let lists = account.catalogue(&row(&root, "Lists").href, None).unwrap();
+        let list = account
+            .catalogue(&row(&lists, &env("RR_TEST_LIST")).href, None)
+            .unwrap();
+        let matches = account
+            .catalogue(list.search.as_ref().unwrap(), Some(&env("RR_TEST_BOOK")))
+            .unwrap();
+        let book = row(&matches, &env("RR_TEST_BOOK"));
+        let local = tempfile::Builder::new().suffix(".epub").tempfile().unwrap();
+        let mut file = local.reopen().unwrap();
+        let hash = account
+            .catalogue_download(&book.href, &mut file, |_| true)
+            .unwrap();
+        let pairing: Passage = read(Path::new(&env("LIBRARY_PASSAGE_FIXTURE"))).unwrap();
+        assert_eq!(hash, pairing.edition.sha256);
+        let mut reader = Reader::open(local.path()).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        reader.statefile = state.path().join("position.json");
+        write(
+            &reader.statefile.with_extension("library-edition.json"),
+            &pairing.edition,
+        )
+        .unwrap();
+        let cloud = super::super::cloud::Browser::connected_fixture(account);
+        let ctx = egui::Context::default();
+        let wait = |reader: &mut Reader| {
+            let start = std::time::Instant::now();
+            while reader.exchange_job.is_some() {
+                reader.poll_exchange(&ctx);
+                assert!(start.elapsed().as_secs() < 60, "{}", reader.warning);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        reader.pos.font = 32.;
+        reader.cloud_place(true, &cloud, &ctx).unwrap();
+        wait(&mut reader);
+        assert!(reader.warning.contains("verified"), "{}", reader.warning);
+        let Point::Epub { section, quote, .. } = reader.portable_point().unwrap() else {
+            panic!("expected EPUB")
+        };
+        assert_eq!(section, 0);
+        assert!(quote.starts_with(&env("RR_TEST_QUOTE")), "{quote}");
+        assert_eq!(reader.pos.font, 32.);
+        reader
+            .cloud_place(false, &super::super::cloud::Browser::default(), &ctx)
+            .unwrap();
+        wait(&mut reader);
+        assert!(
+            reader.warning.contains("unsent place was saved"),
+            "{}",
+            reader.warning
+        );
+        let Document::Epub(e) = &reader.doc else {
+            unreachable!()
+        };
+        let other = e.chapters.last().unwrap().0.clone();
+        reader.jump(
+            &Place::Passage {
+                spine: other,
+                offset: 0,
+                figure: None,
+            },
+            Vec::new(),
+            &ctx,
+        );
+        reader.restore_unsent(&ctx).unwrap();
+        wait(&mut reader);
+        assert!(reader.warning.contains("verified"), "{}", reader.warning);
+        let Point::Epub {
+            quote: restored, ..
+        } = reader.portable_point().unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(restored, quote);
+        if std::env::var_os("RR_TEST_PUBLISH_RETURN").is_some() {
+            let Document::Epub(e) = &reader.doc else {
+                unreachable!()
+            };
+            let spine = e.chapters.last().unwrap().0.clone();
+            reader.jump(
+                &Place::Passage {
+                    spine,
+                    offset: 0,
+                    figure: None,
+                },
+                Vec::new(),
+                &ctx,
+            );
+            reader.cloud_place(false, &cloud, &ctx).unwrap();
+            wait(&mut reader);
+            assert!(reader.warning.contains("published"), "{}", reader.warning);
+        }
+    }
+
+    #[test]
     fn matches_utf8_and_reflow() {
         assert_eq!(offset_of("📚\n  Grüße\tfür alle.", "Grüße für"), Ok(7))
     }
