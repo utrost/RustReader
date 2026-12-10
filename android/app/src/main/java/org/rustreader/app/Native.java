@@ -25,6 +25,12 @@ final class Native {
       String address, String user, String password, String file, String revision, String body)
       throws IOException;
 
+  static native String cloudCatalogue(
+      String address, String user, String password, String page, String query) throws IOException;
+
+  static native byte[] cloudCover(String address, String user, String password, String href)
+      throws IOException;
+
   static native void cloudCheckAddress(String address) throws IOException;
 
   static native String cloudFolder(String address, String user, String password, String folder)
@@ -50,6 +56,7 @@ final class Native {
       String password,
       String entry,
       String temporary,
+      boolean catalogue,
       Transfer progress)
       throws IOException;
 

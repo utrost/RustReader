@@ -1,6 +1,6 @@
 use directories::ProjectDirs;
 use eframe::egui;
-use reader_cloud::{Account, Entry};
+use reader_cloud::{Account, Catalogue, Entry, Publication};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -266,7 +266,7 @@ fn download_to(
     let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
     let digest = fetch(&mut tmp)?;
     if let Some(mut copy) =
-        previous.filter(|c| entry.file_id.is_some() && c.digest == digest && local_matches(c))
+        previous.filter(|c| c.digest == digest && local_matches(c))
     {
         copy.etag = entry.etag.clone();
         store(&copy)?;
@@ -313,6 +313,8 @@ fn download_to(
 type Listing = (Arc<Account>, Vec<String>, Vec<Entry>);
 enum Update {
     AddressChecked,
+    Catalogue(Catalogue),
+    Cover(egui::ColorImage),
     Folder(Listing),
     Book(PathBuf),
     Uploaded(String, Option<Vec<Entry>>),
@@ -330,6 +332,10 @@ pub struct Browser {
     settings: Settings,
     password: String,
     folder: Option<Listing>,
+    catalogue: Vec<Catalogue>,
+    publication: Option<Publication>,
+    cover: Option<egui::TextureHandle>,
+    query: String,
     error: String,
     job: Option<mpsc::Receiver<Result<Update>>>,
     progress: Arc<Progress>,
@@ -350,6 +356,10 @@ impl Browser {
         self.open = true;
         self.handoff = false;
         self.syncing = sync;
+        self.catalogue.clear();
+        self.publication = None;
+        self.cover = None;
+        self.query.clear();
         self.pending = None;
         self.error.clear();
     }
@@ -426,6 +436,86 @@ impl Browser {
         });
     }
 
+    fn catalogue_page(&mut self, ctx: &egui::Context, account: Arc<Account>, href: String, query: Option<String>) {
+        self.start(ctx, false, move |_| account.catalogue(&href, query.as_deref()).map(Update::Catalogue));
+    }
+
+    fn catalogue_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, account: Arc<Account>) {
+        if let Some(item) = &self.publication {
+            ui.heading(&item.title);
+            if !item.author.is_empty() { ui.label(&item.author); }
+            if let Some(cover) = &self.cover {
+                ui.image((cover.id(), cover.size_vec2()));
+            } else if let Some(href) = item.cover.clone() {
+                if ui.button("Show cover").clicked() {
+                    let account = account.clone();
+                    self.start(ctx, false, move |_| {
+                        let data = account.catalogue_cover(&href)?;
+                        let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(err)?;
+                        let mut limits = image::Limits::default();
+                        limits.max_image_width = Some(4096);
+                        limits.max_image_height = Some(4096);
+                        limits.max_alloc = Some(32 * 1024 * 1024);
+                        reader.limits(limits);
+                        let cover = reader.decode().map_err(err)?.thumbnail(150, 200).into_rgba8();
+                        Ok(Update::Cover(egui::ColorImage::from_rgba_unmultiplied([cover.width() as usize, cover.height() as usize], &cover)))
+                    });
+                    return;
+                }
+            }
+            if let Some(entry) = item.book.clone() {
+                if ui.button("Download and open").clicked() {
+                    let settings = self.settings.clone();
+                    self.start(ctx, true, move |p| {
+                        download_to(&directory()?, &settings, &entry, &p, |out| {
+                            account.catalogue_download(&entry.href, out, |n| {
+                                p.bytes.store(n, Ordering::Relaxed);
+                                !p.cancelled.load(Ordering::Relaxed)
+                            })
+                        }).map(Update::Book)
+                    });
+                    return;
+                }
+            }
+            if ui.button("Back to results").clicked() {
+                self.publication = None;
+                self.cover = None;
+                self.error.clear();
+            }
+            return;
+        }
+        let page = self.catalogue.last().unwrap();
+        ui.heading(&page.title);
+        let mut next = None;
+        if let Some(search) = &page.search {
+            ui.horizontal(|ui| {
+                let input = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Title or author"));
+                if (ui.button("Search").clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)))) && !self.query.trim().is_empty() {
+                    next = Some((search.clone(), Some(self.query.clone())));
+                }
+            });
+        }
+        egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.48).show(ui, |ui| {
+            if page.entries.is_empty() { ui.label("No matching books or collections."); }
+            for item in &page.entries {
+                let label = if item.author.is_empty(){item.title.clone()} else {format!("{} · {}",item.title,item.author)};
+                if ui.button(label).clicked() {
+                    if item.book.is_some(){self.publication=Some(item.clone());self.cover=None;} else {next=Some((item.href.clone(),None));}
+                }
+            }
+        });
+        if let Some(href) = &page.next {
+            if ui.button("Next page").clicked() {next=Some((href.clone(),None));}
+        }
+        if ui.button(if self.catalogue.len()==1 {"Back to Files"} else {"Back"}).clicked() {
+            self.catalogue.pop();
+            self.query.clear();
+            self.error.clear();
+        } else if let Some((href,q))=next {
+            self.catalogue_page(ctx,account,href,q);
+        }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
         if !self.open {
             return None;
@@ -449,6 +539,11 @@ impl Browser {
             self.job = None;
             self.uploading = false;
             match result {
+                Ok(Update::Catalogue(page)) => {
+                    self.query.clear();
+                    self.catalogue.push(page);
+                }
+                Ok(Update::Cover(image)) => self.cover = Some(ctx.load_texture("Library book cover", image, Default::default())),
                 Ok(Update::AddressChecked) => self.address_checked = true,
                 Ok(Update::Folder(list)) => self.folder = Some(list),
                 Ok(Update::Uploaded(message, entries)) => {
@@ -546,6 +641,8 @@ impl Browser {
                 } else if ui.button("Back to folder").clicked() {
                     self.pending = None;
                 }
+            } else if !self.catalogue.is_empty() && self.folder.is_some() {
+                self.catalogue_ui(ui, ctx, self.folder.as_ref().unwrap().0.clone());
             } else if let Some((account, _, _)) = self.folder.as_ref().filter(|_| self.handoff) {
                 ui.label(&self.link);
                 ui.label(format!("Account: {}", self.settings.user));
@@ -567,6 +664,10 @@ impl Browser {
                 if self.syncing {
                     ui.label("Choose the remote book to update.");
                 } else {
+                    if ui.button("Browse Library catalogue…").clicked() {
+                        self.catalogue_page(ctx, account.clone(), String::new(), None);
+                        return;
+                    }
                     ui.label("Nextcloud file link");
                     ui.horizontal(|ui| {
                         ui.add(
