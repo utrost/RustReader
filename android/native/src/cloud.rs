@@ -24,6 +24,17 @@ fn account(
     )
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudCheckAddress(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+) {
+    let result =
+        string(&mut env, address).and_then(|address| reader_cloud::check_address(&address));
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_cloudFolder(
     mut env: JNIEnv,
     _: JClass,

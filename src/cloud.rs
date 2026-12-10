@@ -214,10 +214,10 @@ impl Upload {
                 .verified_revision(&moved, &copy.digest)
                 .map_err(|e| format!("Renamed to {local_name}. {e}"))?;
             save(&new_record, &copy)?;
-            return Ok(format!("Synced as {local_name} on Nextcloud."));
+            return Ok(format!("Uploaded as {local_name} on Nextcloud."));
         }
         if changed {
-            Ok(format!("Synced {} to Nextcloud.", entry.name))
+            Ok(format!("Uploaded {} to Nextcloud.", entry.name))
         } else {
             save(&self.record, &copy)?;
             Ok("The local and downloaded copies already match.".into())
@@ -312,6 +312,7 @@ fn download_to(
 }
 type Listing = (Arc<Account>, Vec<String>, Vec<Entry>);
 enum Update {
+    AddressChecked,
     Folder(Listing),
     Book(PathBuf),
     Uploaded(String, Option<Vec<Entry>>),
@@ -323,6 +324,7 @@ pub struct Browser {
     handoff: bool,
     loaded: bool,
     syncing: bool,
+    address_checked: bool,
     uploading: bool,
     pending: Option<Upload>,
     settings: Settings,
@@ -443,6 +445,7 @@ impl Browser {
             self.job = None;
             self.uploading = false;
             match result {
+                Ok(Update::AddressChecked) => self.address_checked = true,
                 Ok(Update::Folder(list)) => self.folder = Some(list),
                 Ok(Update::Uploaded(message, entries)) => {
                     self.error = message;
@@ -461,7 +464,7 @@ impl Browser {
         let modal = egui::Modal::new("nextcloud".into()).show(ctx, |ui| {
             ui.set_width(410_f32.min(ctx.screen_rect().width() * 0.8));
             ui.heading(if self.syncing {
-                "Sync changes to Nextcloud"
+                "Upload edited book to Nextcloud"
             } else {
                 "Open from Nextcloud"
             });
@@ -475,10 +478,11 @@ impl Browser {
                 } else if self.syncing && self.folder.is_some() && self.uploading {
                     ui.label("Uploading edited book…");
                 } else {
-                    ui.label("Reading folder…");
+                    ui.label("Contacting Nextcloud…");
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             } else if let Some(upload) = &mut self.pending {
+                ui.label("Uploads the book file. Reading positions and notes saved in RustReader stay on this device.");
                 ui.label(format!("Local file: {}", upload.local.display()));
                 ui.label(format!("Replace remote file: {}", upload.entry.href));
                 if ui.button("Choose edited file…").clicked() {
@@ -519,7 +523,7 @@ impl Browser {
                 } else {
                     upload.rename = false;
                 }
-                if ui.button("Sync now").clicked() {
+                if ui.button("Upload file").clicked() {
                     let (account, parents, _) = self.folder.as_ref().unwrap();
                     let folder = parents.last().unwrap().clone();
                     let account = account.clone();
@@ -546,6 +550,7 @@ impl Browser {
                 }
                 if ui.button("Connection settings").clicked() {
                     self.folder = None;
+                    self.address_checked = false;
                 }
             } else if let Some((account, parents, entries)) = &self.folder {
                 let mut next = None;
@@ -553,7 +558,7 @@ impl Browser {
                 let mut open_link = false;
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.syncing, false, "Open a book");
-                    ui.selectable_value(&mut self.syncing, true, "Sync local changes");
+                    ui.selectable_value(&mut self.syncing, true, "Upload edited book");
                 });
                 if self.syncing {
                     ui.label("Choose the remote book to update.");
@@ -606,6 +611,7 @@ impl Browser {
                 }
                 if ui.button("Connection settings").clicked() {
                     self.folder = None;
+                    self.address_checked = false;
                 }
                 if open_link {
                     self.open_connected_link(ctx, account);
@@ -635,32 +641,47 @@ impl Browser {
                     ui.label(&self.link);
                 }
                 ui.label("WebDAV URL from Nextcloud Files settings");
-                ui.text_edit_singleline(&mut self.settings.address);
-                ui.label("Username");
-                ui.text_edit_singleline(&mut self.settings.user);
-                ui.label("App password (leave empty to use saved password)");
-                ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
-                ui.checkbox(
-                    &mut self.settings.remember,
-                    "Save password in system credential store",
-                );
-                if ui.button("Choose download folder…").clicked() {
-                    if let Some(dir) = tinyfiledialogs::select_folder_dialog(
-                        "Download books to",
-                        &self.settings.destination.to_string_lossy(),
-                    ) {
-                        self.settings.destination = dir.into();
+                if !self.address_checked {
+                    ui.text_edit_singleline(&mut self.settings.address);
+                    if ui.button("Check connection").clicked() {
+                        let address = self.settings.address.clone();
+                        self.start(ctx, false, move |_| {
+                            reader_cloud::check_address(&address)?;
+                            Ok(Update::AddressChecked)
+                        });
                     }
-                }
-                ui.label(self.settings.destination.display().to_string());
-                if ui
-                    .add_enabled(
-                        self.settings.destination.is_dir(),
-                        egui::Button::new(if self.handoff { "Open link" } else { "Connect" }),
-                    )
-                    .clicked()
-                {
-                    self.connect(ctx);
+                } else {
+                    ui.label(&self.settings.address);
+                    if ui.button("Change address").clicked() {
+                        self.address_checked = false;
+                        self.password.clear();
+                    }
+                    ui.label("Username");
+                    ui.text_edit_singleline(&mut self.settings.user);
+                    ui.label("App password (leave empty to use saved password)");
+                    ui.add(egui::TextEdit::singleline(&mut self.password).password(true));
+                    ui.checkbox(
+                        &mut self.settings.remember,
+                        "Save password in system credential store",
+                    );
+                    if ui.button("Choose download folder…").clicked() {
+                        if let Some(dir) = tinyfiledialogs::select_folder_dialog(
+                            "Download books to",
+                            &self.settings.destination.to_string_lossy(),
+                        ) {
+                            self.settings.destination = dir.into();
+                        }
+                    }
+                    ui.label(self.settings.destination.display().to_string());
+                    if ui
+                        .add_enabled(
+                            self.settings.destination.is_dir(),
+                            egui::Button::new(if self.handoff { "Open link" } else { "Connect" }),
+                        )
+                        .clicked()
+                    {
+                        self.connect(ctx);
+                    }
                 }
             }
             if !self.error.is_empty() {
