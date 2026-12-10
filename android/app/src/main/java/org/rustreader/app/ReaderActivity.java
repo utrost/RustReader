@@ -883,6 +883,12 @@ public final class ReaderActivity extends Activity
   }
 
   private void libraryPlace(boolean loadPlace, boolean sync) {
+    prepareLibraryPlace();
+    if (sync) libraryPlace.sync(cloud, loadPlace);
+    else libraryPlace.pick(loadPlace);
+  }
+
+  private void prepareLibraryPlace() {
     final int epoch = generation, here = chapter, offset = page.anchor();
     final long handle = book;
     final JSONArray spine = chapters;
@@ -922,8 +928,6 @@ public final class ReaderActivity extends Activity
                 };
               }
             });
-    if (sync) libraryPlace.sync(cloud, loadPlace);
-    else libraryPlace.pick(loadPlace);
   }
 
   private void more() {
@@ -943,6 +947,14 @@ public final class ReaderActivity extends Activity
     items.put("Keyboard controls", window::help);
     if (book != 0 && !loading) {
       items.put("Forget Library pairing…", () -> LibraryPlace.forget(this, identity));
+      if (getSharedPreferences("library-place-v1", 0).contains("unsent:" + identity)) {
+        items.put(
+            "Restore last unsent place",
+            () -> {
+              prepareLibraryPlace();
+              libraryPlace.restoreUnsent();
+            });
+      }
       items.put("Pull synced Library place", () -> libraryPlace(true, true));
       items.put("Publish current Library place", () -> libraryPlace(false, true));
       items.put("Import Library reading place…", () -> libraryPlace(true));
