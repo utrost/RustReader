@@ -1,4 +1,6 @@
 //! Folder browsing and revision-checked file transfers for Nextcloud Files.
+mod catalogue;
+pub use catalogue::{Catalogue, Publication};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};

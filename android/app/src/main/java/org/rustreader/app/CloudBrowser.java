@@ -344,9 +344,12 @@ final class CloudBrowser {
                     new JSONObject(Native.cloudFolder(server, login, secret, href));
                 JSONArray entries = listing.getJSONArray("entries");
                 String path = listing.getString("folder");
-                int offset = syncing ? 0 : 1;
+                int offset = syncing ? 0 : 2;
                 String[] names = new String[entries.length() + offset];
-                if (offset > 0) names[0] = "Open file link…";
+                if (offset > 0) {
+                  names[0] = "Browse Library catalogue…";
+                  names[1] = "Open file link…";
+                }
                 for (int i = 0; i < entries.length(); i++) {
                   JSONObject e = entries.getJSONObject(i);
                   names[i + offset] = e.getString("name") + (e.getBoolean("folder") ? "/" : "");
@@ -368,7 +371,8 @@ final class CloudBrowser {
                                   names,
                                   (d, index) -> {
                                     if (index < offset) {
-                                      promptLink("", null);
+                                      if (index == 0) cataloguePage(new ArrayList<>(), "", "");
+                                      else promptLink("", null);
                                       return;
                                     }
                                     JSONObject entry = entries.optJSONObject(index - offset);
@@ -397,6 +401,155 @@ final class CloudBrowser {
             },
             "Nextcloud folder")
         .start();
+  }
+
+  private <T> void catalogueRequest(
+      String label, java.util.concurrent.Callable<T> request, Consumer<T> success, Runnable back) {
+    int token = ++generation;
+    ProgressDialog wait = progress(label);
+    new Thread(
+            () -> {
+              try {
+                T result = request.call();
+                activity.runOnUiThread(
+                    () -> {
+                      if (!active(token)) return;
+                      wait.dismiss();
+                      success.accept(result);
+                    });
+              } catch (Exception e) {
+                activity.runOnUiThread(
+                    () -> {
+                      if (!active(token)) return;
+                      wait.dismiss();
+                      new AlertDialog.Builder(activity)
+                          .setTitle("Library catalogue")
+                          .setMessage(e.getMessage())
+                          .setPositiveButton("Back", (d, w) -> back.run())
+                          .show();
+                    });
+              }
+            },
+            "Library catalogue")
+        .start();
+  }
+
+  private void cataloguePage(ArrayList<JSONObject> pages, String href, String query) {
+    final String server = address, login = user, secret = password;
+    catalogueRequest(
+        "Reading catalogue…",
+        () -> new JSONObject(Native.cloudCatalogue(server, login, secret, href, query)),
+        page -> {
+          pages.add(page);
+          showCatalogue(pages);
+        },
+        () -> showCatalogue(pages));
+  }
+
+  private void showCatalogue(ArrayList<JSONObject> pages) {
+    if (pages.isEmpty()) {
+      list(parents.isEmpty() ? "" : parents.get(parents.size() - 1));
+      return;
+    }
+    JSONObject page = pages.get(pages.size() - 1);
+    JSONArray rows = page.optJSONArray("entries");
+    String[] labels = new String[rows.length()];
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject row = rows.optJSONObject(i);
+      String author = row.optString("author");
+      labels[i] = row.optString("title") + (author.isEmpty() ? "" : " · " + author);
+    }
+    AlertDialog.Builder menu =
+        new AlertDialog.Builder(activity)
+            .setTitle(page.optString("title"))
+            .setItems(
+                labels,
+                (d, i) -> {
+                  JSONObject row = rows.optJSONObject(i);
+                  if (row.isNull("book")) cataloguePage(pages, row.optString("href"), "");
+                  else cataloguePublication(pages, row, null);
+                })
+            .setNegativeButton(
+                pages.size() == 1 ? "Back to Files" : "Back",
+                (d, w) -> {
+                  pages.remove(pages.size() - 1);
+                  showCatalogue(pages);
+                });
+    if (labels.length == 0) menu.setMessage("No matching books or collections.");
+    if (!page.isNull("next"))
+      menu.setPositiveButton(
+          "Next page", (d, w) -> cataloguePage(pages, page.optString("next"), ""));
+    if (!page.isNull("search"))
+      menu.setNeutralButton(
+          "Search",
+          (d, w) -> {
+            EditText term = new EditText(activity);
+            term.setSingleLine(true);
+            term.setHint("Title or author");
+            new AlertDialog.Builder(activity)
+                .setTitle("Search Library")
+                .setView(term)
+                .setNegativeButton("Back", (dialog, which) -> showCatalogue(pages))
+                .setPositiveButton(
+                    "Search",
+                    (dialog, which) -> {
+                      String q = term.getText().toString().trim();
+                      if (q.isEmpty()) showCatalogue(pages);
+                      else cataloguePage(pages, page.optString("search"), q);
+                    })
+                .show();
+          });
+    menu.show();
+  }
+
+  private void cataloguePublication(
+      ArrayList<JSONObject> pages, JSONObject row, android.graphics.Bitmap cover) {
+    AlertDialog.Builder dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle(row.optString("title"))
+            .setNegativeButton("Back", (d, w) -> showCatalogue(pages))
+            .setPositiveButton(
+                "Download and open",
+                (d, w) -> download(row.optJSONObject("book").toString(), false, null, true));
+    if (!row.optString("author").isEmpty()) dialog.setMessage(row.optString("author"));
+    if (cover != null) {
+      ImageView image = new ImageView(activity);
+      image.setAdjustViewBounds(true);
+      image.setMaxHeight((int) (220 * activity.getResources().getDisplayMetrics().density));
+      image.setImageBitmap(cover);
+      dialog.setView(image);
+    } else if (!row.isNull("cover")) {
+      final String server = address, login = user, secret = password;
+      dialog.setNeutralButton(
+          "Show cover",
+          (d, w) ->
+              catalogueRequest(
+                  "Reading cover…",
+                  () -> {
+                    byte[] bytes = Native.cloudCover(server, login, secret, row.optString("cover"));
+                    android.graphics.BitmapFactory.Options opts =
+                        new android.graphics.BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                    if (opts.outWidth < 1
+                        || opts.outHeight < 1
+                        || opts.outWidth > 4096
+                        || opts.outHeight > 4096)
+                      throw new IOException("Cannot display this cover.");
+                    opts.inSampleSize = 1;
+                    while (Math.max(opts.outWidth, opts.outHeight) / opts.inSampleSize > 512)
+                      opts.inSampleSize *= 2;
+                    opts.inJustDecodeBounds = false;
+                    android.graphics.Bitmap decoded =
+                        android.graphics.BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.length, opts);
+                    if (decoded == null) throw new IOException("Cannot display this cover.");
+                    return decoded;
+                  },
+                  bitmap -> cataloguePublication(pages, row, bitmap),
+                  () -> cataloguePublication(pages, row, null)));
+    }
+    dialog.show();
   }
 
   private void promptLink(String link, SharedPreferences.Editor connectedSettings) {
@@ -621,6 +774,14 @@ final class CloudBrowser {
 
   private void download(
       String selection, boolean link, SharedPreferences.Editor connectedSettings) {
+    download(selection, link, connectedSettings, false);
+  }
+
+  private void download(
+      String selection,
+      boolean link,
+      SharedPreferences.Editor connectedSettings,
+      boolean catalogue) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
@@ -631,7 +792,10 @@ final class CloudBrowser {
               Uri created = null;
               try {
                 JSONObject entry =
-                    new JSONObject(Native.cloudBook(server, login, secret, selection, link));
+                    new JSONObject(
+                        catalogue
+                            ? selection
+                            : Native.cloudBook(server, login, secret, selection, link));
                 if (!active(token)) return;
                 if (connectedSettings != null) connectedSettings.apply();
                 String key = copyKey(entry);
@@ -654,6 +818,7 @@ final class CloudBrowser {
                           secret,
                           entry.toString(),
                           tmp.getAbsolutePath(),
+                          catalogue,
                           bytes -> {
                             long now = android.os.SystemClock.elapsedRealtime();
                             if (now - last[0] >= 250) {
@@ -667,7 +832,8 @@ final class CloudBrowser {
                             return active(token);
                           });
                   if (!active(token)) return;
-                  if (!entry.isNull("file_id") && hash.equals(previous.optString("digest"))) {
+                  if ((catalogue || !entry.isNull("file_id"))
+                      && hash.equals(previous.optString("digest"))) {
                     local = verifiedCopy(previous, token);
                     if (local != null) saveRecord(key, previous.put("etag", tag), pathKey(entry));
                   }
