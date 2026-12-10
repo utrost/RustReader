@@ -236,7 +236,7 @@ public final class TabletBenchmark extends Instrumentation {
     await("20–21");
     record(trial, "spread", start);
     start = System.nanoTime();
-    click("›");
+    click("Next page");
     await("22–23");
     record(trial, "turn_spread", start);
     close();
@@ -446,7 +446,7 @@ public final class TabletBenchmark extends Instrumentation {
     verifyWheelAndSpace();
     verifyDelayedTaps();
     runOnMainSync(() -> activity.setLayout(1));
-    click("›");
+    click("Next page");
     await("2–3");
     colors(1, 2);
     SpreadView view = surface();
@@ -483,7 +483,7 @@ public final class TabletBenchmark extends Instrumentation {
     runOnMainSync(() -> activity.goToPage(1));
     await("1");
     runOnMainSync(() -> attachedSurface().fit(false));
-    click("Back");
+    click("Back to reading position");
     await("2–3");
     float[] afterBack = values(view);
     for (int i = 0; i < beforeJump.length; i++)
@@ -747,15 +747,18 @@ public final class TabletBenchmark extends Instrumentation {
     return list;
   }
 
-  private void click(String label) {
+  private void click(String description) {
     runOnMainSync(
         () -> {
           for (View v : views())
-            if (v instanceof Button && ((Button) v).getText().toString().equals(label)) {
+            if (v instanceof Button
+                && v.isShown()
+                && v.isEnabled()
+                && description.equals(v.getContentDescription())) {
               v.performClick();
               return;
             }
-          throw new AssertionError("Missing " + label);
+          throw new AssertionError("Missing visible, enabled button: " + description);
         });
   }
 

@@ -74,7 +74,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 
 **Search.** A complete common-word EPUB search averaged **52 ms** (117 ms maximum). In the packaged Linux PDF reader, four of the five books contained the search word. Their first selectable result appeared in **104 ms** on average (148 ms maximum). All results appeared in **787 ms** on average (2,063 ms maximum). These baseline measurements used plain-text queries.
 
-**Android.** On an Android 12 x86-64 emulator, opening from a file provider after force-stopping the reader took **1,357 / 1,778 ms** for EPUB, **1,633 / 2,535 ms** for PDF and **1,661 / 2,310 ms** for CBZ (mean / maximum). Physical BOOX and tablet timings are still pending. The full report includes running-process measurements and slower cases such as complex PDF spreads and first seeks into solid RAR comics. [0.2.0 benchmark report](docs/performance-0.2.0.md)
+**Android.** On an Android 12 x86-64 emulator, opening from a file provider after force-stopping the reader took **1,357 / 1,778 ms** for EPUB, **1,633 / 2,535 ms** for PDF and **1,661 / 2,310 ms** for CBZ (mean / maximum). The [physical BOOX 0.9.0 results](docs/android-device-check.md#physical-boox-results-for-090) cover EPUB, PDF and CBZ. The 11-inch tablet measurements are still pending. The full report includes running-process measurements and slower cases such as complex PDF spreads and first seeks into solid RAR comics. [0.2.0 benchmark report](docs/performance-0.2.0.md)
 
 ## Open from your file manager
 
