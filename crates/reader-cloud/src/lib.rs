@@ -209,10 +209,21 @@ impl Account {
         revision: &str,
         body: Option<&str>,
     ) -> Result<String> {
+        self.library_request(file, revision, body, false)
+    }
+
+    /// List, preview or confirm an append to linked notes with separate device authorization.
+    pub fn library_notes(&self, file: &str, revision: &str, body: Option<&str>) -> Result<String> {
+        self.library_request(file, revision, body, true)
+    }
+
+    fn library_request(&self, file: &str, revision: &str, body: Option<&str>, notes: bool) -> Result<String> {
+        let endpoint = if notes { "notes" } else { "place" };
+        let limit = if notes { 65536 } else { 8192 };
         let id = file_id(file).ok_or("Invalid Nextcloud file ID.")?;
         if revision.len() != 64
             || !revision.bytes().all(|b| b.is_ascii_hexdigit())
-            || body.is_some_and(|s| s.len() > 8192)
+            || body.is_some_and(|s| s.len() > limit)
         {
             return Err("Invalid Library passage.".into());
         }
@@ -226,7 +237,7 @@ impl Account {
         }
         let mut url = self.root.clone();
         url.set_path(&format!(
-            "{prefix}/index.php/apps/library/api/v1/rustreader/{id}/place"
+            "{prefix}/index.php/apps/library/api/v1/rustreader/{id}/{endpoint}"
         ));
         url.query_pairs_mut().append_pair("revision", revision);
         let response = match body {
@@ -243,6 +254,9 @@ impl Account {
                 .call(),
         };
         let mut response=response.map_err(|e|match e{
+            ureq::Error::StatusCode(401|403) if notes => "Register this app password for RustReader linked notes in Library’s Reading apps settings.".into(),
+            ureq::Error::StatusCode(409) if notes => "The note or book changed. Review the current destination before appending.".into(),
+            ureq::Error::StatusCode(404) if notes => "The book, linked note or Library notes service is unavailable.".into(),
             ureq::Error::StatusCode(401|403)=>"Register this app password for RustReader passage exchange in Library Reading apps.".into(),
             ureq::Error::StatusCode(409)=>"The edition or synced place changed. Pull the published place before trying again.".into(),
             ureq::Error::StatusCode(404)=>"The Library book or passage service is unavailable.".into(),

@@ -121,7 +121,8 @@ final class PdfTools implements Closeable {
                           findSelection(quote);
                           return;
                         }
-                        if (choice == PageActions.Action.COPY) {
+                        if (choice == PageActions.Action.COPY
+                            || choice == PageActions.Action.LINKED_NOTE) {
                           activity.applySelection(page, choice, quote, null);
                           return;
                         }

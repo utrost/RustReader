@@ -107,6 +107,14 @@ final class CloudBrowser {
         address, user, credential(null, address, user), file, revision, body);
   }
 
+  String notes(String file, String revision, String body) throws Exception {
+    String address = prefs.getString("address", ""), user = prefs.getString("user", "");
+    if (!prefs.contains("secret"))
+      throw new IOException(
+          "Connect using Open from Nextcloud and save the app password on this device.");
+    return Native.cloudNotes(address, user, credential(null, address, user), file, revision, body);
+  }
+
   void sync() {
     requestedLink = null;
     start(true);

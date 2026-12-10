@@ -97,7 +97,31 @@ fn offset_of(text: &str, quote: &str) -> Result<usize> {
 fn resource(path: &str) -> String {
     format!("{:x}", Sha256::digest(path.as_bytes()))
 }
+fn excerpt_at(chapter: &str, offset: usize) -> Result<String> {
+    let text = chapter.get(offset..).ok_or("Invalid text offset")?;
+    let snippet: String = text.chars().take(512).collect();
+    let line = clean(snippet.trim_start().lines().next().unwrap_or(""))
+        .chars()
+        .take(96)
+        .collect::<String>()
+        .trim_end()
+        .to_owned();
+    let quote = if offset_of(chapter, &line).is_ok() {
+        line
+    } else {
+        clean(&snippet)
+            .chars()
+            .take(96)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    offset_of(chapter, &quote)?;
+    Ok(quote)
+}
+
 struct Outcome {
+    note: Option<super::linked_note::Dialog>,
     imported: Option<Passage>,
     cursor: Option<(std::path::PathBuf, (String, String))>,
 }
@@ -124,29 +148,7 @@ impl Reader {
                 if figure.is_some() {
                     return Err("An illustration alone has no text anchor.".into());
                 }
-                let text = self
-                    .chapter
-                    .text
-                    .get(offset..)
-                    .ok_or("Invalid text offset")?;
-                let snippet: String = text.chars().take(512).collect();
-                let line = clean(snippet.trim_start().lines().next().unwrap_or(""))
-                    .chars()
-                    .take(96)
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned();
-                let quote = if offset_of(&self.chapter.text, &line).is_ok() {
-                    line
-                } else {
-                    clean(&snippet)
-                        .chars()
-                        .take(96)
-                        .collect::<String>()
-                        .trim_end()
-                        .to_owned()
-                };
-                offset_of(&self.chapter.text, &quote)?;
+                let quote = excerpt_at(&self.chapter.text, offset)?;
                 Ok(Point::Epub {
                     section: self.pos.chapter,
                     resource: resource(&spine),
@@ -231,6 +233,64 @@ impl Reader {
         Ok(())
     }
 
+    pub(super) fn start_linked_note(
+        &mut self,
+        mark: super::Bookmark,
+        cloud: &super::cloud::Browser,
+        ctx: &egui::Context,
+    ) -> Result<()> {
+        if self.exchange_job.is_some() || self.linked_note.is_some() {
+            return Err("Finish the current Library action first.".into());
+        }
+        if mark.quote.trim().is_empty() || mark.quote.len() > 24000 {
+            return Err("Select a quotation of up to 24,000 UTF-8 bytes.".into());
+        }
+        let edition: Edition = read(&self.statefile.with_extension("library-edition.json"))
+            .map_err(|_| "First import a reading place from this book in Library.")?;
+        let account = cloud.passage_account()?;
+        let point = match (&self.doc, mark.place) {
+            (Document::Pdf(_), Place::Page(n)) => Point::Page { page: n + 1 },
+            (Document::Epub(book), Place::Passage { spine, offset, .. }) => {
+                let section = book
+                    .chapters
+                    .iter()
+                    .position(|(id, _)| id == &spine)
+                    .ok_or("Missing chapter.")?;
+                let quote = if section == self.pos.chapter {
+                    excerpt_at(&self.chapter.text, offset)?
+                } else {
+                    excerpt_at(&book.chapter(section)?.text, offset)?
+                };
+                Point::Epub {
+                    section,
+                    resource: resource(&spine),
+                    quote,
+                }
+            }
+            _ => return Err("Select text in an EPUB or PDF.".into()),
+        };
+        let passage = Passage {
+            protocol: "library-passage".into(),
+            version: 1,
+            edition: edition.clone(),
+            point,
+        };
+        self.exchange_work(&edition, ctx, move || {
+            let note = super::linked_note::Dialog::load(
+                account,
+                &passage.edition.file,
+                &passage.edition.revision,
+                serde_json::to_value(&passage).map_err(|e| e.to_string())?,
+                mark.quote,
+            )?;
+            Ok(Outcome {
+                note: Some(note),
+                imported: None,
+                cursor: None,
+            })
+        })
+    }
+
     pub(super) fn cloud_place(
         &mut self,
         pull: bool,
@@ -302,6 +362,7 @@ impl Reader {
                 None
             };
             Ok(Outcome {
+                note: None,
                 imported,
                 cursor: Some((cursor, (target.binding, generation.to_owned()))),
             })
@@ -316,6 +377,7 @@ impl Reader {
         }
         self.exchange_work(&edition, ctx, move || {
             Ok(Outcome {
+                note: None,
                 imported: Some(saved),
                 cursor: None,
             })
@@ -382,11 +444,13 @@ impl Reader {
             if let Some(path) = output {
                 write(&path, &passage)?;
                 Ok(Outcome {
+                    note: None,
                     imported: None,
                     cursor: None,
                 })
             } else {
                 Ok(Outcome {
+                    note: None,
                     imported: Some(passage),
                     cursor: None,
                 })
@@ -404,6 +468,10 @@ impl Reader {
         };
         self.exchange_job = None;
         let applied = result.and_then(|outcome| {
+            if let Some(dialog) = outcome.note {
+                self.linked_note = Some(dialog);
+                return Ok("Choose a linked note.");
+            }
             let synced = outcome.cursor.is_some();
             let message = if let Some(p) = outcome.imported {
                 let place = self.portable_place(&p.point)?;

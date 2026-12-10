@@ -99,5 +99,8 @@ final class LongChapter implements ReadingPage.Listener {
   @Override
   public void annotate(int offset, String quote, boolean note) {}
 
+  @Override
+  public void linkedNote(int offset, String quote) {}
+
   private LongChapter() {}
 }
