@@ -21,7 +21,7 @@ The signed benchmark ran three trials on each of two local, synthetic EPUBs, one
 | Open | 438 ms | 459 ms |
 | Advance 19 pages in sequence | 511 ms | 568 ms |
 | Reflow after increasing type size | 30 ms | 37 ms |
-| Reopen at the saved passage | 428 ms | 491 ms |
+| Reopen at the saved passage | 428 ms | 490 ms |
 | Find first match, empty / reopened search cache | 6.6 / 1.4 ms | 7.1 / 1.4 ms |
 | Find all matches, empty / reopened search cache | 11.0 / 2.8 ms | 11.4 / 2.9 ms |
 
