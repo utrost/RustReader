@@ -118,12 +118,80 @@ final class CloudBrowser {
     }
   }
 
-  private void settings() {
+  private LinearLayout settingsForm() {
     LinearLayout form = new LinearLayout(activity);
     form.setOrientation(LinearLayout.VERTICAL);
     int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
     form.setPadding(pad, 0, pad, 0);
-    EditText url = field(form, "WebDAV URL", prefs.getString("address", ""), false);
+    return form;
+  }
+
+  private void settings() {
+    LinearLayout form = settingsForm();
+    EditText url =
+        field(
+            form,
+            "WebDAV URL from Nextcloud Files settings",
+            address == null ? prefs.getString("address", "") : address,
+            false);
+    url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+    TextView feedback = new TextView(activity);
+    feedback.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    form.addView(feedback);
+    AlertDialog dialog =
+        new AlertDialog.Builder(activity)
+            .setTitle("Check Nextcloud address")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Check connection", null)
+            .create();
+    dialog.setOnShowListener(
+        d ->
+            dialog
+                .getButton(-1)
+                .setOnClickListener(
+                    v -> {
+                      String server = url.getText().toString().trim();
+                      int token = ++generation;
+                      feedback.setText("Checking HTTPS connection…");
+                      url.setEnabled(false);
+                      dialog.getButton(-1).setEnabled(false);
+                      new Thread(
+                              () -> {
+                                String failure = null;
+                                try {
+                                  Native.cloudCheckAddress(server);
+                                } catch (IOException e) {
+                                  failure = e.getMessage();
+                                  if (failure == null)
+                                    failure = "Could not check the HTTPS connection.";
+                                }
+                                final String message = failure;
+                                activity.runOnUiThread(
+                                    () -> {
+                                      if (!active(token) || !dialog.isShowing()) return;
+                                      if (message != null) {
+                                        feedback.setText(message);
+                                        url.setEnabled(true);
+                                        dialog.getButton(-1).setEnabled(true);
+                                        return;
+                                      }
+                                      address = server;
+                                      dialog.dismiss();
+                                      accountSettings();
+                                    });
+                              },
+                              "Nextcloud connection check")
+                          .start();
+                    }));
+    dialog.show();
+  }
+
+  private void accountSettings() {
+    LinearLayout form = settingsForm();
+    TextView server = new TextView(activity);
+    server.setText(address);
+    form.addView(server);
     EditText login = field(form, "Username", prefs.getString("user", ""), false);
     EditText pass = field(form, "App password (leave empty to use saved password)", "", true);
     CheckBox remember = new CheckBox(activity);
@@ -141,9 +209,10 @@ final class CloudBrowser {
     scroll.addView(form);
     AlertDialog dialog =
         new AlertDialog.Builder(activity)
-            .setTitle(syncing ? "Sync changes to Nextcloud" : "Open from Nextcloud")
+            .setTitle(syncing ? "Upload edited book to Nextcloud" : "Open from Nextcloud")
             .setView(scroll)
             .setNegativeButton("Close", null)
+            .setNeutralButton("Change address", (d, w) -> settings())
             .setPositiveButton("Connect", null)
             .create();
     folder.setOnClickListener(
@@ -164,7 +233,6 @@ final class CloudBrowser {
                       try {
                         if (prefs.getString("tree", "").isEmpty())
                           throw new IOException("Choose a device download folder first.");
-                        address = url.getText().toString().trim();
                         user = login.getText().toString();
                         password = pass.getText().toString();
                         if (password.isEmpty()) password = credential(null);
@@ -282,7 +350,7 @@ final class CloudBrowser {
                       AlertDialog.Builder menu =
                           new AlertDialog.Builder(activity)
                               .setTitle(
-                                  (syncing ? "Sync to · " : "Nextcloud · ")
+                                  (syncing ? "Upload to · " : "Nextcloud · ")
                                       + Uri.decode(Uri.parse(path).getLastPathSegment()))
                               .setItems(
                                   names,
@@ -401,12 +469,15 @@ final class CloudBrowser {
       AlertDialog.Builder confirm = new AlertDialog.Builder(activity);
       if (!name.equals(entry.getString("name"))) confirm.setView(rename);
       confirm
-          .setTitle("Sync changes to Nextcloud?")
+          .setTitle("Upload edited book to Nextcloud?")
           .setMessage(
               "Local file: "
                   + DocumentAccess.name(activity, local)
                   + "\n\nReplace remote file: "
-                  + entry.getString("href"))
+                  + entry.getString("href")
+                  + "\n\n"
+                  + "Uploads the book file. Reading positions and notes saved in RustReader stay on"
+                  + " this device.")
           .setNegativeButton("Cancel", null)
           .setNeutralButton(
               "Choose edited file…",
@@ -415,7 +486,7 @@ final class CloudBrowser {
                 activity.startActivityForResult(DocumentAccess.picker(local), EDITED_BOOK);
               })
           .setPositiveButton(
-              "Sync now",
+              "Upload file",
               (d, w) -> upload(key, entry, previous, local, rename.isChecked() ? name : null))
           .show();
     } catch (Exception e) {
@@ -473,7 +544,7 @@ final class CloudBrowser {
                     previous.put("etag", next);
                     remote.put("etag", next);
                     saveRecord(key, previous, null);
-                    message = "Synced " + remote.getString("name") + " to Nextcloud.";
+                    message = "Uploaded " + remote.getString("name") + " to Nextcloud.";
                   }
                   if (newName != null) {
                     remote =
@@ -486,7 +557,7 @@ final class CloudBrowser {
                     previous.put(
                         "etag",
                         Native.cloudRevision(server, login, secret, remote.toString(), hash));
-                    message = "Synced as " + newName + " on Nextcloud.";
+                    message = "Uploaded as " + newName + " on Nextcloud.";
                   }
                   saveRecord(currentKey, previous, null);
                 } catch (Exception failure) {

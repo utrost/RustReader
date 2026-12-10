@@ -1622,7 +1622,7 @@ impl eframe::App for App {
                                     self.cloud.browse(false);
                                     ui.close_menu();
                                 }
-                                if ui.button("Sync changes to Nextcloud…").clicked() {
+                                if ui.button("Upload edited book to Nextcloud…").clicked() {
                                     self.cloud.browse(true);
                                     ui.close_menu();
                                 }

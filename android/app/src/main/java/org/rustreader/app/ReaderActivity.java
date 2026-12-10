@@ -876,7 +876,7 @@ public final class ReaderActivity extends Activity
     items.put("Open book", this::pick);
     items.put("Recent books…", () -> RecentBooks.show(this, this::open));
     items.put("Open from Nextcloud…", cloud::browse);
-    items.put("Sync changes to Nextcloud…", cloud::sync);
+    items.put("Upload edited book to Nextcloud…", cloud::sync);
     if (book != 0 && !loading) {
       items.put(narration.active() ? "Pause reading aloud" : "Read aloud…", this::readAloud);
       items.put("Book details", this::details);

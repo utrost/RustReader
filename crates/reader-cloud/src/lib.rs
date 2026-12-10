@@ -53,38 +53,88 @@ fn require_revision(tag: &str) -> Result<()> {
     }
 }
 
+fn server_root(address: &str) -> Result<Url> {
+    let mut root = Url::parse(address.trim()).map_err(|_| "Enter a complete HTTPS WebDAV URL.")?;
+    if root.scheme() == "http" {
+        return Err("This address uses plain HTTP. Ask your administrator for an HTTPS WebDAV address reachable on this Wi-Fi or through a VPN on this device.".into());
+    }
+    if root.scheme() != "https"
+        || !root.username().is_empty()
+        || root.password().is_some()
+        || root.fragment().is_some()
+        || root.query().is_some()
+    {
+        return Err("Use the HTTPS WebDAV URL from Nextcloud Files settings.".into());
+    }
+    if !root.path().ends_with('/') {
+        root.path_segments_mut()
+            .map_err(|_| "Invalid folder URL")?
+            .push("");
+    }
+    Ok(root)
+}
+
+fn dav_agent() -> ureq::Agent {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let config = ureq::Agent::config_builder()
+        .allow_non_standard_methods(true)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(12)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(90)))
+        .build();
+    config.into()
+}
+
+/// Check reachability with the same trust roots as file transfers, before requesting a password.
+pub fn check_address(address: &str) -> Result<()> {
+    let root = server_root(address)?;
+    check_server(&dav_agent(), &root)
+}
+
+fn check_server(agent: &ureq::Agent, root: &Url) -> Result<()> {
+    let request = ureq::http::Request::builder()
+        .method("PROPFIND")
+        .uri(root.as_str())
+        .header("Depth", "0")
+        .body(())
+        .map_err(|_| "Enter a complete HTTPS WebDAV URL.")?;
+    match agent.run(request) {
+        Ok(response) if response.status().as_u16() == 207 => Ok(()),
+        Err(ureq::Error::StatusCode(401 | 403)) => Ok(()),
+        Ok(_) | Err(ureq::Error::StatusCode(404 | 405)) => Err(
+            "The server answered, but this address did not accept WebDAV. Copy the full WebDAV URL from Nextcloud Files settings.".into()),
+        Err(ureq::Error::StatusCode(status)) => Err(format!("The server returned HTTP {status}. Check the WebDAV address or try again later.")),
+        Err(error) => Err(connection_error(error)),
+    }
+}
+
+fn connection_error(error: ureq::Error) -> String {
+    use ureq::Error;
+    let tls = match &error {
+        Error::Tls(_) | Error::Rustls(_) => true,
+        Error::Io(io) => io
+            .get_ref()
+            .is_some_and(|cause| cause.is::<rustls::Error>()),
+        _ => false,
+    };
+    if tls {
+        "Could not verify the HTTPS connection. Check the device clock and ask your administrator to check the certificate, hostname and certificate chain.".into()
+    } else {
+        "Could not reach the HTTPS server. Check Wi-Fi or VPN access and ask your administrator for a WebDAV address reachable from this device.".into()
+    }
+}
+
 impl Account {
     pub fn new(address: &str, user: &str, password: &str) -> Result<Self> {
-        let mut root =
-            Url::parse(address.trim()).map_err(|_| "Enter a complete HTTPS WebDAV URL.")?;
-        if root.scheme() != "https"
-            || !root.username().is_empty()
-            || root.password().is_some()
-            || root.fragment().is_some()
-            || root.query().is_some()
-        {
-            return Err("Use the HTTPS WebDAV URL from Nextcloud Files settings.".into());
-        }
+        let root = server_root(address)?;
         if user.is_empty() || user.contains(':') || password.is_empty() {
             return Err("Enter the Nextcloud username and app password.".into());
         }
-        if !root.path().ends_with('/') {
-            root.path_segments_mut()
-                .map_err(|_| "Invalid folder URL")?
-                .push("");
-        }
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let config = ureq::Agent::config_builder()
-            .allow_non_standard_methods(true)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(12)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_recv_body(Some(Duration::from_secs(90)))
-            .build();
         Ok(Self {
             root,
             auth: format!("Basic {}", STANDARD.encode(format!("{user}:{password}"))),
-            agent: config.into(),
+            agent: dav_agent(),
         })
     }
 
@@ -657,6 +707,50 @@ mod transport_tests {
     }
 
     #[test]
+    fn address_check_explains_plain_http_and_malformed_urls_before_connecting() {
+        assert!(check_address("http://192.168.1.1/dav")
+            .unwrap_err()
+            .contains("plain HTTP"));
+        assert!(check_address("not a URL")
+            .unwrap_err()
+            .contains("complete HTTPS"));
+        assert!(check_address("https://name:secret@localhost/")
+            .unwrap_err()
+            .contains("WebDAV URL"));
+        assert!(connection_error(ureq::Error::HostNotFound).contains("Wi-Fi or VPN"));
+    }
+
+    #[test]
+    fn address_check_reports_untrusted_certificates() {
+        let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = format!("https://localhost:{}/", socket.local_addr().unwrap().port());
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let agent = ureq::Agent::config_builder()
+            .allow_non_standard_methods(true)
+            .proxy(None)
+            .build()
+            .new_agent();
+        let server = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()).into(),
+                )
+                .unwrap(),
+        );
+        let handle = thread::spawn(move || {
+            let (mut tcp, _) = socket.accept().unwrap();
+            let mut connection = rustls::ServerConnection::new(server).unwrap();
+            let _ = connection.complete_io(&mut tcp);
+        });
+        let message = check_server(&agent, &server_root(&addr).unwrap()).unwrap_err();
+        handle.join().unwrap();
+        assert!(message.contains("certificate"), "{message}");
+    }
+
+    #[test]
     fn browses_uploads_and_renames_only_matching_revisions_over_tls() {
         let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = format!(
@@ -686,7 +780,7 @@ mod transport_tests {
         );
         let port = socket.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
-            for step in 0..7 {
+            for step in -1..7 {
                 let (tcp, _) = socket.accept().unwrap();
                 tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
                 let mut stream = rustls::StreamOwned::new(
@@ -703,6 +797,14 @@ mod transport_tests {
                     }
                 }
                 let header = header.to_lowercase();
+                if step == -1 {
+                    assert!(header.starts_with("propfind /cloud/dav/ "));
+                    assert!(header.contains("depth: 0"));
+                    assert!(!header.contains("authorization:"));
+                    stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+                    stream.flush().unwrap();
+                    continue;
+                }
                 assert!(header.contains("authorization: basic cmvhzgvyonrlc3q="));
                 let length = header
                     .lines()
@@ -757,6 +859,7 @@ mod transport_tests {
                 stream.flush().unwrap();
             }
         });
+        check_server(&account.agent, &account.root).unwrap();
         let entries = account.list(account.root()).unwrap();
         assert_eq!(entries[0].name, "Bücher A.pdf");
         let mut bytes = Vec::new();

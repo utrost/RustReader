@@ -371,7 +371,7 @@ public final class FixedActivity extends Activity
     items.put("Open book", this::pick);
     items.put("Recent books…", () -> RecentBooks.show(this, this::openBook));
     items.put("Open from Nextcloud…", cloud::browse);
-    items.put("Sync changes to Nextcloud…", cloud::sync);
+    items.put("Upload edited book to Nextcloud…", cloud::sync);
     if (document != null) {
       items.put("Book details", this::details);
       if (tools != null) {
