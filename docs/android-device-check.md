@@ -10,6 +10,8 @@ Install **RustReader-android.apk** from the [GitHub release](https://github.com/
 
 ### Physical BOOX results for 0.9.0
 
+The [BOOX and Nextcloud interoperability report](boox-nextcloud-interop.md) covers Library browsing, Wi-Fi transfers, OPDS, reading positions and notes.
+
 On 10 December 2026, a BOOX Go 10.3 ran the signed release on Android 12, firmware 4.2 (build 0519), at 1860 × 2480. In Android Files, **RustReader → Just once** opened a synthetic German EPUB. After upgrading from 0.8.0, reopening from Files restored the same passage at 17%. The reading text matched the earlier screenshot pixel for pixel. It also matched after tapping forward and back, sleeping and waking the BOOX, and reopening from Files after backgrounding and force-stopping the reader.
 
 **Book details** showed the expected title, author and German language. **Contents** opened chapter two. **Find** located the same word in both chapters, and the on-page arrows cycled back to the original match.
