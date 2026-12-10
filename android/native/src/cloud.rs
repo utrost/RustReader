@@ -24,6 +24,34 @@ fn account(
     )
 }
 #[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_cloudPassage(
+    mut env: JNIEnv,
+    _: JClass,
+    address: JString,
+    user: JString,
+    pass: JString,
+    file: JString,
+    revision: JString,
+    body: JString,
+) -> jstring {
+    let result = (|| {
+        let a = account(&mut env, address, user, pass)?;
+        let file = string(&mut env, file)?;
+        let revision = string(&mut env, revision)?;
+        let body = string(&mut env, body)?;
+        let result = a.library_passage(
+            &file,
+            &revision,
+            (!body.is_empty()).then_some(body.as_str()),
+        )?;
+        env.new_string(result)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_cloudCheckAddress(
     mut env: JNIEnv,
     _: JClass,

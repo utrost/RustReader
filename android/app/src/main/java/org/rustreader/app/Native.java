@@ -21,6 +21,10 @@ final class Native {
     boolean active(long bytes);
   }
 
+  static native String cloudPassage(
+      String address, String user, String password, String file, String revision, String body)
+      throws IOException;
+
   static native void cloudCheckAddress(String address) throws IOException;
 
   static native String cloudFolder(String address, String user, String password, String folder)

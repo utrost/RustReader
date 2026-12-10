@@ -41,6 +41,10 @@ final class CloudBrowser {
   }
 
   private String credential(String value) throws Exception {
+    return credential(value, address, user);
+  }
+
+  private String credential(String value, String address, String user) throws Exception {
     KeyStore store = KeyStore.getInstance("AndroidKeyStore");
     store.load(null);
     Key key = store.getKey(KEY, null);
@@ -93,6 +97,14 @@ final class CloudBrowser {
   void fileLink(String link) {
     requestedLink = link;
     start(false);
+  }
+
+  String passage(String file, String revision, String body) throws Exception {
+    String address = prefs.getString("address", ""), user = prefs.getString("user", "");
+    if (!prefs.contains("secret"))
+      throw new IOException("Connect an account using Open from Nextcloud first.");
+    return Native.cloudPassage(
+        address, user, credential(null, address, user), file, revision, body);
   }
 
   void sync() {
