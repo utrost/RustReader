@@ -6,7 +6,7 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
-**New in 0.9.0.** PDFs and comics open at the saved page, fitted to the reader window. EPUB text reflows to the window at your chosen type size. In paged view, scroll down past the bottom to enter the next page, or up past the top to enter the previous page at its bottom. Press **Space** to advance one page or facing spread. Continuous vertical view scrolls through page boundaries. Switching back to an open desktop tab restores its zoom and scroll position.
+**New in 0.10.0.** Browse private lists and shelves in Nextcloud Library, search the current catalogue and download a book for offline reading. After pairing an edition, publish or pull a reading place on Android and desktop. [Reading-place setup](docs/library-passage.md)
 
 On desktop, **Continue reading** opens the most recent book at its saved chapter or page. The start window also lists up to four other recent books. In **Find**, open **Filters** to change the scope or use regular expressions, case matching and whole words. Active filters remain visible when collapsed. Selecting EPUB or PDF text places its actions beside the passage. In **Book details → Edit metadata → Review changes**, choose **Save to open book** or **Save edited copy…** directly from the comparison.
 
@@ -24,7 +24,7 @@ Version **0.4.0** adds repeat-search caching, case and whole-word filters, PDF r
 
 ## Install
 
-Download the package for your system from [the 0.9.0 release](https://github.com/utrost/RustReader/releases/tag/v0.9.0). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
+Download the package for your system from [GitHub Releases](https://github.com/utrost/RustReader/releases/latest). Extract desktop archives before launching. The packages include their PDF engine and comic decoder.
 
 | System | Package | First launch |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ In the **0.2.0 release baseline**, opening a large EPUB averaged **250 ms** on L
 - To enable the **Open in RustReader** browser link on Windows, run `register-nextcloud-links.ps1` from the extracted package. It registers that copy for your Windows user. Rerun the script if you move the executable. The Android app, macOS app and Linux desktop entry declare the link handler. On Linux, select it with `xdg-mime default rustreader.desktop x-scheme-handler/rustreader` after installing the desktop entry.
 - **Mac** — Choose **Open With → RustReader** in Finder. To change the default for an extension, use **Get Info → Open with → Change All**.
 - **Linux** — Copy the supplied `packaging/rustreader.desktop` to `~/.local/share/applications/`. Point its `Exec` entry to the extracted executable or put a symlink named `rustreader` on your graphical session’s PATH. To install its icon, copy `packaging/icons/rustreader.svg` into `~/.local/share/icons/hicolor/scalable/apps/`. Select RustReader via **Open With**.
-- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](https://github.com/utrost/RustReader/blob/v0.9.0/android/README.md).
+- **Android** — Use **Open with RustReader** in a file manager or tap **Open** in RustReader for the system document picker. See the [Android guide](android/README.md).
 
 The desktop app also accepts a dropped file or a path on the command line.
 

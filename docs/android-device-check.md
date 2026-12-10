@@ -1,6 +1,6 @@
-# Android reading check for 0.9.0
+# Android reading check
 
-Install **RustReader-android.apk** from the [GitHub release](https://github.com/utrost/RustReader/releases/tag/v0.9.0). Installing over the previous GitHub release keeps its local settings. The optional benchmark ZIP is for automated timing with a computer. The checks below need only the device and a few of your own books.
+Install **RustReader-android.apk** from the [GitHub release](https://github.com/utrost/RustReader/releases/latest). Installing over the previous GitHub release keeps its local settings. The optional benchmark ZIP is for automated timing with a computer. The checks below need only the device and a few of your own books.
 
 ## BOOX Go 10.3
 
