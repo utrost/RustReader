@@ -17,3 +17,9 @@ Attach a Markdown or text document to the owned book in Library, pair the editio
 Select EPUB or PDF text and choose **Send to Library note…**. Choose the destination, review the quotation, citation and return link, then choose **Append**. Canceling leaves the note untouched. Anyone with access to that note can read the addition. The return link opens the matching edition in Library at the selected EPUB passage or physical PDF page.
 
 If the connection drops during confirmation, use the same open confirmation to retry. Library recognizes the reviewed append. If another editor changed the destination before the append, choose it again and review its current version.
+
+### Verification
+
+A disposable Nextcloud shelf with a two-section EPUB, a two-page PDF and a linked Markdown note for each book exercised the desktop reader and a side-by-side Android build on a physical BOOX. Both clients previewed and appended selections. File-content checks on BOOX confirmed that canceling preserved both notes and each confirmation added one citation. Replaying a server confirmation preserved a single quotation, including after a later edit. The EPUB return link reopened the quoted paragraph in Chromium and Firefox, and the PDF link reopened physical page two in Chromium.
+
+The opt-in desktop regression `reviewed_selections_in_a_disposable_library` uses `RR_TEST_SERVER` (the fixture user's personal WebDAV URL), `RR_TEST_USER`, `RR_TEST_PASSWORD` and `RR_TEST_NOTE_FIXTURE`. The fixture directory holds `books/Reader-2.epub`, `books/Reader.pdf` and `editions.json`, keyed by filename with each book's exported `edition` and linked `note.id`. Run it against a disposable account granted linked-note access and a server trusted by the test client.

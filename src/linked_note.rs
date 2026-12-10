@@ -191,3 +191,100 @@ impl Dialog {
         close.then(String::new)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cloud::Browser, Bookmark, Document, Place, Reader};
+    use std::{
+        env, fs,
+        path::PathBuf,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    #[ignore = "writes to notes in the disposable linked-note fixture"]
+    fn reviewed_selections_in_a_disposable_library() {
+        let root = PathBuf::from(env::var("RR_TEST_NOTE_FIXTURE").unwrap());
+        let listings: Value =
+            serde_json::from_slice(&fs::read(root.join("editions.json")).unwrap()).unwrap();
+        let cloud = Browser::connected_fixture(
+            Account::new(
+                &env::var("RR_TEST_SERVER").unwrap(),
+                &env::var("RR_TEST_USER").unwrap(),
+                &env::var("RR_TEST_PASSWORD").unwrap(),
+            )
+            .unwrap(),
+        );
+        let ctx = egui::Context::default();
+        for (name, citation) in [("Reader-2.epub", "Section 2"), ("Reader.pdf", "Page 2")] {
+            let item = &listings[name];
+            let mut reader = Reader::open(&root.join("books").join(name)).unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            reader.statefile = temp.path().join("position.json");
+            fs::write(
+                reader.statefile.with_extension("library-edition.json"),
+                item["edition"].to_string(),
+            )
+            .unwrap();
+            let mark = match &reader.doc {
+                Document::Epub(book) => {
+                    let chapter = book.chapter(1).unwrap();
+                    let start = chapter.text.find("Passage 17.").unwrap();
+                    let end = chapter.text.find("Passage 19.").unwrap();
+                    Bookmark::quotation(
+                        Place::Passage {
+                            spine: book.chapters[1].0.clone(),
+                            offset: start,
+                            figure: None,
+                        },
+                        chapter.text[start..end].trim().to_owned(),
+                    )
+                }
+                Document::Pdf(_) => Bookmark::quotation(
+                    Place::Page(1),
+                    "Lights continue here. Last passage.".into(),
+                ),
+                _ => panic!("expected EPUB or PDF fixture"),
+            };
+            for confirm in [false, true] {
+                reader
+                    .start_linked_note(mark.clone(), &cloud, &ctx)
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while reader.exchange_job.is_some() {
+                    assert!(Instant::now() < deadline);
+                    reader.poll_exchange(&ctx);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let mut dialog = reader.linked_note.take().expect(&reader.warning);
+                let id = item["note"]["id"].as_u64().unwrap();
+                assert!(dialog.notes.iter().any(|note| note.id == id));
+                dialog.request(&ctx, id);
+                let wait = |dialog: &mut Dialog| {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    loop {
+                        assert!(Instant::now() < deadline);
+                        let mut done = None;
+                        let _ = ctx.run(Default::default(), |ctx| done = dialog.show(ctx));
+                        assert!(dialog.error.is_empty(), "{}", dialog.error);
+                        if done.is_some() || dialog.pending.is_none() {
+                            return done;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                };
+                assert!(wait(&mut dialog).is_none());
+                let preview = dialog.preview.as_ref().unwrap();
+                assert!(
+                    preview.citation.contains(citation) && preview.url.contains("#library-place=")
+                );
+                if confirm {
+                    dialog.request(&ctx, id);
+                    assert!(wait(&mut dialog).is_some());
+                }
+            }
+        }
+    }
+}
