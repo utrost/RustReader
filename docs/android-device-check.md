@@ -25,7 +25,7 @@ The signed benchmark ran three trials on each of two local, synthetic EPUBs, one
 | Find first match, empty / reopened search cache | 6.6 / 1.4 ms | 7.1 / 1.4 ms |
 | Find all matches, empty / reopened search cache | 11.0 / 2.8 ms | 11.4 / 2.9 ms |
 
-Android recorded ten app frames during ten alternating edge taps. The median was 23 ms and the 95th percentile was 25 ms. Physical panel latency, refresh mode and ghosting still need an on-device observation for this release.
+Android recorded ten app frames during ten alternating edge taps. The median was 23 ms and the 95th percentile was 25 ms. During a visual check of page turns in *Flusschronik*, the tester reported “this works fine”. The feedback gives no specific observation about flashing or ghosting. The refresh mode and physical settling time remain unknown.
 
 The 0.9.0 benchmark ZIP stops at pages 20–21 in the fixed-layout test. Its runner presses a hidden Find arrow. The corrected runner selected the visible page-turn button and completed three trials each on a simple 24-page PDF and a 24-image CBZ. This run used the release reader code and native libraries in a separately installed test package. The files were local, and each reopen started a new activity in the same process. The PDF and CBZ gesture checks also passed, including pinch zoom, rotation and the final unpaired page. [Benchmark issue](https://github.com/utrost/RustReader/issues/57)
 
