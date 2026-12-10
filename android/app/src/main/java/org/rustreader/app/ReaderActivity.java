@@ -937,6 +937,7 @@ public final class ReaderActivity extends Activity
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
     if (book != 0 && !loading) {
+      items.put("Forget Library pairing…", () -> LibraryPlace.forget(this, identity));
       items.put("Import Library reading place…", () -> libraryPlace(true));
       items.put("Export Library reading place…", () -> libraryPlace(false));
     }

@@ -1635,6 +1635,14 @@ impl eframe::App for App {
                                             if let Err(message) = r.exchange_file(import, ctx) { r.warning = message; }
                                         }
                                     }
+                                    if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
+                                        ui.close_menu();
+                                        if tinyfiledialogs::message_box_yes_no("Forget Library pairing", "Remove the pairing for this book? Reading progress will be kept.", tinyfiledialogs::MessageBoxIcon::Question, tinyfiledialogs::YesNo::No) == tinyfiledialogs::YesNo::Yes {
+                                            if let Err(e) = std::fs::remove_file(r.statefile.with_extension("library-edition.json")) {
+                                                if e.kind()!=std::io::ErrorKind::NotFound { r.warning=e.to_string(); }
+                                            }
+                                        }
+                                    }
                                     if r.exchange_job.is_some() && ui.button("Cancel edition check").clicked() { r.exchange_job=None; ui.close_menu(); }
                                 });
                                 if ui.button("Upload edited book to Nextcloud…").clicked() {

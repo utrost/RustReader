@@ -38,6 +38,18 @@ final class LibraryPlace {
     this.reader = reader;
   }
 
+  static void forget(Activity activity, String key) {
+    new AlertDialog.Builder(activity)
+        .setTitle("Forget Library pairing")
+        .setMessage("Remove the pairing for this book? Reading progress will be kept.")
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(
+            "Forget",
+            (dialog, which) ->
+                activity.getSharedPreferences("library-place-v1", 0).edit().remove(key).apply())
+        .show();
+  }
+
   void pick(boolean load) {
     Intent intent = new Intent(load ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
     intent.addCategory(Intent.CATEGORY_OPENABLE);
