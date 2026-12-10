@@ -15,6 +15,7 @@ mod find_saved;
 mod fixed;
 mod illustrations;
 mod keyboard;
+mod library_passage;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marks_panel;
@@ -151,6 +152,7 @@ struct ReturnPlace {
 
 struct Reader {
     recent: Option<recent::Book>,
+    exchange_job: Option<library_passage::Job>,
     dictionary: dictionary::Lookup,
     search_cache: Option<search_cache::SearchCache>,
     metadata_editor: metadata_editor::Editor,
@@ -340,6 +342,7 @@ impl Reader {
             previews: Default::default(),
             restore: true,
             save_at: fit_on_open.then(Instant::now),
+            exchange_job: None,
             warning: String::new(),
         };
         if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
@@ -1192,6 +1195,9 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.finish_open(ctx);
+        if let Some(reader) = &mut self.reader {
+            reader.poll_exchange(ctx);
+        }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.focused {
             self.options = options::Options::load();
@@ -1622,6 +1628,15 @@ impl eframe::App for App {
                                     self.cloud.browse(false);
                                     ui.close_menu();
                                 }
+                                ui.menu_button("Library reading place", |ui| {
+                                    for (label, import) in [("Import reading place…", true), ("Export reading place…", false)] {
+                                        if ui.add_enabled(r.exchange_job.is_none(), egui::Button::new(label)).clicked() {
+                                            ui.close_menu();
+                                            if let Err(message) = r.exchange_file(import, ctx) { r.warning = message; }
+                                        }
+                                    }
+                                    if r.exchange_job.is_some() && ui.button("Cancel edition check").clicked() { r.exchange_job=None; ui.close_menu(); }
+                                });
                                 if ui.button("Upload edited book to Nextcloud…").clicked() {
                                     self.cloud.browse(true);
                                     ui.close_menu();

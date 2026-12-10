@@ -43,6 +43,7 @@ public final class ReaderActivity extends Activity
   private final java.util.ArrayDeque<int[]> history = new java.util.ArrayDeque<>();
   private final ArrayList<Button> controls = new ArrayList<>();
 
+  private LibraryPlace libraryPlace;
   private CloudBrowser cloud;
   private Dictionary dictionary;
   private int nextMatchChapter = -1, nextMatchEnd;
@@ -193,6 +194,12 @@ public final class ReaderActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == LibraryPlace.IMPORT || request == LibraryPlace.EXPORT) {
+      if (libraryPlace != null && result == RESULT_OK && data != null)
+        libraryPlace.finish(request == LibraryPlace.IMPORT, data.getData());
+      libraryPlace = null;
+      return;
+    }
     if (request == Dictionary.PICK) {
       if (result == RESULT_OK) dictionary.picked(data);
       return;
@@ -871,6 +878,49 @@ public final class ReaderActivity extends Activity
     loadNarrated(chapter, offset);
   }
 
+  private void libraryPlace(boolean loadPlace) {
+    final int epoch = generation, here = chapter, offset = page.anchor();
+    final long handle = book;
+    final JSONArray spine = chapters;
+    libraryPlace =
+        new LibraryPlace(
+            this,
+            uri,
+            identity,
+            worker,
+            new LibraryPlace.Point() {
+              public boolean active() {
+                return generation == epoch && book == handle && !isDestroyed();
+              }
+
+              public JSONObject current() throws Exception {
+                String text = Native.chapter(handle, here);
+                return new JSONObject()
+                    .put("kind", "epub")
+                    .put("section", here)
+                    .put("resource", LibraryPlace.resource(spine.getJSONArray(here).getString(0)))
+                    .put("quote", LibraryPlace.quote(text, offset));
+              }
+
+              public Runnable resolve(JSONObject p) throws Exception {
+                int chapter = p.getInt("section");
+                if (!"epub".equals(p.getString("kind"))
+                    || chapter < 0
+                    || chapter >= spine.length()
+                    || !LibraryPlace.resource(spine.getJSONArray(chapter).getString(0))
+                        .equals(p.getString("resource")))
+                  throw new IOException("Chapter identity differs.");
+                int anchor =
+                    LibraryPlace.locate(Native.chapter(handle, chapter), p.getString("quote"));
+                return () -> {
+                  remember();
+                  load(chapter, anchor);
+                };
+              }
+            });
+    libraryPlace.pick(loadPlace);
+  }
+
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
@@ -886,6 +936,10 @@ public final class ReaderActivity extends Activity
     }
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
+    if (book != 0 && !loading) {
+      items.put("Import Library reading place…", () -> libraryPlace(true));
+      items.put("Export Library reading place…", () -> libraryPlace(false));
+    }
     toolbar.showMore(items);
   }
 

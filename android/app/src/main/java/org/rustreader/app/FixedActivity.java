@@ -37,6 +37,7 @@ public final class FixedActivity extends Activity
   private FixedDocument.PageImage[] openingImages;
   private android.util.Size openingSize;
 
+  private LibraryPlace libraryPlace;
   private CloudBrowser cloud;
   private Dictionary dictionary;
 
@@ -233,6 +234,12 @@ public final class FixedActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == LibraryPlace.IMPORT || request == LibraryPlace.EXPORT) {
+      if (libraryPlace != null && result == RESULT_OK && data != null)
+        libraryPlace.finish(request == LibraryPlace.IMPORT, data.getData());
+      libraryPlace = null;
+      return;
+    }
     if (request == Dictionary.PICK) {
       if (result == RESULT_OK) dictionary.picked(data);
       return;
@@ -366,6 +373,34 @@ public final class FixedActivity extends Activity
         .show();
   }
 
+  private void libraryPlace(boolean loadPlace) {
+    final FixedDocument book = document;
+    final int here = position.page + 1;
+    libraryPlace =
+        new LibraryPlace(
+            this,
+            getIntent().getData(),
+            book.identity,
+            worker,
+            new LibraryPlace.Point() {
+              public boolean active() {
+                return document == book && !isDestroyed();
+              }
+
+              public org.json.JSONObject current() throws Exception {
+                return new org.json.JSONObject().put("kind", "page").put("page", here);
+              }
+
+              public Runnable resolve(org.json.JSONObject p) throws Exception {
+                int page = p.getInt("page");
+                if (!"page".equals(p.getString("kind")) || page < 1 || page > book.count)
+                  throw new java.io.IOException("Page unavailable.");
+                return () -> goToPage(page);
+              }
+            });
+    libraryPlace.pick(loadPlace);
+  }
+
   private void more() {
     java.util.LinkedHashMap<String, Runnable> items = new java.util.LinkedHashMap<>();
     items.put("Open book", this::pick);
@@ -381,6 +416,10 @@ public final class FixedActivity extends Activity
     }
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
+    if (document != null && ready) {
+      items.put("Import Library reading place…", () -> libraryPlace(true));
+      items.put("Export Library reading place…", () -> libraryPlace(false));
+    }
     toolbar.showMore(items);
   }
 

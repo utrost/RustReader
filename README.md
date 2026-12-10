@@ -111,6 +111,8 @@ Use **Saved** in Find to keep a query with its case, whole-word, regex and page 
 
 ![Desktop Find beside a PDF page, with the selected occurrence highlighted in both the results and the page](docs/screenshots/development-find.png)
 
+**Nextcloud Library reading places.** Exchange a verified EPUB passage or physical page with the Library reader. [Exchange instructions and file format](docs/library-passage.md).
+
 **Scanned PDFs.** Find reports pages without searchable text. Choose **Recognize scanned pages** to run English, German or bilingual OCR locally. On desktop, **OCR setup** can locate a Tesseract installation or language-data folder, and the dialog shows which languages are available. Find refreshes when recognition finishes. Open **More → Extract content** to draw a PDF crop. Move its center handle or resize an edge or corner, then copy or save the image. Select text across facing pages or EPUB chapters and add a single source reference when copying.
 
 The crop preview shows the exact output dimensions and remembers the chosen detail (1,024, 2,048 or 4,096 pixels on the full page’s long edge).
