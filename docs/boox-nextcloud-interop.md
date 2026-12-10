@@ -4,6 +4,19 @@
 
 The physical device was a BOOX Go 10.3, Android 12, firmware 4.2, with Chromium 111. The live server reported Nextcloud 34.0.6 and Library 0.4.0-rc.1. Its deployed reader routes included OPDS and KOReader sync. The account had Nextcloud Text enabled and Notes disabled. Tests used two temporary accounts, two synthetic EPUBs, a 24-page PDF and a CBZ.
 
+## RustReader 0.10.0 release candidate
+
+The physical BOOX ran the Android code from [RustReader #66](https://github.com/utrost/RustReader/pull/66) in a temporary side-by-side installation. The Nextcloud server had the passage routes from [Library #367](https://github.com/utrost/Library/pull/367). The BOOX connected directly over Tailscale HTTPS. The desktop used the same HTTPS address and verified its certificate through a USB-controlled TCP relay on the BOOX. Instrumentation exercised the Android reader activity and native client. The desktop test exercised the reader engine and network client.
+
+| Interaction | Observed result |
+| --- | --- |
+| Discover and acquire | The BOOX opened the catalogue, entered the private **Reiseliste** list, searched for **Flusschronik**, and downloaded an EPUB matching the paired SHA-256. The root feed took 110 ms on the successful acquisition run. The downloaded book reopened on the BOOX after the disposable Nextcloud account was deleted. |
+| Resume after changing type size | The BOOX published the passage beginning **Flussmarke 1.080.**. The desktop opened the downloaded edition at font size 32, pulled the same passage and published chapter two. The BOOX pulled chapter two. |
+| Conflicting offline positions | The BOOX tried publishing with its earlier generation. RustReader retained that local place, pulled the desktop position, restored the saved BOOX passage, and published the intentional backward move. Desktop pulled **Flussmarke 1.080.** again. The desktop also recovered its last unsent place after a disconnected publish. |
+| Private and replaced editions | A registered share recipient could download the selected EPUB and could not read the owner's passage. After grant revocation the saved acquisition URL failed. Replacing the owner's EPUB invalidated its previous passage revision. Library's version 1 passage exchange is available for owned books. Recipients can read shared acquisitions and keep a local RustReader position. |
+
+On a separate disposable Nextcloud with **250,000 synthetic catalogue entries**, the Rust client received 24 books on the first books page in **638 ms** (one local TLS request, one observation). From the root through a download, the test recorded seven GETs in order: catalogue root, first books page, explicitly requested second page, lists directory, private list, list-scoped search for **Über den Fluss**, and the selected EPUB. It observed zero cover requests. The pages contained distinct books and the download matched the original SHA-256.
+
 ## Follow-up with Tailscale on the BOOX
 
 The BOOX reached the live Nextcloud 34.0.6 instance at its advertised tailnet hostname with normal certificate verification. An anonymous WebDAV request received the expected HTTP 401 challenge. USB provided device control only. The test used the Android build from [RustReader #62](https://github.com/utrost/RustReader/pull/62), installed alongside the released app.

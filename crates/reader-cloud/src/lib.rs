@@ -726,6 +726,46 @@ mod transport_tests {
     }
 
     #[test]
+    #[ignore = "requires a paginated disposable Library catalogue"]
+    fn browses_disposable_catalogue() {
+        let a = disposable_account();
+        let root = a.catalogue("", None).unwrap();
+        let find = |feed: &Catalogue, title: &str| feed.entries.iter().find(|row| row.title == title).unwrap().href.clone();
+        let start = std::time::Instant::now();
+        let first = a.catalogue(&find(&root, "Books"), None).unwrap();
+        eprintln!("First book page: {:?}, {} entries", start.elapsed(), first.entries.len());
+        assert_eq!(first.entries.len(), 24);
+        let second = a.catalogue(first.next.as_deref().unwrap(), None).unwrap();
+        assert!(!second.entries.is_empty());
+        assert!(second.entries.iter().all(|row| first.entries.iter().all(|old| old.href != row.href)));
+        let lists = a.catalogue(&find(&root, "Lists"), None).unwrap();
+        let scope = a.catalogue(&find(&lists, &std::env::var("RR_TEST_LIST").unwrap()), None).unwrap();
+        let title = std::env::var("RR_TEST_BOOK").unwrap();
+        let hits = a.catalogue(scope.search.as_deref().unwrap(), Some(&title)).unwrap();
+        let mut bytes = Vec::new();
+        let digest = a.catalogue_download(&find(&hits, &title), &mut bytes, |_| true).unwrap();
+        assert_eq!(digest, std::env::var("RR_TEST_BOOK_SHA256").unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires a disposable Library share before or after revocation"]
+    fn rechecks_shared_acquisition() {
+        let a = disposable_account();
+        let href = std::env::var("RR_TEST_SHARED_ACQUISITION").unwrap();
+        let mut bytes = Vec::new();
+        let result = a.catalogue_download(&href, &mut bytes, |_| true);
+        if std::env::var_os("RR_TEST_REVOKED").is_some() {
+            assert!(result.is_err());
+            assert!(bytes.is_empty());
+        } else {
+            assert_eq!(result.unwrap(), std::env::var("RR_TEST_BOOK_SHA256").unwrap());
+        }
+        let owner_file = std::env::var("RR_TEST_OWNER_FILE").unwrap();
+        let revision = std::env::var("RR_TEST_OWNER_REVISION").unwrap();
+        assert!(a.library_passage(&owner_file, &revision, None).is_err());
+    }
+
+    #[test]
     #[ignore = "requires the disposable Library passage endpoint and fixture certificate"]
     fn exchanges_disposable_library_passage() {
         let a = disposable_account();

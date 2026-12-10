@@ -346,6 +346,11 @@ impl Browser {
         self.folder.as_ref().map(|listing|listing.0.clone()).ok_or_else(||"Connect using Open from Nextcloud, then return to the book.".into())
     }
 
+    #[cfg(test)]
+    pub(crate) fn connected_fixture(account: Account) -> Self {
+        Self { folder: Some((Arc::new(account), Vec::new(), Vec::new())), ..Default::default() }
+    }
+
     pub fn file_link(&mut self, link: String) {
         self.browse(false);
         self.link = link;
