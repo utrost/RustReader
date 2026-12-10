@@ -8,6 +8,35 @@ Install **RustReader-android.apk** from the [GitHub release](https://github.com/
 2. Hold an English or German word and choose **Look up**. Choose a local dictionary for each language. Try a word containing an umlaut with Wi-Fi off. Dismiss the definition and check the same passage is visible.
 3. Open a different EPUB from the file manager. Record whether it opens directly. If the BOOX file manager uses a different label for the default reader, please include that label.
 
+### Physical BOOX results for 0.9.0
+
+On 10 December 2026, a BOOX Go 10.3 ran the signed release on Android 12, firmware 4.2 (build 0519), at 1860 × 2480. In Android Files, **RustReader → Just once** opened a synthetic German EPUB. After upgrading from 0.8.0, reopening from Files restored the same passage at 17%. The reading text matched the earlier screenshot pixel for pixel. It also matched after tapping forward and back, sleeping and waking the BOOX, and reopening from Files after backgrounding and force-stopping the reader.
+
+**Book details** showed the expected title, author and German language. **Contents** opened chapter two. **Find** located the same word in both chapters, and the on-page arrows cycled back to the original match.
+
+The signed benchmark ran three trials on each of two local, synthetic EPUBs, one English and one German, with 800 numbered paragraphs per book. All six trials preserved the reading anchor across a type-size increase and an activity reopen. Search used one paired trial per book and found both occurrences with each cache state.
+
+| EPUB operation | Mean | Maximum |
+| --- | ---: | ---: |
+| Open | 438 ms | 459 ms |
+| Advance 19 pages in sequence | 511 ms | 568 ms |
+| Reflow after increasing type size | 30 ms | 37 ms |
+| Reopen at the saved passage | 428 ms | 491 ms |
+| Find first match, empty / reopened search cache | 6.6 / 1.4 ms | 7.1 / 1.4 ms |
+| Find all matches, empty / reopened search cache | 11.0 / 2.8 ms | 11.4 / 2.9 ms |
+
+Android recorded ten app frames during ten alternating edge taps. The median was 23 ms and the 95th percentile was 25 ms. Physical panel latency, refresh mode and ghosting still need an on-device observation for this release.
+
+The 0.9.0 benchmark ZIP stops at pages 20–21 in the fixed-layout test. Its runner presses a hidden Find arrow. The corrected runner selected the visible page-turn button and completed three trials each on a simple 24-page PDF and a 24-image CBZ. This run used the release reader code and native libraries in a separately installed test package. The files were local, and each reopen started a new activity in the same process. The PDF and CBZ gesture checks also passed, including pinch zoom, rotation and the final unpaired page. [Benchmark issue](https://github.com/utrost/RustReader/issues/57)
+
+| Fixed-layout operation | PDF mean / max | CBZ mean / max |
+| --- | ---: | ---: |
+| Open | 363 / 488 ms | 313 / 398 ms |
+| Jump to page 20 | 91 / 118 ms | 62 / 96 ms |
+| Show pages 20–21 | 72 / 105 ms | 53 / 67 ms |
+| Turn to pages 22–23 | 60 / 67 ms | 70 / 84 ms |
+| Reopen the saved spread | 316 / 346 ms | 304 / 337 ms |
+
 ### Physical BOOX results for 0.8.0
 
 On 7 December 2026, the signed release ran on a BOOX Go 10.3 (Go103), Android 12, firmware 4.2, at 1860 × 2480. After USB installation, Android reported RustReader disabled for the current user. Enabling the installed package made its EPUB activity available in the file chooser.
@@ -49,5 +78,5 @@ Include the device model, Android version, RustReader version, document type, an
 
 In Android Files, tap the document normally. When Android asks which app to use, select RustReader and **Always**. To change an existing default, open **Settings → Apps → the current reader → Open by default → Clear defaults** (the wording varies). Tap the file again. A file manager's explicit **Open with…** chooser or its own reader assignment can override normal default resolution. Choose its file-type association when it offers one.
 
-We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. The physical BOOX check above used **Just once**. Its persistent default and hardware keys still need confirmation, as does latency on the 11-inch tablet.
+We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. The physical BOOX checks used **Just once**. Its persistent default and hardware keys still need confirmation, as does latency on the 11-inch tablet.
 
