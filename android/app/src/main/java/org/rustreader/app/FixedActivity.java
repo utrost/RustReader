@@ -172,10 +172,11 @@ public final class FixedActivity extends Activity
       render();
       return;
     }
-    showPages(position.renderStart(), position.renderEnd(), images);
-    // Only refine if the actual viewport differs from our startup estimate.
-    if (openingSize.getWidth() != view.getWidth()
-        || (position.fitPage && openingSize.getHeight() != view.getHeight())) renderViewport();
+    boolean refine =
+        openingSize.getWidth() != view.getWidth()
+            || (position.fitPage && openingSize.getHeight() != view.getHeight());
+    showPages(position.renderStart(), position.renderEnd(), images, !refine);
+    if (refine) renderViewport();
   }
 
   void metadataReady(org.json.JSONArray fields) {
@@ -477,6 +478,7 @@ public final class FixedActivity extends Activity
 
   private void renderViewport() {
     if (document == null || view.getWidth() == 0 || view.getHeight() == 0) return;
+    view.viewportRasterPending();
     int width = view.getWidth(), height = view.getHeight();
     if (position.orient(width, height)) ready = false;
     float level = position.zoom;
@@ -504,7 +506,7 @@ public final class FixedActivity extends Activity
             runOnUiThread(
                 () -> {
                   if (id != ticket || isDestroyed()) return;
-                  showPages(first, last, display);
+                  showPages(first, last, display, true);
                 });
           } catch (Exception e) {
             runOnUiThread(
@@ -515,7 +517,8 @@ public final class FixedActivity extends Activity
         });
   }
 
-  private void showPages(int first, int last, FixedDocument.PageImage[] images) {
+  private void showPages(
+      int first, int last, FixedDocument.PageImage[] images, boolean finalRaster) {
     view.direction(rightToLeft());
     previous.setText(rightToLeft() ? "›" : "‹");
     next.setText(rightToLeft() ? "‹" : "›");
@@ -530,7 +533,8 @@ public final class FixedActivity extends Activity
           view.y(),
           view.fitsPage(),
           position.continuous,
-          position.page);
+          position.page,
+          finalRaster);
     else
       view.show(
           first,
@@ -540,7 +544,8 @@ public final class FixedActivity extends Activity
           position.y,
           position.fitPage,
           position.continuous,
-          position.page);
+          position.page,
+          finalRaster);
     if (landAtBottom) {
       view.alignBottom();
       landAtBottom = false;

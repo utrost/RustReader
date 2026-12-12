@@ -27,6 +27,9 @@ final class SpreadView extends View {
   private final ScaleGestureDetector pinch;
   private final GestureDetector gestures;
   private FixedDocument.PageImage[] pages = {};
+  private boolean finalRaster;
+  private long readableDrawNanos, finalDrawNanos;
+
   private float zoom = 1, scrollX, scrollY, width, height;
   private boolean pinching, dragging, fitPage, reported;
   private float touchZoom;
@@ -382,6 +385,18 @@ final class SpreadView extends View {
     return index >= 0 && index < pages.length ? pages[index].bitmap : null;
   }
 
+  void viewportRasterPending() {
+    finalRaster = false;
+    finalDrawNanos = 0;
+  }
+
+  // UI-thread draw completion, retained even if the probe polls after startup refinement.
+  // The range uses zero-based physical pages, with an exclusive end.
+  long drawNanos(int firstPage, int endPage, boolean finalQuality) {
+    if (first != firstPage || first + pages.length != endPage) return 0;
+    return finalQuality ? finalDrawNanos : readableDrawNanos;
+  }
+
   int anchorPage() {
     int index = 0;
     while (index + 1 < pages.length && pageTop(index + 1) * scale() <= scrollY + .01f) index++;
@@ -428,7 +443,7 @@ final class SpreadView extends View {
 
   void show(
       int start, FixedDocument.PageImage[] images, float level, float x, float y, boolean fit) {
-    show(start, images, level, x, y, fit, false, start);
+    show(start, images, level, x, y, fit, false, start, true);
   }
 
   void show(
@@ -439,7 +454,13 @@ final class SpreadView extends View {
       float y,
       boolean fit,
       boolean vertical,
-      int anchor) {
+      int anchor,
+      boolean finalRaster) {
+    if (first != start || pages.length != images.length) {
+      readableDrawNanos = 0;
+    }
+    finalDrawNanos = 0;
+    this.finalRaster = finalRaster;
     first = start;
     pages = images;
     continuous = vertical;
@@ -738,6 +759,7 @@ final class SpreadView extends View {
       reported = true;
       post(listener::reportFullyDrawn);
     }
+    boolean complete = pages.length > 0;
     for (int slot = 0; slot < pages.length; slot++) {
       int logical = indexAt(slot);
       int index = first + logical;
@@ -749,6 +771,7 @@ final class SpreadView extends View {
       float left = rect.left, top = rect.top;
       float right = rect.right;
       if (image.bitmap == null) {
+        complete = false;
         unavailable.setColor(android.graphics.Color.WHITE);
         canvas.drawRect(rect, unavailable);
         unavailable.setColor(android.graphics.Color.DKGRAY);
@@ -804,6 +827,11 @@ final class SpreadView extends View {
           canvas.drawRect(box, selectionOutline);
         }
       } else canvas.drawLine(downX, downY, dragX, dragY, selectionOutline);
+    }
+    if (complete && (readableDrawNanos == 0 || (finalRaster && finalDrawNanos == 0))) {
+      long now = System.nanoTime();
+      if (readableDrawNanos == 0) readableDrawNanos = now;
+      if (finalRaster) finalDrawNanos = now;
     }
   }
 
