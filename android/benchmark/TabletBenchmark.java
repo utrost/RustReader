@@ -132,23 +132,32 @@ public final class TabletBenchmark extends Instrumentation {
       int end = Integer.parseInt(args.getString("last", "0"));
       if (end < 3)
         throw new IllegalArgumentException("Supply the printed spread's last physical page");
-      String spread = end % 2 == 0 ? Integer.toString(end) : (end - 1) + "–" + end;
+      int first = end % 2 == 0 ? end - 1 : end - 2;
       boolean reopen = "resume".equals(args.getString("phase"));
-      if (!reopen) reset();
+      if (!reopen) {
+        reset();
+        Positions.book(getTargetContext(), uri.toString())
+            .edit()
+            .putBoolean("spread", true)
+            .commit();
+      }
       long start = System.nanoTime();
       launch();
       if (!reopen) {
-        await("1");
-        record(1, "open", start);
-        runOnMainSync(() -> activity.setLayout(1));
+        recordDraws(1, "open", start, 0, 1);
+        java.util.concurrent.atomic.AtomicInteger count =
+            new java.util.concurrent.atomic.AtomicInteger();
+        runOnMainSync(() -> count.set(activity.pageCount()));
+        if (end > count.get() || (end % 2 == 0 && end != count.get()))
+          throw new IllegalArgumentException(
+              "Expected the last physical page of a spread in this PDF");
         start = System.nanoTime();
         runOnMainSync(() -> activity.goToPage(end));
       }
-      await(spread);
-      record(1, reopen ? "fresh_process_reopen" : "first_jump", start);
+      recordDraws(1, reopen ? "fresh_process_reopen" : "first_jump", start, first, end);
       SpreadView displayed = surface();
       java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-      for (int page = end % 2 == 0 ? end - 1 : end - 2; page < end; page++) {
+      for (int page = first; page < end; page++) {
         final int index = page;
         java.util.concurrent.atomic.AtomicReference<android.graphics.Bitmap> bitmap =
             new java.util.concurrent.atomic.AtomicReference<>();
@@ -209,41 +218,45 @@ public final class TabletBenchmark extends Instrumentation {
 
   private void reset() {
     SharedPreferences.Editor legacy = getTargetContext().getSharedPreferences("reader", 0).edit();
-    for (String key :
-        new String[] {
-          "page", "spread", "fitPage", "x", "y", "zoom", "autoSpread", "pairCover", "rtl"
-        }) legacy.remove(uri + "#" + key);
-    legacy.commit();
     SharedPreferences.Editor reset = Positions.book(getTargetContext(), uri.toString()).edit();
     for (String key :
         new String[] {
-          "page", "spread", "fitPage", "x", "y", "zoom", "autoSpread", "pairCover", "rtl"
-        }) reset.remove(key);
+          "page",
+          "spread",
+          "fitPage",
+          "x",
+          "y",
+          "zoom",
+          "autoSpread",
+          "pairCover",
+          "rtl",
+          "continuous",
+          "crop"
+        }) {
+      legacy.remove(uri + "#" + key);
+      reset.remove(key);
+    }
+    legacy.commit();
     reset.commit();
   }
 
   private void trial(int trial) {
     long start = System.nanoTime();
     launch();
-    await("1");
-    record(trial, "open", start);
+    recordDraws(trial, "open", start, 0, 1);
     start = System.nanoTime();
     runOnMainSync(() -> activity.goToPage(20));
-    await("20");
-    record(trial, "to20", start);
+    recordDraws(trial, "to20", start, 19, 20);
     start = System.nanoTime();
     runOnMainSync(() -> activity.setLayout(1));
-    await("20–21");
-    record(trial, "spread", start);
+    recordDraws(trial, "spread", start, 19, 21);
     start = System.nanoTime();
     click("Next page");
-    await("22–23");
-    record(trial, "turn_spread", start);
+    recordDraws(trial, "turn_spread", start, 21, 23);
     close();
     start = System.nanoTime();
     launch();
-    await("22–23");
-    record(trial, "resume", start);
+    recordDraws(trial, "resume", start, 21, 23);
     close();
   }
 
@@ -730,10 +743,40 @@ public final class TabletBenchmark extends Instrumentation {
     throw new AssertionError("Previous activity has not closed");
   }
 
+  private void recordDraws(int trial, String operation, long start, int first, int end) {
+    SpreadView view = surface();
+    long[] drawn = new long[2];
+    long deadline = SystemClock.uptimeMillis() + 120000;
+    do {
+      runOnMainSync(
+          () -> {
+            drawn[0] = view.drawNanos(first, end, false);
+            drawn[1] = view.drawNanos(first, end, true);
+          });
+      if (drawn[0] >= start && drawn[1] >= drawn[0]) {
+        recordAt(trial, operation, start, drawn[0]);
+        recordAt(trial, operation + "_final", start, drawn[1]);
+        return;
+      }
+      SystemClock.sleep(5);
+    } while (SystemClock.uptimeMillis() < deadline);
+    throw new AssertionError(
+        "Timed out waiting for "
+            + operation
+            + " to draw pages "
+            + (first + 1)
+            + "–"
+            + end
+            + " at final resolution");
+  }
+
   private void record(int trial, String operation, long start) {
+    recordAt(trial, operation, start, System.nanoTime());
+  }
+
+  private void recordAt(int trial, String operation, long start, long timestamp) {
     rows.append(
-        String.format(
-            Locale.ROOT, "%d,%s,%.3f\n", trial, operation, (System.nanoTime() - start) / 1e6));
+        String.format(Locale.ROOT, "%d,%s,%.3f\n", trial, operation, (timestamp - start) / 1e6));
   }
 
   private ArrayList<View> views() {

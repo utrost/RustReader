@@ -89,6 +89,7 @@ Download the optional device benchmark kit and the reader APK from the same [Git
 adb install -r /path/to/RustReader-android.apk
 adb install -r RustReader-benchmark.apk
 python3 device.py --csv tablet.csv /path/to/book.pdf /path/to/comic.cbz
+python3 device.py --pdf-spread 21 --csv dense.csv /path/to/dense-book.pdf
 python3 device.py --csv boox.csv /path/to/novel.epub
 ```
 
@@ -98,7 +99,7 @@ With the 0.5.0 reader and its matching benchmark kit, `--search` makes one empty
 python3 device.py --search language /path/to/book.pdf /path/to/novel.epub
 ```
 
-On Windows use `py -3` in place of `python3`. With multiple connected devices, use `adb -s SERIAL install ...` and `device.py --serial SERIAL ...`. Each PDF, CBZ or CBR needs at least 23 pages. Each EPUB needs at least 20 readable pages. The script runs three trials per book, prints means and maxima, and can write observations with the device model, Android version, ABI and viewport. The CSV identifies each book by format and its position in the command line. Staging copies travel over USB before timing begins. The script reserves a temporary filename for each format, preserves existing files and removes its own copies on exit. The Android runner restores the app's previous last-book setting.
+On Windows use `py -3` in place of `python3`. With multiple connected devices, use `adb -s SERIAL install ...` and `device.py --serial SERIAL ...`. The default fixed-layout suite needs at least 23 pages per PDF, CBZ or CBR. Each EPUB needs at least 20 readable pages. The script runs three trials per book, prints means and maxima, and can write observations with the device model, Android version, ABI and viewport. The CSV identifies each book by format and its position in the command line. Staging copies travel over USB before timing begins. The script reserves a temporary filename for each format, preserves existing files and removes its own copies on exit. The Android runner restores the app's previous last-book setting.
 
 If a cable disconnects during a run, reconnect the device and check the reported staging path before retrying. The reserved files are named `benchmark.epub`, `benchmark.pdf`, `benchmark.cbz` or `benchmark.cbr` under the reader's external `files` directory. Once a stopped run's temporary copy is removed, its empty `.rustreader-device-benchmark` directory can be removed with `adb shell rmdir`.
 
@@ -116,7 +117,9 @@ adb shell am instrument -w -e file benchmark.pdf org.rustreader.benchmark/org.ru
 
 For a short margin check with the benchmark kit, stage `benchmark.pdf`, `benchmark.cbz` or `benchmark.cbr` in the reader’s app-specific files folder. Run `adb shell am instrument -w -e file benchmark.pdf -e mode margin-timing org.rustreader.benchmark/org.rustreader.app.TabletBenchmark` with the matching instrumentation APK installed. The probe times rendering, first crop and cached crop separately for up to three pages. In one Android 12 x86-64 emulator run at a 1080-pixel target width, first-crop times were 1.13–11.36 ms across three synthetic PDF pages, 1.04–1.59 ms across two CBZ pages, and 0.013–0.068 ms across three small CBR pages. Cached crop calls took at most 0.008 ms. These measurements cover the crop calculation after rendering.
 
-The runner resets only the dedicated benchmark document's position. It reports three trials of activity open, jump to page 20, enable pages 20–21, turn to 22–23 and reopen the saved spread. Timings end when the expected page images have been assigned to the view. Report device, storage and cache conditions alongside results. BOOX physical refresh latency needs a separate hardware measurement.
+The runner resets only the dedicated benchmark document's position. It reports three trials of activity open, jump to page 20, enable pages 20–21, turn to 22–23 and reopen the saved spread. For fixed-layout books, the base operation records the first app draw containing bitmaps for every requested page. Its `_final` row records the draw at the settled viewport resolution for the same gesture, including the reader’s normal memory limits. Both use the same start time. A single-pass render produces equal values. These are app draw times; screen presentation and physical e-ink settling require separate observations.
+
+For a dense PDF, `--pdf-spread 21` targets physical pages 20–21. Choose an odd last page of at least 3. Each of three trials stages a fresh copy, starts a new reader process, opens the cover, jumps to the spread, and reopens the same revision in another fresh process. The runner compares the final bitmap digests across each restart. This controls the reader’s process and file-revision caches; Android may retain filesystem pages. Report device, storage and cache conditions alongside results. BOOX physical refresh latency needs a separate hardware measurement.
 
 For a longer test, stage several books named `benchmark.pdf`, `benchmark-1.pdf`, `benchmark.cbz` or `benchmark-1.cbz` in the same folder. The endurance run changes files, opens and restores spreads, and reports process memory and open file descriptors. The gesture test generates its own small documents and checks page colors, two-finger pinch, rotation and the last unpaired page.
 

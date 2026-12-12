@@ -62,7 +62,19 @@ These times measure when the app exposes the updated page. During a visual spot 
 2. Choose **View → Auto-crop margins** (**Fit to content** in v0.7.0) on a PDF with wide margins. Check that the content fits the width after switching from fit-page or manual zoom. Hold a word, extend the selection, and add a highlight and a note. Switch between a two-page spread and continuous vertical scrolling. Rotate the device and check the highlight still covers the same words. Use **Adjust margins** to bring marginal text back.
 3. In **Navigate → Notes & highlights**, export an annotated PDF copy. Open the copy in a second PDF viewer and check the highlight and note. Check a CBZ and a CBR for legible pages, correct spread order and resume.
 4. In **More → Open from Nextcloud**, enter your personal WebDAV URL from Nextcloud Files settings and choose **Check connection**. Confirm that a plain HTTP address is rejected before the app asks for credentials or a folder. With a reachable HTTPS address, enter your username and app password. Choose a device folder such as a subfolder of Documents. Download a book from a nested folder, advance a page, then reopen the downloaded file from Files with Wi-Fi off. Reconnect and choose the same remote book again. Check that the device folder still contains a single copy. Use a disposable EPUB or PDF for the write check. Open **Book details → Edit metadata**, change the title, use **Save to open book**, then reopen it. Choose the surname-first filename format and **Rename open file**. In **More → Upload edited book to Nextcloud**, select the original remote book, choose the renamed device file and tick **Also rename on Nextcloud**. Verify the filename and title in Nextcloud Files.
-5. For a dense PDF, note the approximate delay until both pages of a spread are readable. Compare the first visit with reopening the same spread and zoom after closing the reader.
+5. For a dense PDF, run `python3 device.py --pdf-spread 21 --csv dense.csv book.pdf` from the 0.11.0 benchmark kit. Compare the paired first-draw and final-resolution times with the delay you see on the physical panel. Compare the first visit with reopening the same spread and zoom after closing the reader.
+
+## Android draw timing verification for 0.11.0
+
+A disposable Android 16 x86-64 emulator at 1200 × 1800 and 240 dpi ran the normal page and spread operations three times each on synthetic 24-page PDF and CBZ books. Each CSV trial contained both draw times for open, jump, enable spread, turn spread and resume. The PDF cold-spread run targeted physical pages 20–21. The reader rendered identical final pixels on the first jump and after each process restart.
+
+| Synthetic PDF, three cold-spread trials | Mean first complete draw | Mean final-resolution draw |
+|---|---:|---:|
+| Open cover | 559.4 ms | 572.4 ms |
+| Jump to pages 20–21 | 43.5 ms | 43.5 ms |
+| Reopen pages 20–21 in a fresh process | 505.0 ms | 521.1 ms |
+
+The 11-inch tablet still needs a run on the dense photography PDF. Record the device, file provider, display size and cache conditions with the exported CSV.
 
 ## Development build checks
 

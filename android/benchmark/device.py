@@ -68,6 +68,36 @@ def timings(report, operations, trials=(1, 2, 3)):
     return values
 
 
+def draw_timings(report, operations, trials):
+    paired = [label for op in operations for label in (op, op + "_final")]
+    values = timings(report, paired, trials)
+    for trial in trials:
+        for op in operations:
+            if values[trial, op + "_final"] < values[trial, op]:
+                raise RuntimeError(f"Final draw preceded readable draw for trial {trial}, {op}.")
+    return values
+
+
+def spread_trial(adb, name, last):
+    runner = f"{RUNNER}/{APP}.TabletBenchmark"
+    command = [*adb, "shell", "am", "instrument", "-w", "-e", "file", name,
+               "-e", "mode", "pdf-spread", "-e", "last", str(last)]
+    values = {}
+    digests = []
+    for phase, operations in (("open", ("open", "first_jump")), ("resume", ("fresh_process_reopen",))):
+        run([*adb, "shell", "am", "force-stop", APP])
+        report = run([*command, "-e", "phase", phase, runner])
+        values.update(draw_timings(report, operations, (1,)))
+        prefix = "INSTRUMENTATION_RESULT: pixels="
+        digest = next((line[len(prefix):] for line in report.splitlines() if line.startswith(prefix)), "")
+        if len(base64.b64decode(digest, validate=True)) != 32:
+            raise RuntimeError("Missing or invalid final PDF pixel digest.")
+        digests.append(digest)
+    if digests[0] != digests[1]:
+        raise RuntimeError("The final PDF spread changed across process restart.")
+    return values
+
+
 @contextmanager
 def device_session(adb):
     lock = f"{DIRECTORY}/.rustreader-device-benchmark"
@@ -82,7 +112,7 @@ def device_session(adb):
         run([*adb, "shell", "rmdir", lock])
 
 
-def measure(adb, book, search=None):
+def measure_once(adb, book, search, spread):
     extension = book.suffix.lower()
     name = ("search-benchmark" if search is not None else "benchmark") + extension
     remote = f"{DIRECTORY}/{name}"
@@ -94,6 +124,8 @@ def measure(adb, book, search=None):
         raise RuntimeError(f"Could not reserve {remote}. Existing files are kept. {err}") from err
     try:
         run([*adb, "push", str(book), remote])
+        if spread is not None:
+            return spread_trial(adb, name, spread)
         if search is not None:
             encoded = base64.urlsafe_b64encode(search.encode("utf-8")).decode("ascii")
             report = run([
@@ -111,9 +143,20 @@ def measure(adb, book, search=None):
             *adb, "shell", "am", "instrument", "-w",
             "-e", "file", name, f"{RUNNER}/{APP}.{suite}",
         ])
-        return timings(report, EPUB_OPERATIONS if epub else FIXED_OPERATIONS)
+        return timings(report, EPUB_OPERATIONS) if epub else draw_timings(report, FIXED_OPERATIONS, (1, 2, 3))
     finally:
         run([*adb, "shell", "rm", "-f", remote])
+
+
+def measure(adb, book, search=None, spread=None):
+    if spread is None:
+        return measure_once(adb, book, search, None)
+    values = {}
+    for trial in (1, 2, 3):
+        # Restage for a new file revision. The reopen within each trial keeps that revision.
+        for (_, op), ms in measure_once(adb, book, None, spread).items():
+            values[trial, op] = ms
+    return values
 
 
 def main():
@@ -124,7 +167,10 @@ def main():
     )
     parser.add_argument("--serial", help="adb device serial, required when more than one device is connected")
     parser.add_argument("--csv", type=Path, help="write observations to a new CSV file")
-    parser.add_argument("--search", metavar="TERM",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pdf-spread", type=int, metavar="LAST_PAGE",
+                      help="measure a cold PDF open, first jump to a spread ending on this odd physical page, and fresh-process reopen")
+    mode.add_argument("--search", metavar="TERM",
                         help="measure first result and full Find in EPUB/PDF with an empty and reopened cache")
     args = parser.parse_args()
     if args.search is not None:
@@ -132,6 +178,9 @@ def main():
             parser.error("--search requires a nonempty term of up to 8 KiB")
         if any(book.suffix.lower() not in {".pdf", ".epub"} for book in args.books):
             parser.error("--search requires EPUB or PDF samples")
+    if args.pdf_spread is not None and (args.pdf_spread < 3 or args.pdf_spread % 2 == 0
+                                        or any(book.suffix.lower() != ".pdf" for book in args.books)):
+        parser.error("--pdf-spread requires PDF files and an odd last page of at least 3")
     adb = [find_adb()]
     if args.serial:
         adb.extend(["-s", args.serial])
@@ -156,18 +205,21 @@ def main():
         for index, book in enumerate(args.books, 1):
             fmt = book.suffix[1:].upper()
             print(f"Measuring {fmt} sample {index} of {len(args.books)}", flush=True)
-            for (trial, op), ms in measure(adb, book, args.search).items():
+            for (trial, op), ms in measure(adb, book, args.search, args.pdf_spread).items():
                 label = op
                 if op == "to20":
                     label = "19_page_turns" if fmt == "EPUB" else "jump_to_20"
+                if op == "to20_final":
+                    label = "jump_to_20_final"
                 groups[fmt, label].append(ms)
                 if writer:
                     writer.writerow((model, android, abi, viewport, fmt, index, trial, label, ms))
             if writer:
                 stream.flush()
-    print("\nFormat  Operation         Trials    Mean ms     Max ms")
+    width = max((len(op) for _, op in groups), default=16)
+    print(f"\nFormat  {'Operation':{width}}  Trials    Mean ms     Max ms")
     for (fmt, op), values in groups.items():
-        print(f"{fmt:6}  {op:16} {len(values):6d} {statistics.mean(values):10.1f} {max(values):10.1f}")
+        print(f"{fmt:6}  {op:{width}}  {len(values):6d} {statistics.mean(values):10.1f} {max(values):10.1f}")
 
 
 if __name__ == "__main__":

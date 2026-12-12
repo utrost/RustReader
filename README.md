@@ -6,6 +6,8 @@ RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Wi
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
 
+**0.11.0.** On desktop, PDF text highlights as you drag the cursor across it. On desktop and Android, select an EPUB or PDF quotation and append it to a linked note in Nextcloud Library after reviewing the citation and return link. This requires an owned, paired book, a compatible Library server and the linked-notes device permission. [Linked-note setup](docs/library-passage.md#send-a-quotation-to-a-linked-note)
+
 **New in 0.10.0.** Browse private lists and shelves in Nextcloud Library, search the current catalogue and download a book for offline reading. After pairing an edition, publish or pull a reading place on Android and desktop. [Reading-place setup](docs/library-passage.md)
 
 On desktop, **Continue reading** opens the most recent book at its saved chapter or page. The start window also lists up to four other recent books. In **Find**, open **Filters** to change the scope or use regular expressions, case matching and whole words. Active filters remain visible when collapsed. Selecting EPUB or PDF text places its actions beside the passage. In **Book details → Edit metadata → Review changes**, choose **Save to open book** or **Save edited copy…** directly from the comparison.
