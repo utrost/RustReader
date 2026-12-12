@@ -117,6 +117,25 @@ struct Match {
     reveal: bool,
 }
 
+type PagePoint = (usize, [f32; 2]);
+type SelectionJob = mpsc::Receiver<Result<Option<Bookmark>>>;
+
+#[derive(Default)]
+struct DragPreview {
+    endpoint: Option<PagePoint>,
+    job: Option<SelectionJob>,
+    mark: Option<Bookmark>,
+}
+
+impl DragPreview {
+    fn poll(&mut self) {
+        if let Some(result) = self.job.as_ref().and_then(|job| job.try_recv().ok()) {
+            self.job = None;
+            self.mark = result.ok().flatten();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FixedPages {
     pub navigation: crate::pdf_navigation::Navigation,
@@ -130,8 +149,9 @@ pub struct FixedPages {
     finding: Option<mpsc::Receiver<Match>>,
     pub draw_region: bool,
     pub region: Option<(usize, [f32; 4])>,
-    drag: Option<(usize, egui::Pos2)>,
-    selecting: Option<mpsc::Receiver<Result<Option<Bookmark>>>>,
+    drag: Option<PagePoint>,
+    preview: DragPreview,
+    selecting: Option<SelectionJob>,
     pub selected: Option<Bookmark>,
     pub annotate_selection: Option<bool>,
     pub missed_selection: Option<usize>,
@@ -141,28 +161,32 @@ pub struct FixedPages {
 }
 
 impl FixedPages {
+    pub fn can_cancel_selection(&self) -> bool {
+        self.draw_region
+            || self.drag.is_some()
+            || self.selecting.is_some()
+            || self.selected.is_some()
+    }
+
     pub fn cancel_selection(&mut self) {
         self.missed_selection = None;
         self.draw_region = false;
         self.region = None;
         self.drag = None;
+        self.preview = DragPreview::default();
         self.selected = None;
         self.selecting = None;
         self.annotate_selection = None;
     }
 
-    fn select(
-        &mut self,
+    fn selection_job(
         engine: crate::book::Engine,
-        from: (usize, [f32; 2]),
-        to: (usize, [f32; 2]),
+        from: PagePoint,
+        to: PagePoint,
         ocr: crate::search::OcrPages,
         ctx: &Context,
-    ) {
-        self.missed_selection = Some(from.0);
-        self.annotate_selection = None;
-        self.selected = None;
-        self.selecting = Some(crate::pdf_navigation::task(ctx, move || {
+    ) -> SelectionJob {
+        crate::pdf_navigation::task(ctx, move || {
             engine
                 .lock()
                 .map_err(|e| e.to_string())
@@ -181,7 +205,39 @@ impl FixedPages {
                         mark
                     })
                 })
-        }));
+        })
+    }
+
+    fn update_text_drag(
+        &mut self,
+        from: PagePoint,
+        to: PagePoint,
+        released: bool,
+        ctx: &Context,
+        start_job: impl FnOnce() -> SelectionJob,
+    ) {
+        // Only one preview can run at a time. While it runs, pointer moves coalesce
+        // into the latest endpoint. Mouse-up always resolves its own exact range.
+        if released {
+            let preview = std::mem::take(&mut self.preview);
+            self.missed_selection = Some(from.0);
+            if preview.endpoint == Some(to) {
+                if let Some(job) = preview.job {
+                    self.selecting = Some(job);
+                    return;
+                }
+                if preview.mark.is_some() {
+                    self.selected = preview.mark;
+                    self.missed_selection = None;
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+            self.selecting = Some(start_job());
+        } else if self.preview.job.is_none() && self.preview.endpoint != Some(to) {
+            self.preview.endpoint = Some(to);
+            self.preview.job = Some(start_job());
+        }
     }
 
     pub fn select_range(
@@ -358,6 +414,7 @@ impl FixedPages {
             crate::visible_pages(pos.page, doc.page_count(), pos.spread, pos.pair_cover)
         };
         let ctx = ui.ctx();
+        self.preview.poll();
         if let Some(result) = self.selecting.as_ref().and_then(|job| job.try_recv().ok()) {
             self.selecting = None;
             self.selected = result?;
@@ -626,7 +683,7 @@ impl FixedPages {
                             );
                         }
                     }
-                    if let Some(mark) = &self.selected {
+                    if let Some(mark) = self.preview.mark.as_ref().or(self.selected.as_ref()) {
                         for &bounds in mark.page_boxes(i) {
                             let visible = screen_rect(bounds).intersect(paint.clip_rect());
                             if visible.is_positive() {
@@ -658,18 +715,28 @@ impl FixedPages {
                                 }
                             }
                         }
-                        if input.drag_started() {
+                        let normalized = |p: egui::Pos2| {
+                            let n = (p - page.min) / page.size();
+                            [n.x, n.y]
+                        };
+                        if !self.draw_region && input.clicked_by(egui::PointerButton::Primary) {
+                            self.cancel_selection();
+                        }
+                        if input.drag_started_by(egui::PointerButton::Primary) {
                             if let Some(start) = ui.input(|k| k.pointer.press_origin()) {
-                                self.drag = Some((i, start));
+                                if !self.draw_region {
+                                    self.cancel_selection();
+                                }
+                                self.drag = Some((i, normalized(sheet.clamp(start))));
                             }
                         }
-                        if let (Some((index, from)), Some(to)) =
+                        if let (Some((index, start)), Some(to)) =
                             (self.drag, input.interact_pointer_pos())
                         {
                             if index == i {
-                                let stroke =
-                                    egui::Stroke::new(1.5_f32, ui.visuals().selection.stroke.color);
+                                let released = input.drag_stopped_by(egui::PointerButton::Primary);
                                 if self.draw_region {
+                                    let from = page.min + page.size() * Vec2::from(start);
                                     let rect = egui::Rect::from_two_pos(
                                         sheet.clamp(from),
                                         sheet.clamp(to),
@@ -679,36 +746,22 @@ impl FixedPages {
                                         0.,
                                         ui.visuals().selection.bg_fill.linear_multiply(0.25),
                                     );
-                                    ui.painter().rect_stroke(
+                                    paint.rect_stroke(
                                         rect,
                                         0.,
-                                        stroke,
+                                        ui.visuals().selection.stroke,
                                         egui::StrokeKind::Inside,
                                     );
-                                } else {
-                                    ui.painter().line_segment([from, to], stroke);
-                                }
-                                if input.drag_stopped() {
-                                    let normalized = |p: egui::Pos2| {
-                                        let n = (p - page.min) / page.size();
-                                        [n.x, n.y]
-                                    };
-                                    if self.draw_region {
-                                        let a = normalized(sheet.clamp(from));
-                                        let b = normalized(sheet.clamp(to));
-                                        let bounds = [
-                                            a[0].min(b[0]),
-                                            a[1].min(b[1]),
-                                            a[0].max(b[0]),
-                                            a[1].max(b[1]),
-                                        ];
-                                        if bounds[0] < bounds[2] && bounds[1] < bounds[3] {
-                                            self.region = Some((i, bounds));
-                                            self.draw_region = false;
-                                        }
-                                    } else {
-                                        selection = Some(((i, normalized(from)), to));
+                                    if released && rect.is_positive() {
+                                        let [left, top] = normalized(rect.min);
+                                        let [right, bottom] = normalized(rect.max);
+                                        self.region = Some((i, [left, top, right, bottom]));
+                                        self.draw_region = false;
                                     }
+                                } else {
+                                    selection = Some(((i, start), to, released));
+                                }
+                                if released {
                                     self.drag = None;
                                 }
                             }
@@ -744,22 +797,25 @@ impl FixedPages {
                 }
             });
         });
-        if let (Some((from, end)), Document::Pdf(pdf)) = (selection, doc) {
+        if let (Some((from, end, released)), Document::Pdf(pdf)) = (selection, doc) {
             if let Some((page, _, rect)) = page_rects
                 .into_iter()
                 .find(|(_, sheet, _)| sheet.contains(end))
             {
                 if let Some(engine) = &pdf.engine {
                     let relative = (end - rect.min) / rect.size();
-                    self.select(
-                        engine.clone(),
-                        from,
-                        (page, [relative.x, relative.y]),
-                        ocr.clone(),
-                        ui.ctx(),
-                    );
+                    let to = (page, [relative.x, relative.y]);
+                    self.update_text_drag(from, to, released, ui.ctx(), || {
+                        Self::selection_job(engine.clone(), from, to, ocr.clone(), ui.ctx())
+                    });
                 }
             }
+        }
+        // A release outside a rendered sheet (or after the page scrolled away)
+        // must never leave a preview or a drag alive.
+        if !ui.input(|input| input.pointer.primary_down()) {
+            self.drag = None;
+            self.preview = DragPreview::default();
         }
         let mut offset = [area.state.offset.x, area.state.offset.y];
         let old_page = pos.page;
@@ -983,6 +1039,38 @@ fn rasterize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drag_preview_coalesces_motion_and_commits_the_release_range() {
+        let ctx = Context::default();
+        let mut pages = FixedPages::default();
+        let start = (0, [0.2, 0.3]);
+        let middle = (0, [0.4, 0.3]);
+        let end = (0, [0.6, 0.5]);
+        let (old_tx, old_rx) = mpsc::channel();
+        pages.update_text_drag(start, middle, false, &ctx, || old_rx);
+        pages.update_text_drag(start, end, false, &ctx, || panic!("duplicate worker"));
+        assert!(pages.selected.is_none());
+
+        // Release before the first preview returns. Its late reply cannot replace the final quote.
+        let (_final_tx, final_rx) = mpsc::channel();
+        pages.update_text_drag(start, end, true, &ctx, || final_rx);
+        assert!(old_tx.send(Ok(None)).is_err());
+
+        pages.cancel_selection();
+        let (tx, rx) = mpsc::channel();
+        pages.update_text_drag(start, end, false, &ctx, || rx);
+        tx.send(Ok(Some(Bookmark::quotation(
+            Place::Page(0),
+            "partial text".into(),
+        ))))
+        .unwrap();
+        pages.preview.poll();
+        assert_eq!(pages.preview.mark.as_ref().unwrap().quote, "partial text");
+        assert!(pages.selected.is_none());
+        pages.update_text_drag(start, end, true, &ctx, || panic!("recalculated preview"));
+        assert_eq!(pages.selected.unwrap().quote, "partial text");
+    }
+
     #[test]
     fn fit_uses_page_points_and_limits_pixels_after_zoom() {
         let pages = [egui::vec2(600., 800.), egui::vec2(300., 200.)];

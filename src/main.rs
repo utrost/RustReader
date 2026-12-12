@@ -1370,7 +1370,7 @@ impl eframe::App for App {
             } else if let Some(reader) = self
                 .reader
                 .as_mut()
-                .filter(|r| r.fixed.draw_region || r.fixed.selected.is_some())
+                .filter(|r| r.fixed.can_cancel_selection())
             {
                 reader.fixed.cancel_selection();
             } else if self.marks_panel.editing() {
