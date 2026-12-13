@@ -33,10 +33,6 @@ public final class FixedActivity extends Activity
   private final java.util.ArrayDeque<Bundle> history = new java.util.ArrayDeque<>();
   private java.util.function.Consumer<org.json.JSONArray> updateFields;
   private boolean inspectingComic;
-  private volatile android.util.Size viewport;
-  private FixedDocument.PageImage[] openingImages;
-  private android.util.Size openingSize;
-
   private LibraryPlace libraryPlace;
   private CloudBrowser cloud;
   private Dictionary dictionary;
@@ -61,10 +57,8 @@ public final class FixedActivity extends Activity
       if (saved != null) history.addAll(saved);
     }
     boolean fileManager = Intent.ACTION_VIEW.equals(getIntent().getAction());
-    android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-    viewport = new android.util.Size(metrics.widthPixels, metrics.heightPixels);
-    // Opening the descriptor and drawing the saved spread can overlap
-    // Android's creation of the window and its first surface.
+    // Open the descriptor while Android measures the reader window. Render at
+    // the measured page area so a fresh process requests the same raster as a jump.
     worker.execute(() -> open(uri, fileManager));
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -116,21 +110,6 @@ public final class FixedActivity extends Activity
       opened = new FixedDocument(this, uri);
       FixedPosition restored =
           new FixedPosition(Positions.book(this, opened.identity), opened.count);
-      android.util.Size size = viewport;
-      restored.orient(size.getWidth(), size.getHeight());
-      FixedDocument.PageImage[] images =
-          opened.render(
-              restored.renderStart(),
-              restored.renderEnd(),
-              Math.max(1, size.getWidth()),
-              Math.max(1, size.getHeight()),
-              restored.zoom,
-              restored.fitPage,
-              restored.continuous);
-      final FixedDocument.PageImage[] display =
-          restored.crop
-              ? opened.cropped(restored.renderStart(), images, restored.cropPadding)
-              : images;
       final FixedDocument book = opened;
       runOnUiThread(
           () -> {
@@ -154,29 +133,12 @@ public final class FixedActivity extends Activity
               toolbar.available(find, true);
               view.enableTextSelection();
             }
-            openingImages = display;
-            openingSize = size;
-            showOpening();
+            renderViewport();
           });
     } catch (Exception e) {
       if (opened != null) opened.close();
       runOnUiThread(() -> error(e));
     }
-  }
-
-  private void showOpening() {
-    if (openingImages == null || view.getWidth() <= 0 || view.getHeight() <= 0) return;
-    FixedDocument.PageImage[] images = openingImages;
-    openingImages = null;
-    if (position.orient(view.getWidth(), view.getHeight())) {
-      render();
-      return;
-    }
-    boolean refine =
-        openingSize.getWidth() != view.getWidth()
-            || (position.fitPage && openingSize.getHeight() != view.getHeight());
-    showPages(position.renderStart(), position.renderEnd(), images, !refine);
-    if (refine) renderViewport();
   }
 
   void metadataReady(org.json.JSONArray fields) {
@@ -470,9 +432,7 @@ public final class FixedActivity extends Activity
   @Override
   public void viewportChanged() {
     if (view.getWidth() <= 0 || view.getHeight() <= 0) return;
-    viewport = new android.util.Size(view.getWidth(), view.getHeight());
-    if (openingImages != null) showOpening();
-    else if (position != null && position.orient(view.getWidth(), view.getHeight())) render();
+    if (position != null && position.orient(view.getWidth(), view.getHeight())) render();
     else renderViewport();
   }
 

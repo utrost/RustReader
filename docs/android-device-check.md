@@ -74,7 +74,41 @@ A disposable Android 16 x86-64 emulator at 1200 × 1800 and 240 dpi ran the norm
 | Jump to pages 20–21 | 43.5 ms | 43.5 ms |
 | Reopen pages 20–21 in a fresh process | 505.0 ms | 521.1 ms |
 
-The 11-inch tablet still needs a run on the dense photography PDF. Record the device, file provider, display size and cache conditions with the exported CSV.
+## Physical Lenovo tablet results for 0.11.0
+
+On 13 December 2026 the signed v0.11.0 release ran on a Lenovo TB370FU, Android 15 ARM64, with a 2944 × 1840 landscape display. The cold-spread check used a 191 MB, 322-page scanned photography PDF on internal storage. Each of three trials staged a fresh file revision, opened the cover, jumped to physical pages 20–21 and reopened them in a fresh reader process. Both final page bitmaps matched across every restart.
+
+| Cold-spread operation | First complete draw, mean / max | Final-resolution draw, mean / max |
+|---|---:|---:|
+| Open cover | 248.8 / 360.7 ms | 263.3 / 376.9 ms |
+| Jump to pages 20–21 | 133.5 / 145.1 ms | 133.5 / 145.1 ms |
+| Reopen pages 20–21 | 260.0 / 285.6 ms | 274.2 / 301.4 ms |
+
+The benchmark clock starts inside instrumentation just before the activity launch or page command. It excludes process startup before that point, the Files chooser and physical panel refresh. OS disk caches were left in their normal state. A separate three-trial run measured the same PDF, one ZIP comic and one RAR comic. Each cell below gives mean / maximum time to final resolution with the file staged once per format and the reader process reused.
+
+| Operation | PDF (ms) | CBZ (ms) | CBR (ms) |
+|---|---:|---:|---:|
+| Open cover | 215 / 304 | 154 / 198 | 130 / 156 |
+| Jump to page 20 | 98 / 102 | 34 / 35 | 36 / 37 |
+| Enable spread 20–21 | 94 / 97 | 30 / 32 | 34 / 44 |
+| Turn to spread 22–23 | 167 / 167 | 45 / 53 | 43 / 48 |
+| Reopen saved spread | 229 / 253 | 149 / 170 | 131 / 152 |
+
+All 54 measured operations finished within two seconds. [Paired first-draw and final-resolution observations](lenovo-tablet-0.11.0.csv)
+
+Android Files opened the PDF, a production CBZ and a production RAR comic using local document URIs. The RAR source had a CBZ suffix, so its test copy used the CBR extension with the original archive bytes. The two sides of the PDF spread matched physical pages 20 and 21 (printed pages 38–41) against independent reference renders. The tester could read both body text and diagram labels at normal reading distance. In both comics the left and right images matched archive pages 2 and 3 in natural order. Reopening from Files after a force-stop reproduced the same reading-area pixels. The RAR comic had 22 pages, so the benchmark that requires page 23 used a second RAR comic. The PDF and CBZ gesture fixtures also passed wheel, Space, pinch, rotation, cover order and fitted reopen checks. In a follow-up build, Files opened both a RAR labeled CBZ and a ZIP labeled CBR directly. The mislabeled RAR showed the same pages 2–3 before and after a process restart as its correctly labeled copy. Book details matched the title and series in a production ZIP’s ComicInfo.xml under either suffix and the title in the repository’s RAR fixture. The persistent default-app choice was outside this check.
+
+### Five largest PDFs and five largest ZIP comics
+
+The signed 0.11.0 benchmark on the same Lenovo used five PDFs (191–608 MB) and five CBZs (283–784 MB) from the original benchmark corpus. Each book was staged once on internal storage and run three times with the reader process reused. Each cell gives mean / maximum milliseconds to the final-resolution draw across 15 trials. All 150 operations met the one-second mean and two-second maximum targets. The longest operation was a PDF reopen at 454 ms. Android Files launch and process creation are outside this measurement. [Paired first and final draws by anonymous size rank](lenovo-largest-0.11.0.csv)
+
+| Operation | PDF (ms) | CBZ (ms) |
+|---|---:|---:|
+| Open cover | 236 / 356 | 183 / 272 |
+| Jump to page 20 | 149 / 186 | 70 / 150 |
+| Enable spread 20–21 | 145 / 165 | 74 / 154 |
+| Turn to spread 22–23 | 272 / 300 | 127 / 298 |
+| Reopen saved spread | 381 / 454 | 204 / 383 |
 
 ## Development build checks
 
@@ -92,5 +126,5 @@ Include the device model, Android version, RustReader version, document type, an
 
 In Android Files, tap the document normally. When Android asks which app to use, select RustReader and **Always**. To change an existing default, open **Settings → Apps → the current reader → Open by default → Clear defaults** (the wording varies). Tap the file again. A file manager's explicit **Open with…** chooser or its own reader assignment can override normal default resolution. Choose its file-type association when it offers one.
 
-We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. The physical BOOX checks used **Just once**. Its persistent default and hardware keys still need confirmation, as does latency on the 11-inch tablet.
+We verified the system resolver in Android 12 Files with another EPUB and PDF handler installed. The second EPUB and PDF each opened directly. A cold start restored the second EPUB passage and the selected PDF page. The physical BOOX checks used **Just once**. The BOOX hardware keys and persistent default-app choice still need confirmation. The Lenovo Files checks also used **Just once**.
 

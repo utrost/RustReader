@@ -125,8 +125,24 @@ mod tests {
         }
     }
     #[test]
+    fn opens_rar_with_cbz_suffix() {
+        let file = tempfile::Builder::new().suffix(".cbz").tempfile().unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pages.cbr"),
+            file.path(),
+        )
+        .unwrap();
+        let comic = Comic::open(file.path()).unwrap();
+        assert_eq!(comic.count(), 3);
+        assert!(comic
+            .fields
+            .contains(&("Title".into(), "Fixture comic".into())));
+    }
+
+    #[test]
     fn reads_nested_zip_images_and_skips_hidden_files() {
-        let file = tempfile::Builder::new().suffix(".CBZ").tempfile().unwrap();
+        // A ZIP comic can also arrive under a RAR filename.
+        let file = tempfile::Builder::new().suffix(".CBR").tempfile().unwrap();
         let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
         for (name, width) in [
             ("book/10.png", 10),

@@ -157,6 +157,7 @@ public final class TabletBenchmark extends Instrumentation {
       recordDraws(1, reopen ? "fresh_process_reopen" : "first_jump", start, first, end);
       SpreadView displayed = surface();
       java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      StringBuilder sizes = new StringBuilder();
       for (int page = first; page < end; page++) {
         final int index = page;
         java.util.concurrent.atomic.AtomicReference<android.graphics.Bitmap> bitmap =
@@ -164,6 +165,8 @@ public final class TabletBenchmark extends Instrumentation {
         runOnMainSync(() -> bitmap.set(displayed.visiblePage(index)));
         android.graphics.Bitmap image = bitmap.get();
         if (image == null) throw new AssertionError("Page missing from rendered spread");
+        if (sizes.length() > 0) sizes.append(", ");
+        sizes.append(image.getWidth()).append('x').append(image.getHeight());
         digest.update(
             java.nio.ByteBuffer.allocate(8)
                 .putInt(image.getWidth())
@@ -173,6 +176,7 @@ public final class TabletBenchmark extends Instrumentation {
         image.copyPixelsToBuffer(pixels);
         digest.update(pixels.array());
       }
+      result.putString("raster_sizes", sizes.toString());
       result.putString(
           "pixels",
           android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP));
@@ -244,6 +248,12 @@ public final class TabletBenchmark extends Instrumentation {
     long start = System.nanoTime();
     launch();
     recordDraws(trial, "open", start, 0, 1);
+    java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger();
+    runOnMainSync(() -> count.set(activity.pageCount()));
+    if (count.get() < 23)
+      throw new IllegalArgumentException(
+          "The fixed-layout benchmark needs at least 23 pages; this book has " + count.get());
+
     start = System.nanoTime();
     runOnMainSync(() -> activity.goToPage(20));
     recordDraws(trial, "to20", start, 19, 20);

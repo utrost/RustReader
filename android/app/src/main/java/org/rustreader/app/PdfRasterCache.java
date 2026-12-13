@@ -11,7 +11,9 @@ import java.util.zip.CRC32;
 
 /** Reuses expensive finished PDF renders after the reader process has exited. */
 final class PdfRasterCache {
-  private static final int LIMIT = 8 << 20;
+  // Tablet-sized spreads can exceed the in-memory reuse budget.
+  private static final int LIMIT = 24 << 20;
+  private static final long TOTAL_LIMIT = 96L << 20;
   private static final int SLOTS = 12;
   private final File folder;
   private final byte[] key;
@@ -86,6 +88,26 @@ final class PdfRasterCache {
     }
   }
 
+  private void install(File temp) throws android.system.ErrnoException {
+    // Writers from different reader activities may finish concurrently.
+    synchronized (PdfRasterCache.class) {
+      File target = slot();
+      File[] others = folder.listFiles(f -> !target.equals(f) && f.getName().matches("[0-9]+"));
+      if (others == null) return;
+      long total = temp.length();
+      for (File file : others) total += file.length();
+      if (total > TOTAL_LIMIT) {
+        Arrays.sort(others, java.util.Comparator.comparingLong(File::lastModified));
+        for (File file : others) {
+          long length = file.length();
+          if (file.delete()) total -= length;
+          if (total <= TOTAL_LIMIT) break;
+        }
+      }
+      if (total <= TOTAL_LIMIT) Os.rename(temp.getPath(), target.getPath());
+    }
+  }
+
   void store(FixedDocument.PageImage[] pages) {
     long bytes = 0;
     for (FixedDocument.PageImage page : pages) {
@@ -118,7 +140,7 @@ final class PdfRasterCache {
           out.write(pixels);
         }
       }
-      Os.rename(temp.getPath(), slot().getPath());
+      install(temp);
     } catch (IOException | android.system.ErrnoException ignored) {
     } finally {
       if (temp != null) temp.delete();

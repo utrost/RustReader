@@ -84,6 +84,7 @@ def spread_trial(adb, name, last):
                "-e", "mode", "pdf-spread", "-e", "last", str(last)]
     values = {}
     digests = []
+    sizes = []
     for phase, operations in (("open", ("open", "first_jump")), ("resume", ("fresh_process_reopen",))):
         run([*adb, "shell", "am", "force-stop", APP])
         report = run([*command, "-e", "phase", phase, runner])
@@ -93,8 +94,11 @@ def spread_trial(adb, name, last):
         if len(base64.b64decode(digest, validate=True)) != 32:
             raise RuntimeError("Missing or invalid final PDF pixel digest.")
         digests.append(digest)
+        prefix = "INSTRUMENTATION_RESULT: raster_sizes="
+        sizes.append(next((line[len(prefix):] for line in report.splitlines()
+                           if line.startswith(prefix)), "unknown"))
     if digests[0] != digests[1]:
-        raise RuntimeError("The final PDF spread changed across process restart.")
+        raise RuntimeError(f"The final PDF spread changed across process restart ({sizes[0]} → {sizes[1]}).")
     return values
 
 
