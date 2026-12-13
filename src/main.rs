@@ -263,11 +263,7 @@ impl Reader {
                 (doc, cache)
             }
             "cbr" | "cbz" => {
-                let comic = if extension == "cbz" {
-                    Comic::from_zip(file)?
-                } else {
-                    Comic::from_rar_file(file, Some(dirs.cache_dir()))?
-                };
+                let comic = Comic::from_file(file, extension == "cbz", Some(dirs.cache_dir()))?;
                 (Document::Comic(std::sync::Arc::new(comic)), None)
             }
             _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),

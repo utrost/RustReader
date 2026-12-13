@@ -1,0 +1,73 @@
+build,sample,physical_spread_end,trial,operation,milliseconds
+viewport only,1,45,1,open,308.775
+viewport only,1,45,1,open_final,308.775
+viewport only,1,45,1,first_jump,13895.664
+viewport only,1,45,1,first_jump_final,13895.664
+viewport only,1,45,1,fresh_process_reopen,14024.159
+viewport only,1,45,1,fresh_process_reopen_final,14024.159
+viewport only,1,45,2,open,272.358
+viewport only,1,45,2,open_final,272.358
+viewport only,1,45,2,first_jump,14011.143
+viewport only,1,45,2,first_jump_final,14011.143
+viewport only,1,45,2,fresh_process_reopen,14002.966
+viewport only,1,45,2,fresh_process_reopen_final,14002.966
+viewport only,1,45,3,open,286.979
+viewport only,1,45,3,open_final,286.979
+viewport only,1,45,3,first_jump,14046.807
+viewport only,1,45,3,first_jump_final,14046.807
+viewport only,1,45,3,fresh_process_reopen,14141.225
+viewport only,1,45,3,fresh_process_reopen_final,14141.225
+viewport only,2,85,1,open,220.849
+viewport only,2,85,1,open_final,220.849
+viewport only,2,85,1,first_jump,1827.086
+viewport only,2,85,1,first_jump_final,1827.086
+viewport only,2,85,1,fresh_process_reopen,1941.959
+viewport only,2,85,1,fresh_process_reopen_final,1941.959
+viewport only,2,85,2,open,187.121
+viewport only,2,85,2,open_final,187.121
+viewport only,2,85,2,first_jump,1829.32
+viewport only,2,85,2,first_jump_final,1829.32
+viewport only,2,85,2,fresh_process_reopen,1934.8
+viewport only,2,85,2,fresh_process_reopen_final,1934.8
+viewport only,2,85,3,open,198.821
+viewport only,2,85,3,open_final,198.821
+viewport only,2,85,3,first_jump,1806.259
+viewport only,2,85,3,first_jump_final,1806.259
+viewport only,2,85,3,fresh_process_reopen,1925.069
+viewport only,2,85,3,fresh_process_reopen_final,1925.069
+viewport and disk cache,1,45,1,open,295.054
+viewport and disk cache,1,45,1,open_final,295.054
+viewport and disk cache,1,45,1,first_jump,14066.802
+viewport and disk cache,1,45,1,first_jump_final,14066.802
+viewport and disk cache,1,45,1,fresh_process_reopen,161.978
+viewport and disk cache,1,45,1,fresh_process_reopen_final,161.978
+viewport and disk cache,1,45,2,open,269.543
+viewport and disk cache,1,45,2,open_final,269.543
+viewport and disk cache,1,45,2,first_jump,13980.076
+viewport and disk cache,1,45,2,first_jump_final,13980.076
+viewport and disk cache,1,45,2,fresh_process_reopen,174.94
+viewport and disk cache,1,45,2,fresh_process_reopen_final,174.94
+viewport and disk cache,1,45,3,open,295.506
+viewport and disk cache,1,45,3,open_final,295.506
+viewport and disk cache,1,45,3,first_jump,13917.903
+viewport and disk cache,1,45,3,first_jump_final,13917.903
+viewport and disk cache,1,45,3,fresh_process_reopen,156.937
+viewport and disk cache,1,45,3,fresh_process_reopen_final,156.937
+viewport and disk cache,2,85,1,open,188.479
+viewport and disk cache,2,85,1,open_final,188.479
+viewport and disk cache,2,85,1,first_jump,1820.545
+viewport and disk cache,2,85,1,first_jump_final,1820.545
+viewport and disk cache,2,85,1,fresh_process_reopen,182.866
+viewport and disk cache,2,85,1,fresh_process_reopen_final,182.866
+viewport and disk cache,2,85,2,open,190.093
+viewport and disk cache,2,85,2,open_final,190.093
+viewport and disk cache,2,85,2,first_jump,1843.669
+viewport and disk cache,2,85,2,first_jump_final,1843.669
+viewport and disk cache,2,85,2,fresh_process_reopen,181.033
+viewport and disk cache,2,85,2,fresh_process_reopen_final,181.033
+viewport and disk cache,2,85,3,open,204.245
+viewport and disk cache,2,85,3,open_final,204.245
+viewport and disk cache,2,85,3,first_jump,1771.219
+viewport and disk cache,2,85,3,first_jump_final,1771.219
+viewport and disk cache,2,85,3,fresh_process_reopen,171.77
+viewport and disk cache,2,85,3,fresh_process_reopen_final,171.77

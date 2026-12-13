@@ -1,6 +1,11 @@
 use super::{Fields, Result};
 use rars::{Archive, ArchiveMemberDetail, ArchiveReader};
-use std::{fs::File, io::Read, path::Path, sync::Mutex};
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+    sync::Mutex,
+};
 use zip::ZipArchive;
 
 enum Source {
@@ -25,13 +30,28 @@ impl Comic {
     }
 
     pub fn open_cached(path: &Path, cache: Option<&Path>) -> Result<Self> {
-        if path
+        let zip_hint = path
             .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("cbz"))
-        {
-            Self::from_zip(File::open(path).map_err(error)?)
+            .is_some_and(|s| s.eq_ignore_ascii_case("cbz"));
+        Self::from_file(File::open(path).map_err(error)?, zip_hint, cache)
+    }
+
+    /// Comic filenames and Android provider MIME types can disagree with the archive.
+    /// Keep the caller's hint for archives with a preamble or an unknown signature.
+    pub fn from_file(mut file: File, zip_hint: bool, cache: Option<&Path>) -> Result<Self> {
+        file.rewind().map_err(error)?;
+        let mut signature = [0; 4];
+        file.read_exact(&mut signature).map_err(error)?;
+        file.rewind().map_err(error)?;
+        let zip = match &signature {
+            b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08" => true,
+            b"Rar!" => false,
+            _ => zip_hint,
+        };
+        if zip {
+            Self::from_zip(file)
         } else {
-            Self::from_rar_cached(path, cache)
+            Self::from_rar_file(file, cache)
         }
     }
 

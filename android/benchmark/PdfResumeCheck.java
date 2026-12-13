@@ -59,9 +59,45 @@ final class PdfResumeCheck {
         String revision = PdfResume.revision(context, fd, large.identity);
         check(PdfResume.restore(revision, 1, 3, 2400, 0, 2) == null, "Oversized spread retained");
       }
+      verifyTabletDiskCache(context, file);
       return "PDF spread reuse, source replacement, zoom, fit, memory trim and size cap";
     } finally {
       file.delete();
+    }
+  }
+
+  private static void verifyTabletDiskCache(Context context, File file) throws Exception {
+    File root =
+        java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "raster-test")
+            .toFile();
+    File folder = new File(root, "pdf-rasters-v1");
+    try {
+      FixedDocument.PageImage[] pages = read(context, file, 2944, 1425, 1, true);
+      long bytes = (long) pages[0].bitmap.getByteCount() + pages[1].bitmap.getByteCount();
+      check(bytes > (8L << 20) && bytes < (24L << 20), "Expected a tablet-sized spread");
+      check(folder.mkdir(), "Could not create fixture cache");
+      // Seed all slots with sparse files to exercise total-budget eviction.
+      for (int i = 0; i < 12; i++)
+        try (RandomAccessFile seed =
+            new RandomAccessFile(new File(folder, Integer.toString(i)), "rw")) {
+          seed.setLength(8L << 20);
+        }
+      PdfRasterCache cache = new PdfRasterCache(root, "test-revision", 1, 3, 2944, 1425, 1, false);
+      cache.store(pages);
+      FixedDocument.PageImage[] restored = cache.load(2);
+      check(
+          restored != null
+              && restored[0].bitmap.sameAs(pages[0].bitmap)
+              && restored[1].bitmap.sameAs(pages[1].bitmap),
+          "Tablet spread lost pixels on disk");
+      long total = 0;
+      for (File entry : folder.listFiles()) total += entry.length();
+      check(total <= (96L << 20), "Disk cache exceeded its total budget");
+    } finally {
+      File[] entries = folder.listFiles();
+      if (entries != null) for (File entry : entries) entry.delete();
+      folder.delete();
+      root.delete();
     }
   }
 

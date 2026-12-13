@@ -236,12 +236,8 @@ pub extern "system" fn Java_org_rustreader_app_Native_openComic(
         let owned = unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .map_err(|e| e.to_string())?;
-        let session = if zip != 0 {
-            Comic::from_zip(owned.into())?
-        } else {
-            let cache: String = env.get_string(&cache).map_err(|e| e.to_string())?.into();
-            Comic::from_rar_file(owned.into(), Some(std::path::Path::new(&cache)))?
-        };
+        let cache: String = env.get_string(&cache).map_err(|e| e.to_string())?.into();
+        let session = Comic::from_file(owned.into(), zip != 0, Some(std::path::Path::new(&cache)))?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         COMICS
             .lock()
