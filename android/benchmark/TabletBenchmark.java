@@ -248,7 +248,8 @@ public final class TabletBenchmark extends Instrumentation {
     long start = System.nanoTime();
     launch();
     recordDraws(trial, "open", start, 0, 1);
-    java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger count =
+        new java.util.concurrent.atomic.AtomicInteger();
     runOnMainSync(() -> count.set(activity.pageCount()));
     if (count.get() < 23)
       throw new IllegalArgumentException(
@@ -301,13 +302,7 @@ public final class TabletBenchmark extends Instrumentation {
     result.putInt("completed_rounds", rounds);
   }
 
-  // Exercise the same touch dispatcher used by a reader who double-taps a
-  // detail, pans over it, closes the file and reopens the saved spread.
-  private void checkZoomResume(int trial) {
-    launch();
-    await("22–23");
-    SpreadView surface = surface();
-    float[] location = new float[3];
+  private void awaitInput(SpreadView surface) {
     // A readable frame can precede WindowManager's opening animation.
     // Wait for input focus before injecting the hardware event timestamps.
     long timeout = SystemClock.uptimeMillis() + 10000;
@@ -334,6 +329,16 @@ public final class TabletBenchmark extends Instrumentation {
     } catch (java.util.concurrent.TimeoutException e) {
       throw new AssertionError("Reader window did not settle", e);
     }
+  }
+
+  // Exercise the same touch dispatcher used by a reader who double-taps a
+  // detail, pans over it, closes the file and reopens the saved spread.
+  private void checkZoomResume(int trial) {
+    launch();
+    await("22–23");
+    SpreadView surface = surface();
+    float[] location = new float[3];
+    awaitInput(surface);
     StringBuilder delivered = new StringBuilder();
     runOnMainSync(
         () -> {
@@ -473,6 +478,7 @@ public final class TabletBenchmark extends Instrumentation {
     await("2–3");
     colors(1, 2);
     SpreadView view = surface();
+    awaitInput(view);
     float[] touch = new float[3];
     runOnMainSync(
         () -> {
@@ -512,12 +518,28 @@ public final class TabletBenchmark extends Instrumentation {
     for (int i = 0; i < beforeJump.length; i++)
       if (Math.abs(beforeJump[i] - afterBack[i]) > .015f)
         throw new AssertionError("Back did not restore zoom and pan on the original spread");
+    int rotation = activity.getWindowManager().getDefaultDisplay().getRotation();
+    android.content.ContentResolver settings = activity.getContentResolver();
+    boolean autoRotate =
+        android.provider.Settings.System.getInt(
+                settings, android.provider.Settings.System.ACCELEROMETER_ROTATION, 1)
+            != 0;
+    int userRotation =
+        android.provider.Settings.System.getInt(
+            settings, android.provider.Settings.System.USER_ROTATION, rotation);
     int prior = activity.getResources().getConfiguration().orientation;
-    int next =
-        prior == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
-    runOnMainSync(() -> activity.setRequestedOrientation(next));
+    try {
+      // Large-screen devices can ignore an activity's requested orientation.
+      if (!getUiAutomation().setRotation((rotation + 1) % 4))
+        throw new AssertionError("Could not rotate the test display");
+      verifyRotatedSpread(prior, zoom);
+    } finally {
+      getUiAutomation()
+          .setRotation(autoRotate ? android.app.UiAutomation.ROTATION_UNFREEZE : userRotation);
+    }
+  }
+
+  private void verifyRotatedSpread(int prior, float zoom) {
     long timeout = SystemClock.uptimeMillis() + 10000;
     AtomicBoolean rotated = new AtomicBoolean();
     do {
@@ -530,7 +552,7 @@ public final class TabletBenchmark extends Instrumentation {
                     && current.getWidth() > 0
                     && current.getHeight() > 0
                     && (current.getWidth() > current.getHeight())
-                        == (next == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+                        == (prior == android.content.res.Configuration.ORIENTATION_PORTRAIT));
           });
       if (rotated.get()) break;
       SystemClock.sleep(30);
@@ -557,7 +579,7 @@ public final class TabletBenchmark extends Instrumentation {
           point[0] = origin[0] + rotatedView.getWidth() * .85f;
           point[1] = origin[1] + rotatedView.getHeight() * .5f;
         });
-    down = SystemClock.uptimeMillis();
+    long down = SystemClock.uptimeMillis();
     pointer(down, MotionEvent.ACTION_DOWN, point[0], point[1]);
     pointer(down, MotionEvent.ACTION_UP, point[0], point[1]);
     await("4");
@@ -583,8 +605,13 @@ public final class TabletBenchmark extends Instrumentation {
           android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
           canvas.scale(32f / view.getWidth(), 32f / view.getHeight());
           view.draw(canvas);
-          sampled[0] = bitmap.getPixel(8, 16);
-          sampled[1] = bitmap.getPixel(24, 16);
+          // The 2:3 fixture pages are centered, with side margins on wide tablets.
+          int halfPage =
+              left == right
+                  ? 0
+                  : Math.min(8, Math.round(32f * view.getHeight() / (3 * view.getWidth())));
+          sampled[0] = bitmap.getPixel(16 - halfPage, 16);
+          sampled[1] = bitmap.getPixel(16 + halfPage, 16);
           bitmap.recycle();
         });
     if (sampled[0] != SpreadFixture.COLORS[left] || sampled[1] != SpreadFixture.COLORS[right])
@@ -734,7 +761,7 @@ public final class TabletBenchmark extends Instrumentation {
             .setData(uri)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     activity = (FixedActivity) startActivitySync(intent);
-    if ("endurance".equals(args.getString("mode"))) {
+    if ("endurance".equals(args.getString("mode")) || "gestures".equals(args.getString("mode"))) {
       // Automated page turns do not count as physical input for screen sleep.
       runOnMainSync(
           () -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));

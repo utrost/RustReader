@@ -96,7 +96,7 @@ The benchmark clock starts inside instrumentation just before the activity launc
 
 All 54 measured operations finished within two seconds. [Paired first-draw and final-resolution observations](lenovo-tablet-0.11.0.csv)
 
-Android Files opened the PDF, a production CBZ and a production RAR comic using local document URIs. The RAR source had a CBZ suffix, so its test copy used the CBR extension with the original archive bytes. The two sides of the PDF spread matched physical pages 20 and 21 (printed pages 38–41) against independent reference renders. The tester could read both body text and diagram labels at normal reading distance. In both comics the left and right images matched archive pages 2 and 3 in natural order. Reopening from Files after a force-stop reproduced the same reading-area pixels. The RAR comic had 22 pages, so the benchmark that requires page 23 used a second RAR comic. The PDF and CBZ gesture fixtures also passed wheel, Space, pinch, rotation, cover order and fitted reopen checks. In a follow-up build, Files opened both a RAR labeled CBZ and a ZIP labeled CBR directly. The mislabeled RAR showed the same pages 2–3 before and after a process restart as its correctly labeled copy. Book details matched the title and series in a production ZIP’s ComicInfo.xml under either suffix and the title in the repository’s RAR fixture. The persistent default-app choice was outside this check.
+Android Files opened the PDF, a production CBZ and a production RAR comic using local document URIs. The RAR source had a CBZ suffix, so its test copy used the CBR extension with the original archive bytes. The two sides of the PDF spread matched physical pages 20 and 21 (printed pages 38–41) against independent reference renders. The tester could read both body text and diagram labels at normal reading distance. In both comics the left and right images matched archive pages 2 and 3 in natural order. Reopening from Files after a force-stop reproduced the same reading-area pixels. The RAR comic had 22 pages, so the benchmark that requires page 23 used a second RAR comic. The PDF and CBZ gesture fixtures also passed wheel, Space, pinch, rotation, cover order and fitted reopen checks. In a follow-up build, Files opened both a RAR labeled CBZ and a ZIP labeled CBR directly. The mislabeled RAR showed the same pages 2–3 before and after a process restart as its correctly labeled copy. Book details matched the title and series in a production ZIP’s ComicInfo.xml under either suffix and the title in the repository’s RAR fixture. The gesture check also passed from landscape with the tablet’s orientation lock enabled and restored that lock after rotating the display. The persistent default-app choice was outside this check.
 
 ### Five largest PDFs and five largest ZIP comics
 
@@ -109,6 +109,19 @@ The signed 0.11.0 benchmark on the same Lenovo used five PDFs (191–608 MB) and
 | Enable spread 20–21 | 145 / 165 | 74 / 154 |
 | Turn to spread 22–23 | 272 / 300 | 127 / 298 |
 | Reopen saved spread | 381 / 454 | 204 / 383 |
+
+### Dense spreads after 0.11.0
+
+Two PDFs were chosen for their slowest first jumps in the earlier twelve-spread Android emulator run. On the Lenovo, 0.11.0 produced different final bitmap dimensions after a fresh process restart. For example, each page in spread A was 1007 × 1425 pixels after a jump and 1300 × 1840 after reopening. The development build measures the reading area before rendering. Its first visit and fresh-process reopen produced identical final bitmaps in all six paired trials. Sources were restaged between trials and Android's filesystem cache stayed enabled.
+
+| Spread | First jump, mean / max | Fresh reopen with measured viewport only, mean / max | Fresh reopen with larger disk entries, mean / max |
+|---|---:|---:|---:|
+| A, physical pages 44–45 | 13,988 / 14,067 ms | 14,056 / 14,141 ms | 165 / 175 ms |
+| B, physical pages 84–85 | 1,812 / 1,844 ms | 1,934 / 1,942 ms | 179 / 183 ms |
+
+Across the six trials, the cover took 240 ms on average (P95 and maximum 296 ms), the first jump 7,900 ms (P95 and maximum 14,067 ms), and a fresh reopen 172 ms (P95 and maximum 183 ms). P95 uses nearest rank. The first complete and final draws coincided. Three of six first visits exceeded two seconds, all on spread A. Both spreads missed the one-second first-visit mean target. All twelve cover opens and reopens met both targets. [Paired tablet observations](lenovo-dense-spreads.csv)
+
+A separate platform-renderer profile at 600 pixels per page width measured 140 ms to open page 44 and 4,190 ms to draw it. For page 85 those times were 1,252 ms and 257 ms. A direct diagnostic with the bundled PDFium library still took 6.45 s to draw page 44 at the final tablet resolution. First visits to these spreads remain tracked in [issue #15](https://github.com/utrost/RustReader/issues/15).
 
 ## Development build checks
 

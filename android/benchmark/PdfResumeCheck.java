@@ -67,7 +67,9 @@ final class PdfResumeCheck {
   }
 
   private static void verifyTabletDiskCache(Context context, File file) throws Exception {
-    File root = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "raster-test").toFile();
+    File root =
+        java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "raster-test")
+            .toFile();
     File folder = new File(root, "pdf-rasters-v1");
     try {
       FixedDocument.PageImage[] pages = read(context, file, 2944, 1425, 1, true);
@@ -76,14 +78,18 @@ final class PdfResumeCheck {
       check(folder.mkdir(), "Could not create fixture cache");
       // Seed all slots with sparse files to exercise total-budget eviction.
       for (int i = 0; i < 12; i++)
-        try (RandomAccessFile seed = new RandomAccessFile(new File(folder, Integer.toString(i)), "rw")) {
+        try (RandomAccessFile seed =
+            new RandomAccessFile(new File(folder, Integer.toString(i)), "rw")) {
           seed.setLength(8L << 20);
         }
       PdfRasterCache cache = new PdfRasterCache(root, "test-revision", 1, 3, 2944, 1425, 1, false);
       cache.store(pages);
       FixedDocument.PageImage[] restored = cache.load(2);
-      check(restored != null && restored[0].bitmap.sameAs(pages[0].bitmap)
-          && restored[1].bitmap.sameAs(pages[1].bitmap), "Tablet spread lost pixels on disk");
+      check(
+          restored != null
+              && restored[0].bitmap.sameAs(pages[0].bitmap)
+              && restored[1].bitmap.sameAs(pages[1].bitmap),
+          "Tablet spread lost pixels on disk");
       long total = 0;
       for (File entry : folder.listFiles()) total += entry.length();
       check(total <= (96L << 20), "Disk cache exceeded its total budget");
