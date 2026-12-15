@@ -1020,6 +1020,13 @@ impl App {
         self.theme = reader.style().theme;
         self.theme.apply(ctx);
         reader.restore = true;
+        if self.cloud.resume_book.as_ref().is_some_and(|(path,_)| path.canonicalize().ok().as_ref()==Some(&reader.path)) {
+            if let Some((_,version))=self.cloud.resume_book.take() {
+                if let Err(message)=reader.cloud_handoff(&self.cloud,ctx,&version) {
+                    reader.warning=message;
+                }
+            }
+        }
         self.reader = Some(reader);
         // Page-turn keys should reach the newly selected book after Ctrl+Tab.
         ctx.memory_mut(|memory| {

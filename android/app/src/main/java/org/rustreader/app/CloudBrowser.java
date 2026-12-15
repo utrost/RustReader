@@ -28,6 +28,13 @@ final class CloudBrowser {
   private final ArrayList<String> parents = new ArrayList<>();
   private String address, user, password;
   private String requestedLink;
+  private String resumeGeneration;
+  private Uri resumeUri;
+  String takeResume(Uri book) {
+    if (book==null || !book.equals(resumeUri)) return null;
+    resumeUri=null;
+    return resumeGeneration;
+  }
   private volatile int generation;
 
   CloudBrowser(Activity activity, Consumer<Uri> open) {
@@ -337,7 +344,10 @@ final class CloudBrowser {
     } else {
       String link = requestedLink;
       requestedLink = null;
-      promptLink(link, settings);
+      String version=Uri.parse(link).getFragment();
+      if (version!=null && version.matches("resume=[a-f0-9]{64}")) {
+        download(link.substring(0,link.indexOf('#')),true,settings,false,version.substring(7));
+      } else promptLink(link, settings);
     }
   }
 
@@ -790,6 +800,11 @@ final class CloudBrowser {
       boolean link,
       SharedPreferences.Editor connectedSettings,
       boolean catalogue) {
+    download(selection,link,connectedSettings,catalogue,null);
+  }
+
+  private void download(String selection, boolean link, SharedPreferences.Editor connectedSettings,
+      boolean catalogue,String version) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
@@ -891,6 +906,8 @@ final class CloudBrowser {
                     () -> {
                       if (active(token)) {
                         wait.dismiss();
+                        resumeGeneration=version;
+                        resumeUri=version==null?null:result;
                         open.accept(result);
                       }
                     });

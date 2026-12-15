@@ -289,6 +289,7 @@ public final class ReaderActivity extends Activity
                     status.setText(book == 0 ? "Open a book" : "Return to your EPUB");
                     startActivity(
                         new Intent(this, FixedActivity.class)
+                            .putExtra("libraryResume",cloud.takeResume(selected))
                             .setData(selected)
                             .addFlags(DocumentAccess.grantedFlags(this, selected)));
                   });
@@ -435,6 +436,11 @@ public final class ReaderActivity extends Activity
                   loading = false;
                   setReady(true);
                   page.show(result, destination, figure, direction, font);
+                  String resume=cloud.takeResume(uri);
+                  if (resume!=null) {
+                    prepareLibraryPlace(target,destination);
+                    libraryPlace.sync(cloud,true,resume);
+                  }
                   if (target == nextMatchChapter && matchEnd < 0) page.highlight(0, nextMatchEnd);
                   else page.highlight(destination, matchEnd);
                   if (!fragment.isEmpty() || restoringLink) page.focusPassage();

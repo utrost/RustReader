@@ -175,7 +175,13 @@ final class LibraryPlace {
         });
   }
 
-  void sync(CloudBrowser cloud, boolean pull) {
+  private static String label(JSONObject point) {
+    return point.has("page") ? "page "+point.optInt("page") : "section "+(1+point.optInt("section"))+" · "+point.optString("quote");
+  }
+
+  void sync(CloudBrowser cloud, boolean pull) { sync(cloud,pull,null); }
+
+  void sync(CloudBrowser cloud, boolean pull,String expected) {
     worker.execute(
         () -> {
           try {
@@ -221,6 +227,8 @@ final class LibraryPlace {
               throw new IOException("Unsupported Library passage protocol.");
             String next = reply.getString("generation");
             if (!next.matches("[a-f0-9]{64}")) throw new IOException("Invalid Library generation.");
+            if (expected!=null && !expected.equals(next))
+              throw new IOException("The published place changed. Pull the latest place to review it.");
             if (pull) {
               if (reply.getJSONArray("places").length() == 0)
                 throw new IOException("Publish a reading place in Library first.");
@@ -231,16 +239,30 @@ final class LibraryPlace {
               for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"})
                 if (!remote.getString(field).equals(edition.getString(field)))
                   throw new IOException("The paired file or revision differs.");
-              Runnable jump = reader.resolve(p.getJSONObject("point"));
+              JSONObject incoming=p.getJSONObject("point");
+              Runnable jump = reader.resolve(incoming);
+              JSONObject local=expected==null?incoming:reader.current();
+              String previous=prefs.getString("baseline:"+key,"");
+              boolean conflict=expected!=null && !local.toString().equals(previous)
+                  && !local.toString().equals(incoming.toString());
               activity.runOnUiThread(
                   () -> {
                     if (reader.active()) {
-                      jump.run();
-                      prefs.edit().putString(versionKey, next).apply();
+                      Runnable apply=()->{
+                        if (!reader.active()) return;
+                        jump.run();
+                        prefs.edit().putString(versionKey,next).putString("baseline:"+key,incoming.toString()).apply();
+                      };
+                      if (conflict) new android.app.AlertDialog.Builder(activity)
+                          .setTitle("Choose a reading place")
+                          .setMessage("Here: "+label(local)+"\nLibrary: "+label(incoming))
+                          .setNegativeButton("Stay here",null)
+                          .setPositiveButton("Use Library place",(d,w)->apply.run()).show();
+                      else apply.run();
                     }
                   });
             } else {
-              prefs.edit().putString(versionKey, next).apply();
+              prefs.edit().putString(versionKey,next).putString("baseline:"+key,new JSONObject(body).getJSONObject("passage").getJSONObject("point").toString()).apply();
               message("Published your reading place.");
             }
           } catch (Exception e) {
@@ -287,7 +309,7 @@ final class LibraryPlace {
               activity.runOnUiThread(
                   () -> {
                     if (!reader.active()) return;
-                    prefs.edit().putString(key, edition.toString()).apply();
+                    prefs.edit().putString(key,edition.toString()).putString("baseline:"+key,token.optJSONObject("point").toString()).apply();
                     jump.run();
                   });
             } else {

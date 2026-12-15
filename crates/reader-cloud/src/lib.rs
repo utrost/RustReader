@@ -76,6 +76,18 @@ fn server_root(address: &str) -> Result<Url> {
     Ok(root)
 }
 
+#[cfg(feature="fixture-ca")]
+impl Account {
+    /// Trust only the caller's disposable server certificate during installed integration tests.
+    pub fn with_fixture_certificate(mut self,der:&[u8])->Self {
+        use ureq::tls::{Certificate,RootCerts,TlsConfig};
+        self.agent=ureq::Agent::config_builder().allow_non_standard_methods(true).max_redirects(0)
+            .proxy(None).tls_config(TlsConfig::builder().root_certs(RootCerts::new_with_certs(
+                &[Certificate::from_der(der).to_owned()])).build()).build().into();
+        self
+    }
+}
+
 fn dav_agent() -> ureq::Agent {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let config = ureq::Agent::config_builder()
