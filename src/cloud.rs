@@ -317,6 +317,7 @@ enum Update {
     Cover(egui::ColorImage),
     Folder(Listing),
     Book(PathBuf),
+    LinkedBook(PathBuf, Arc<Account>),
     Uploaded(String, Option<Vec<Entry>>),
 }
 #[derive(Default)]
@@ -324,6 +325,9 @@ pub struct Browser {
     pub open: bool,
     link: String,
     handoff: bool,
+    resume_generation: Option<String>,
+    auto_open_link: bool,
+    pub resume_book: Option<(PathBuf,String)>,
     loaded: bool,
     syncing: bool,
     address_checked: bool,
@@ -341,6 +345,15 @@ pub struct Browser {
     progress: Arc<Progress>,
     transferring: bool,
 }
+fn split_handoff(link: &str) -> (&str, Option<&str>) {
+    if let Some((file,generation))=link.split_once("#resume=") {
+        if generation.len()==64 && generation.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return (file,Some(generation));
+        }
+    }
+    (link,None)
+}
+
 impl Browser {
     pub fn passage_account(&self)->Result<Arc<Account>> {
         self.folder.as_ref().map(|listing|listing.0.clone()).ok_or_else(||"Connect using Open from Nextcloud, then return to the book.".into())
@@ -352,14 +365,23 @@ impl Browser {
     }
 
     pub fn file_link(&mut self, link: String) {
+        self.progress.cancelled.store(true, Ordering::Relaxed);
+        self.job=None;
+        self.transferring=false;
         self.browse(false);
-        self.link = link;
+        let (file,generation) = split_handoff(&link);
+        self.link = file.to_owned();
+        self.resume_generation = generation.map(str::to_owned);
+        self.auto_open_link = self.resume_generation.is_some();
         self.handoff = true;
     }
 
     pub fn browse(&mut self, sync: bool) {
         self.open = true;
         self.handoff = false;
+        self.resume_generation=None;
+        self.auto_open_link=false;
+        self.resume_book=None;
         self.syncing = sync;
         self.catalogue.clear();
         self.publication = None;
@@ -407,7 +429,7 @@ impl Browser {
             let account = Arc::new(Account::new(&settings.address, &settings.user, &pass)?);
             let result = if let Some(link) = link {
                 let entry = account.resolve_link(&link)?;
-                Update::Book(download(&account, &settings, &entry, &progress)?)
+                Update::LinkedBook(download(&account, &settings, &entry, &progress)?,account)
             } else {
                 let root = account.root().to_owned();
                 let entries = account.list(&root)?;
@@ -437,7 +459,7 @@ impl Browser {
         let settings = self.settings.clone();
         self.start(ctx, true, move |progress| {
             let entry = account.resolve_link(&link)?;
-            download(&account, &settings, &entry, &progress).map(Update::Book)
+            Ok(Update::LinkedBook(download(&account, &settings, &entry, &progress)?,account))
         });
     }
 
@@ -536,6 +558,13 @@ impl Browser {
                 self.connect(ctx);
             }
         }
+        if std::mem::take(&mut self.auto_open_link) {
+            if let Some((account,_,_))=&self.folder {
+                self.open_connected_link(ctx,account.clone());
+            } else if self.settings.remember && self.settings.destination.is_dir() {
+                self.connect(ctx);
+            }
+        }
         if let Some(result) = self.job.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(r) => Some(r),
             Err(mpsc::TryRecvError::Disconnected) => Some(Err("Transfer stopped.".into())),
@@ -556,6 +585,13 @@ impl Browser {
                     if let (Some((_, _, current)), Some(updated)) = (&mut self.folder, entries) {
                         *current = updated;
                     }
+                }
+                Ok(Update::LinkedBook(path,account)) => {
+                    let root=account.root().to_owned();
+                    self.folder=Some((account,vec![root],Vec::new()));
+                    self.resume_book=self.resume_generation.take().map(|version|(path.clone(),version));
+                    self.open=false;
+                    return Some(path);
                 }
                 Ok(Update::Book(path)) => {
                     self.open = false;
@@ -823,6 +859,17 @@ impl Browser {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn handoff_only_accepts_a_full_generation() {
+        let version="0a".repeat(32);
+        let file="rustreader://cloud.example/nc/f/555";
+        let input=format!("{file}#resume={version}");
+        assert_eq!(split_handoff(&input),(file,Some(version.as_str())));
+        for invalid in [format!("{file}#resume=1"),format!("{file}#resume={version}&x=1")] {
+            assert_eq!(split_handoff(&invalid),(invalid.as_str(),None));
+        }
+    }
 
     #[test]
     fn external_link_is_checked_before_browsing_the_account() {

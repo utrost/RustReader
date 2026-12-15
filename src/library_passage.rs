@@ -19,7 +19,7 @@ struct Edition {
     binding: String,
     bytes: u64,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Point {
     Page {
@@ -30,6 +30,11 @@ enum Point {
         resource: String,
         quote: String,
     },
+}
+impl Point {
+    fn label(&self) -> String {
+        match self { Self::Page{page}=>format!("page {page}"), Self::Epub{section,quote,..}=>format!("section {} · {quote}",section+1) }
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Passage {
@@ -291,12 +296,20 @@ impl Reader {
         })
     }
 
+    pub(super) fn cloud_handoff(&mut self, cloud:&super::cloud::Browser, ctx:&egui::Context, version:&str) -> Result<()> {
+        self.sync_place(true,cloud,ctx,Some(version.to_owned()))
+    }
+
     pub(super) fn cloud_place(
         &mut self,
         pull: bool,
         cloud: &super::cloud::Browser,
         ctx: &egui::Context,
     ) -> Result<()> {
+        self.sync_place(pull,cloud,ctx,None)
+    }
+
+    fn sync_place(&mut self,pull:bool,cloud:&super::cloud::Browser,ctx:&egui::Context,expected:Option<String>) -> Result<()> {
         if self.exchange_job.is_some() {
             return Err("A reading-place operation is already running.".into());
         }
@@ -306,6 +319,8 @@ impl Reader {
         let unsent = self.statefile.with_extension("library-unsent.json");
         let account = cloud.passage_account();
         let target = edition.clone();
+        let baseline = self.statefile.with_extension("library-last-point.json");
+        let local = self.portable_point();
         let publish = if pull {
             None
         } else {
@@ -347,6 +362,9 @@ impl Reader {
                 .as_str()
                 .filter(|s| digest(s))
                 .ok_or("Missing Library generation.")?;
+            if expected.as_ref().is_some_and(|v| v!=generation) {
+                return Err("The published place changed. Pull the latest place to review it.".into());
+            }
             let imported = if pull {
                 let value = reply["places"]
                     .as_array()
@@ -357,8 +375,19 @@ impl Reader {
                 if p.protocol != "library-passage" || p.version != 1 || p.edition != target {
                     return Err("The paired Library file or revision differs.".into());
                 }
+                if expected.is_some() {
+                    let old=read::<Point>(&baseline).ok();
+                    {
+                        let local=local.as_ref().map_err(|_| "Cannot compare the current local passage. Use Pull synced place to choose explicitly.")?;
+                        if local!=&p.point && old.as_ref()!=Some(local) {
+                            write(&unsent,&Passage{protocol:"library-passage".into(),version:1,edition:target.clone(),point:local.clone()})?;
+                            return Err(format!("Both devices moved. Here: {}. Library: {}. Pull synced place to use Library, or keep reading here.",local.label(),p.point.label()));
+                        }
+                    }
+                }
                 Some(p)
             } else {
+                if let Some(sent)=&publish { write(&baseline,&sent.point)?; }
                 None
             };
             Ok(Outcome {
@@ -479,6 +508,7 @@ impl Reader {
                     &self.statefile.with_extension("library-edition.json"),
                     &p.edition,
                 )?;
+                write(&self.statefile.with_extension("library-last-point.json"),&p.point)?;
                 self.jump(&place, Vec::new(), ctx);
                 "Opened the verified Library passage."
             } else if synced {
@@ -536,6 +566,50 @@ mod tests {
         let point = book.portable_point().unwrap();
         write(Path::new(&output), &Passage { point, ..token }).unwrap();
     }
+    #[test]
+    #[ignore = "requires a generated owned book and a registered temporary Library device"]
+    fn handoff_round_trip() {
+        let env=|name| std::env::var(name).unwrap();
+        let server=env("RR_TEST_DAV_SERVER");
+        let user=env("RR_TEST_DAV_USER");
+        let dav=format!("{server}/remote.php/dav/files/{user}/");
+        let account=reader_cloud::Account::new(&dav,&user,&env("RR_TEST_DAV_PASSWORD")).unwrap()
+            .with_fixture_certificate(&std::fs::read(env("RR_TEST_DAV_CERT")).unwrap());
+        let version=env("RR_TEST_GENERATION");
+        let token:Passage=read(Path::new(&env("RR_TEST_PASSAGE"))).unwrap();
+        let native=format!("rustreader://{}/f/{}#resume={}",server.trim_start_matches("https://"),token.edition.file,version);
+        let entry=account.resolve_link(native.split('#').next().unwrap()).unwrap();
+        assert_eq!(entry.file_id.map(|n|n.to_string()),Some(token.edition.file.clone()));
+        let mut cloud=super::super::cloud::Browser::connected_fixture(account);
+        cloud.file_link(native);
+        let mut book=Reader::open(Path::new(&env("RR_TEST_BOOK_FILE"))).unwrap();
+        let temp=tempfile::tempdir().unwrap();
+        book.statefile=temp.path().join("position.json");
+        write(&book.statefile.with_extension("library-edition.json"),&token.edition).unwrap();
+        let original=book.portable_point().unwrap();
+        write(&book.statefile.with_extension("library-last-point.json"),&original).unwrap();
+        let ctx=egui::Context::default();
+        let wait=|r:&mut Reader| {
+            let start=std::time::Instant::now();
+            while r.exchange_job.is_some() {
+                r.poll_exchange(&ctx);
+                assert!(start.elapsed().as_secs()<40);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        book.cloud_handoff(&cloud,&ctx,&"f".repeat(64)).unwrap();
+        wait(&mut book);
+        assert!(book.warning.contains("published place changed"),"{}",book.warning);
+        book.cloud_handoff(&cloud,&ctx,&version).unwrap();
+        wait(&mut book);
+        assert!(book.warning.contains("Opened the verified Library passage"),"{}",book.warning);
+        let earlier=book.portable_place(&original).unwrap();
+        book.jump(&earlier,Vec::new(),&ctx);
+        book.cloud_place(false,&cloud,&ctx).unwrap();
+        wait(&mut book);
+        assert!(book.warning.contains("published"),"{}",book.warning);
+    }
+
     #[test]
     #[ignore = "requires a disposable cross-device OPDS and passage fixture"]
     fn device_catalogue_and_passage() {

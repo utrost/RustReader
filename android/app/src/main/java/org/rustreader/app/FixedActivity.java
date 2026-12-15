@@ -514,6 +514,12 @@ public final class FixedActivity extends Activity
       layoutFraction = null;
     }
     ready = true;
+    String resume=getIntent().getStringExtra("libraryResume");
+    if (resume!=null) {
+      getIntent().removeExtra("libraryResume");
+      prepareLibraryPlace();
+      libraryPlace.sync(cloud,true,resume);
+    }
     if (focusPage >= first && focusPage < last) {
       view.focusPage(focusPage, linkPoint);
       linkPoint = null;
