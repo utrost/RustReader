@@ -1,4 +1,4 @@
-use crate::pdf_navigation::task;
+use crate::{metadata_text, pdf_navigation::task};
 use eframe::egui;
 use reader_core::{
     editing::{self, Credit, FilenameOrder, Metadata, Term, LABELS},
@@ -162,7 +162,7 @@ fn write_copy(
 fn review_value(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(label);
     ui.add(
-        egui::Label::new(egui::RichText::new(value).strong())
+        egui::Label::new(egui::RichText::new(metadata_text::display(value)).strong())
             .wrap()
             .selectable(true),
     );
@@ -190,8 +190,10 @@ fn credit_rows(ui: &mut egui::Ui, credits: &mut Vec<Credit>, saved: usize, label
                 } else {
                     ui.available_width()
                 };
-                ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(width.max(80.0)))
-                    .labelled_by(caption.id);
+                metadata_text::singleline(ui, &mut p.name, |field| {
+                    field.desired_width(width.max(80.0))
+                })
+                .labelled_by(caption.id);
                 if i >= saved && ui.button("Remove").clicked() {
                     remove = Some(i);
                 }
@@ -235,13 +237,10 @@ fn terms(ui: &mut egui::Ui, list: &mut Vec<Term>, label: &str, singular: &str) {
                     ui.horizontal(|ui| {
                         let caption = ui.label(format!("{singular} {}", i + 1));
                         let width = (ui.available_width() - 70.).max(60.);
-                        let input = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut term.value)
-                                    .id_salt("value")
-                                    .desired_width(width),
-                            )
-                            .labelled_by(caption.id);
+                        let input = metadata_text::singleline(ui, &mut term.value, |field| {
+                            field.id_salt("value").desired_width(width)
+                        })
+                        .labelled_by(caption.id);
                         focus = Some(input.id);
                         if ui
                             .button("Remove")
@@ -412,7 +411,7 @@ impl Editor {
             let modal = egui::Modal::new("review metadata changes".into()).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() * 0.76).min(620.));
                 ui.heading("Review metadata changes");
-                ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+                ui.label(metadata_text::display(&path.file_name().unwrap_or_default().to_string_lossy()));
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height((ctx.screen_rect().height() - 150.).max(80.))
@@ -460,7 +459,7 @@ impl Editor {
         let modal = egui::Modal::new("metadata editor".into()).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() * 0.76).min(520.));
             ui.heading("Edit book metadata");
-            ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+            ui.label(metadata_text::display(&path.file_name().unwrap_or_default().to_string_lossy()));
             ui.separator();
             ui.add_enabled_ui(self.saving.is_none(), |ui| {
                 egui::ScrollArea::vertical()
@@ -479,15 +478,18 @@ impl Editor {
                                     let locked = i == editing::ISBN && draft.isbn_locked;
                                     let caption =
                                         ui.label(if locked { "ISBN (package ID)" } else { *label });
-                                    let mut field = egui::TextEdit::singleline(value)
-                                        .desired_width(ui.available_width());
-                                    if i == editing::YEAR {
-                                        field = field.hint_text("YYYY, YYYY-MM or YYYY-MM-DD");
-                                    }
-                                    if locked {
-                                        field = field.interactive(false);
-                                    }
-                                    ui.add(field).labelled_by(caption.id);
+                                    let width = ui.available_width();
+                                    metadata_text::singleline(ui, value, |field| {
+                                        let mut field = field.desired_width(width);
+                                        if i == editing::YEAR {
+                                            field = field.hint_text("YYYY, YYYY-MM or YYYY-MM-DD");
+                                        }
+                                        if locked {
+                                            field = field.interactive(false);
+                                        }
+                                        field
+                                    })
+                                    .labelled_by(caption.id);
                                     ui.end_row();
                                 }
                             });
@@ -540,7 +542,7 @@ impl Editor {
                             self.message = "Filename copied".into();
                         }
                     });
-                    ui.label(name);
+                    ui.label(metadata_text::display(name));
                     occupied = DestinationCheck::show(
                         &mut self.destination,
                         ui,
