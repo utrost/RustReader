@@ -22,6 +22,7 @@ mod macos;
 mod marks_panel;
 mod metadata_editor;
 mod metadata_report;
+mod metadata_text;
 mod ocr_engine;
 mod options;
 mod page_actions;
@@ -2051,12 +2052,11 @@ impl eframe::App for App {
                     ui.separator();
                     let fields = r.doc.fields();
                     if fields.len() > 6 {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.details_filter)
-                                .hint_text("Filter fields"),
-                        );
+                        metadata_text::singleline(ui, &mut self.details_filter, |field| {
+                            field.hint_text("Filter fields")
+                        });
                     }
-                    let query = self.details_filter.trim().to_lowercase();
+                    let query = metadata_text::display(self.details_filter.trim()).to_lowercase();
                     let matches = |key: &str, value: &str| {
                         query.is_empty()
                             || key.to_lowercase().contains(&query)
@@ -2066,7 +2066,9 @@ impl eframe::App for App {
                         crate::keyboard::scroll_region(ui, "Scroll book details");
                         let mut found = false;
                         for (k, v) in fields {
-                            if !matches(k, v) {
+                            let k = metadata_text::display(k);
+                            let v = metadata_text::display(v);
+                            if !matches(&k, &v) {
                                 continue;
                             }
                             found = true;
@@ -2074,7 +2076,8 @@ impl eframe::App for App {
                             ui.label(v);
                             ui.add_space(8.)
                         }
-                        let file = r.path.display().to_string();
+                        let path = r.path.to_string_lossy();
+                        let file = metadata_text::display(&path);
                         if matches("File", &file) {
                             ui.label(egui::RichText::new("File").small().strong());
                             ui.label(file);

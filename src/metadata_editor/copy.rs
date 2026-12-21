@@ -61,9 +61,10 @@ impl CopyDestination {
             ui.set_width((ctx.screen_rect().width() * 0.76).min(510.));
             ui.heading("Save edited copy");
             let caption = ui.label("Filename");
-            let input = ui
-                .add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY))
-                .labelled_by(caption.id);
+            let input = crate::metadata_text::singleline(ui, &mut self.name, |field| {
+                field.desired_width(f32::INFINITY)
+            })
+            .labelled_by(caption.id);
             if self.focus {
                 input.request_focus();
                 self.focus = false;

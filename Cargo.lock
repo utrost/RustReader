@@ -3387,6 +3387,7 @@ dependencies = [
  "directories",
  "eframe",
  "find-msvc-tools",
+ "icu_normalizer",
  "image",
  "keyring",
  "percent-encoding",

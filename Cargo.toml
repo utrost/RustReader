@@ -14,6 +14,7 @@ keyring = {version = "3", features = ["apple-native","windows-native","sync-secr
 reader-pdf = {path = "crates/reader-pdf"}
 image = { version = "0.25", default-features = false, features = ["png","pnm","jpeg","webp","gif","bmp"] }
 directories = "6"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
