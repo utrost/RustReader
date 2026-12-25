@@ -29,7 +29,6 @@ final class SpreadView extends View {
   private FixedDocument.PageImage[] pages = {};
   private boolean finalRaster;
   private long readableDrawNanos, finalDrawNanos;
-
   private float zoom = 1, scrollX, scrollY, width, height;
   private boolean pinching, dragging, fitPage, reported;
   private float touchZoom;
@@ -95,8 +94,8 @@ final class SpreadView extends View {
     int i = end ? line.length - 4 : 0;
     float x = end ? line[i + 2] : line[i];
     return new float[] {
-      pageRect.left + x * pageRect.width(),
-      pageRect.top + line[i + 3] * pageRect.height(),
+      PageGeometry.screen(x, pageRect.left, pageRect.width()),
+      PageGeometry.screen(line[i + 3], pageRect.top, pageRect.height()),
       pageRect.top + (line[i + 1] + line[i + 3]) * .5f * pageRect.height(),
       first + index
     };
@@ -434,11 +433,7 @@ final class SpreadView extends View {
   }
 
   private void fullBounds(int index, RectF rect) {
-    float[] b = pages[index].crop;
-    if (b == null) return;
-    float w = rect.width() / (b[2] - b[0]), h = rect.height() / (b[3] - b[1]);
-    float l = rect.left - b[0] * w, t = rect.top - b[1] * h;
-    rect.set(l, t, l + w, t + h);
+    PageGeometry.fullBounds(rect, pages[index].crop);
   }
 
   void show(
@@ -548,9 +543,7 @@ final class SpreadView extends View {
       if (w > 0 && h > 0 && (index == first + i || (index < 0 && inside))) {
         selectedPage = first + i;
 
-        return new float[] {
-          Math.max(0, Math.min(1, (x - l) / w)), Math.max(0, Math.min(1, (y - top) / h))
-        };
+        return new float[] {PageGeometry.normalized(x, l, w), PageGeometry.normalized(y, top, h)};
       }
     }
     return null;

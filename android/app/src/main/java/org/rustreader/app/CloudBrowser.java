@@ -18,7 +18,7 @@ import org.json.*;
 
 final class CloudBrowser {
   static final int TREE = 8723;
-  static final int EDITED_BOOK = 8724;
+  static final int EDITED_BOOK = 8725;
   private boolean syncing;
   private JSONObject pendingEntry;
   private static final String KEY = "RustReader.Nextcloud";
@@ -30,11 +30,13 @@ final class CloudBrowser {
   private String requestedLink;
   private String resumeGeneration;
   private Uri resumeUri;
+
   String takeResume(Uri book) {
-    if (book==null || !book.equals(resumeUri)) return null;
-    resumeUri=null;
+    if (book == null || !book.equals(resumeUri)) return null;
+    resumeUri = null;
     return resumeGeneration;
   }
+
   private volatile int generation;
 
   CloudBrowser(Activity activity, Consumer<Uri> open) {
@@ -344,9 +346,9 @@ final class CloudBrowser {
     } else {
       String link = requestedLink;
       requestedLink = null;
-      String version=Uri.parse(link).getFragment();
-      if (version!=null && version.matches("resume=[a-f0-9]{64}")) {
-        download(link.substring(0,link.indexOf('#')),true,settings,false,version.substring(7));
+      String version = Uri.parse(link).getFragment();
+      if (version != null && version.matches("resume=[a-f0-9]{64}")) {
+        download(link.substring(0, link.indexOf('#')), true, settings, false, version.substring(7));
       } else promptLink(link, settings);
     }
   }
@@ -698,55 +700,33 @@ final class CloudBrowser {
                   hash = digest(input, token, out);
                 }
                 if (snapshot.length() == 0) throw new IOException("The selected file is empty.");
-                String message = "The local and downloaded copies already match.";
-                JSONObject remote =
-                    new JSONObject(
-                        Native.cloudBook(server, login, secret, entry.toString(), false));
-                if (!previous.getString("etag").equals(remote.getString("etag")))
-                  throw new IOException(
-                      "The remote book changed. Download and review it before syncing.");
-                String currentKey = key;
-                String completed = "";
-                try {
-                  previous.put("source", local.toString());
-                  if (!hash.equals(previous.getString("digest"))) {
-                    String tag =
-                        Native.cloudUpload(
-                            server,
-                            login,
-                            secret,
-                            remote.getString("href"),
-                            previous.getString("etag"),
-                            snapshot.getAbsolutePath());
-                    completed = "Edits uploaded under the original name. ";
-                    remote.put("etag", tag);
-                    previous.put("etag", tag).put("digest", hash);
-                    saveRecord(key, previous, null);
-                    String next =
-                        Native.cloudRevision(server, login, secret, remote.toString(), hash);
-                    previous.put("etag", next);
-                    remote.put("etag", next);
-                    saveRecord(key, previous, null);
-                    message = "Uploaded " + remote.getString("name") + " to Nextcloud.";
-                  }
-                  if (newName != null) {
-                    remote =
-                        new JSONObject(
-                            Native.cloudRename(server, login, secret, remote.toString(), newName));
-                    completed = "Renamed to " + newName + " on Nextcloud. ";
-                    currentKey = copyKey(remote);
-                    previous.put("etag", remote.getString("etag"));
-                    saveRecord(currentKey, previous, key);
-                    previous.put(
-                        "etag",
-                        Native.cloudRevision(server, login, secret, remote.toString(), hash));
-                    message = "Uploaded as " + newName + " on Nextcloud.";
-                  }
-                  saveRecord(currentKey, previous, null);
-                } catch (Exception failure) {
-                  throw new IOException(completed + failure.getMessage(), failure);
-                }
-                String result = message;
+                String originalHash = previous.getString("digest");
+                previous.put("source", local.toString());
+                String result =
+                    Native.syncEditedBook(
+                        server,
+                        login,
+                        secret,
+                        entry.toString(),
+                        previous.getString("etag"),
+                        snapshot.getAbsolutePath(),
+                        originalHash,
+                        hash,
+                        newName == null ? "" : newName,
+                        json -> {
+                          try {
+                            JSONObject remote = new JSONObject(json);
+                            String next =
+                                entry.getString("href").equals(remote.getString("href"))
+                                    ? key
+                                    : copyKey(remote);
+                            previous.put("etag", remote.getString("etag")).put("digest", hash);
+                            saveRecord(next, previous, key);
+                            return null;
+                          } catch (Exception failure) {
+                            return failure.toString();
+                          }
+                        });
                 activity.runOnUiThread(
                     () -> {
                       if (active(token)) {
@@ -800,11 +780,15 @@ final class CloudBrowser {
       boolean link,
       SharedPreferences.Editor connectedSettings,
       boolean catalogue) {
-    download(selection,link,connectedSettings,catalogue,null);
+    download(selection, link, connectedSettings, catalogue, null);
   }
 
-  private void download(String selection, boolean link, SharedPreferences.Editor connectedSettings,
-      boolean catalogue,String version) {
+  private void download(
+      String selection,
+      boolean link,
+      SharedPreferences.Editor connectedSettings,
+      boolean catalogue,
+      String version) {
     int token = ++generation;
     ProgressDialog wait = progress("Preparing download…");
     final String server = address, login = user, secret = password;
@@ -906,8 +890,8 @@ final class CloudBrowser {
                     () -> {
                       if (active(token)) {
                         wait.dismiss();
-                        resumeGeneration=version;
-                        resumeUri=version==null?null:result;
+                        resumeGeneration = version;
+                        resumeUri = version == null ? null : result;
                         open.accept(result);
                       }
                     });

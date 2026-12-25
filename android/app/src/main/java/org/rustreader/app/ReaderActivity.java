@@ -43,6 +43,7 @@ public final class ReaderActivity extends Activity
   private final java.util.ArrayDeque<int[]> history = new java.util.ArrayDeque<>();
   private final ArrayList<Button> controls = new ArrayList<>();
 
+  private final BookActions bookActions = new BookActions();
   private LibraryPlace libraryPlace;
   private CloudBrowser cloud;
   private Dictionary dictionary;
@@ -194,28 +195,7 @@ public final class ReaderActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
-    if (request == LibraryPlace.IMPORT || request == LibraryPlace.EXPORT) {
-      if (libraryPlace != null && result == RESULT_OK && data != null)
-        libraryPlace.finish(request == LibraryPlace.IMPORT, data.getData());
-      libraryPlace = null;
-      return;
-    }
-    if (request == Dictionary.PICK) {
-      if (result == RESULT_OK) dictionary.picked(data);
-      return;
-    }
-    if (request == CloudBrowser.EDITED_BOOK) {
-      cloud.editedBook(result == RESULT_OK ? data : null);
-      return;
-    }
-    if (request == CloudBrowser.TREE) {
-      if (result == RESULT_OK) cloud.destination(data);
-      return;
-    }
-    if (request == FileExport.REQUEST) {
-      export.finish(result == RESULT_OK && data != null ? data.getData() : null, uri);
-      return;
-    }
+    if (bookActions.finish(request, result, data, uri, dictionary, cloud, export)) return;
     if (request == 1 && result == RESULT_OK && data != null && data.getData() != null)
       open(data.getData());
   }
@@ -289,7 +269,7 @@ public final class ReaderActivity extends Activity
                     status.setText(book == 0 ? "Open a book" : "Return to your EPUB");
                     startActivity(
                         new Intent(this, FixedActivity.class)
-                            .putExtra("libraryResume",cloud.takeResume(selected))
+                            .putExtra("libraryResume", cloud.takeResume(selected))
                             .setData(selected)
                             .addFlags(DocumentAccess.grantedFlags(this, selected)));
                   });
@@ -436,10 +416,10 @@ public final class ReaderActivity extends Activity
                   loading = false;
                   setReady(true);
                   page.show(result, destination, figure, direction, font);
-                  String resume=cloud.takeResume(uri);
-                  if (resume!=null) {
-                    prepareLibraryPlace(target,destination);
-                    libraryPlace.sync(cloud,true,resume);
+                  String resume = cloud.takeResume(uri);
+                  if (resume != null) {
+                    prepareLibraryPlace(target, destination);
+                    libraryPlace.sync(cloud, true, resume);
                   }
                   if (target == nextMatchChapter && matchEnd < 0) page.highlight(0, nextMatchEnd);
                   else page.highlight(destination, matchEnd);
@@ -892,16 +872,6 @@ public final class ReaderActivity extends Activity
     loadNarrated(chapter, offset);
   }
 
-  private void libraryPlace(boolean loadPlace) {
-    libraryPlace(loadPlace, false);
-  }
-
-  private void libraryPlace(boolean loadPlace, boolean sync) {
-    prepareLibraryPlace();
-    if (sync) libraryPlace.sync(cloud, loadPlace);
-    else libraryPlace.pick(loadPlace);
-  }
-
   private void prepareLibraryPlace() {
     prepareLibraryPlace(chapter, page.anchor());
   }
@@ -938,7 +908,7 @@ public final class ReaderActivity extends Activity
                     .put("kind", "epub")
                     .put("section", here)
                     .put("resource", LibraryPlace.resource(spine.getJSONArray(here).getString(0)))
-                    .put("quote", LibraryPlace.quote(text, offset));
+                    .put("quote", Native.passageQuote(text, offset));
               }
 
               public Runnable resolve(JSONObject p) throws Exception {
@@ -950,7 +920,7 @@ public final class ReaderActivity extends Activity
                         .equals(p.getString("resource")))
                   throw new IOException("Chapter identity differs.");
                 int anchor =
-                    LibraryPlace.locate(Native.chapter(handle, chapter), p.getString("quote"));
+                    Native.passageOffset(Native.chapter(handle, chapter), p.getString("quote"));
                 return () -> {
                   remember();
                   load(chapter, anchor);
@@ -975,19 +945,15 @@ public final class ReaderActivity extends Activity
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
     if (book != 0 && !loading) {
-      items.put("Forget Library pairing…", () -> LibraryPlace.forget(this, identity));
-      if (getSharedPreferences("library-place-v1", 0).contains("unsent:" + identity)) {
-        items.put(
-            "Restore last unsent place",
-            () -> {
-              prepareLibraryPlace();
-              libraryPlace.restoreUnsent();
-            });
-      }
-      items.put("Pull synced Library place", () -> libraryPlace(true, true));
-      items.put("Publish current Library place", () -> libraryPlace(false, true));
-      items.put("Import Library reading place…", () -> libraryPlace(true));
-      items.put("Export Library reading place…", () -> libraryPlace(false));
+      bookActions.libraryMenu(
+          items,
+          this,
+          identity,
+          () -> {
+            prepareLibraryPlace();
+            return libraryPlace;
+          },
+          cloud);
     }
     toolbar.showMore(items);
   }
