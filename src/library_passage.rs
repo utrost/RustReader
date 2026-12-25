@@ -1,54 +1,19 @@
 //! Explicit Library passage exchange. Book bytes never leave the device.
 use super::{Document, Place, Reader};
 use eframe::egui;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
     mpsc, Arc,
 };
 type Result<T> = std::result::Result<T, String>;
-#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
-struct Edition {
-    file: String,
-    revision: String,
-    sha256: String,
-    binding: String,
-    bytes: u64,
-}
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum Point {
-    Page {
-        page: usize,
-    },
-    Epub {
-        section: usize,
-        resource: String,
-        quote: String,
-    },
-}
-impl Point {
-    fn label(&self) -> String {
-        match self { Self::Page{page}=>format!("page {page}"), Self::Epub{section,quote,..}=>format!("section {} · {quote}",section+1) }
-    }
-}
-#[derive(Serialize, Deserialize)]
-struct Passage {
-    protocol: String,
-    version: u8,
-    edition: Edition,
-    point: Point,
-}
-
-fn digest(v: &str) -> bool {
-    v.len() == 64
-        && v.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+use reader_core::passage::{
+    conflict, digest, excerpt_at, offset_of, resource, Edition, Passage, Point,
+};
 fn read<T: serde::de::DeserializeOwned>(p: &Path) -> Result<T> {
     let mut buffer = Vec::new();
     File::open(p)
@@ -66,82 +31,82 @@ fn write<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     f.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
-fn clean(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn offset_of(text: &str, quote: &str) -> Result<usize> {
-    if quote.is_empty() || quote.chars().count() > 96 || clean(quote) != quote {
-        return Err("Unsupported excerpt.".into());
-    }
-    // Normalize whitespace and retain byte offsets in the original UTF-8 string.
-    let mut normalized = String::new();
-    let mut offsets = Vec::new();
-    let mut space = false;
-    for (i, c) in text.char_indices() {
-        if c.is_whitespace() {
-            if !space {
-                normalized.push(' ');
-                offsets.push(i)
-            }
-            space = true;
-        } else {
-            space = false;
-            normalized.push(c);
-            offsets.extend(std::iter::repeat_n(i, c.len_utf8()));
-        }
-    }
-    let i = normalized
-        .find(quote)
-        .ok_or("Passage absent in this edition.")?;
-    let after = i + normalized[i..].chars().next().unwrap().len_utf8();
-    if normalized[after..].contains(quote) {
-        return Err("This passage occurs more than once.".into());
-    }
-    Ok(offsets[i])
-}
-fn resource(path: &str) -> String {
-    format!("{:x}", Sha256::digest(path.as_bytes()))
-}
-fn excerpt_at(chapter: &str, offset: usize) -> Result<String> {
-    let text = chapter.get(offset..).ok_or("Invalid text offset")?;
-    let snippet: String = text.chars().take(512).collect();
-    let line = clean(snippet.trim_start().lines().next().unwrap_or(""))
-        .chars()
-        .take(96)
-        .collect::<String>()
-        .trim_end()
-        .to_owned();
-    let quote = if offset_of(chapter, &line).is_ok() {
-        line
-    } else {
-        clean(&snippet)
-            .chars()
-            .take(96)
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
-    };
-    offset_of(chapter, &quote)?;
-    Ok(quote)
+enum Outcome {
+    Note(super::linked_note::Dialog),
+    Restore(Point),
+    Import(Passage),
+    Pull(Passage, String),
+    Published,
+    Exported,
 }
 
-struct Outcome {
-    note: Option<super::linked_note::Dialog>,
-    imported: Option<Passage>,
-    cursor: Option<(std::path::PathBuf, (String, String))>,
+pub(super) fn forget_pairing(state: &Path) -> Result<()> {
+    let _lock = crate::file_state::lock(state).map_err(|e| e.to_string())?;
+    for suffix in [
+        "library-edition.json",
+        "library-sync.json",
+        "library-unsent.json",
+        "library-last-point.json",
+    ] {
+        match std::fs::remove_file(state.with_extension(suffix)) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
 }
 
 pub(super) struct Job {
     rx: mpsc::Receiver<Result<Outcome>>,
-    cancel: Arc<AtomicBool>,
+    phase: Arc<AtomicU8>,
+}
+const VERIFYING: u8 = 0;
+const STARTED: u8 = 1;
+const CANCELLED: u8 = 2;
+
+impl Job {
+    fn cancel_verification(&self) -> bool {
+        self.phase
+            .compare_exchange(VERIFYING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed)
+        self.cancel_verification();
     }
 }
 
+fn acknowledge_publish(
+    state: &Path,
+    target: &Edition,
+    point: &Point,
+    generation: &str,
+) -> Result<()> {
+    let _lock = crate::file_state::lock(state).map_err(|e| e.to_string())?;
+    if read::<Edition>(&state.with_extension("library-edition.json"))
+        .ok()
+        .as_ref()
+        == Some(target)
+    {
+        write(&state.with_extension("library-last-point.json"), point)?;
+        write(
+            &state.with_extension("library-sync.json"),
+            &(&target.binding, generation),
+        )?;
+    }
+    Ok(())
+}
+
 impl Reader {
+    #[cfg(test)]
+    fn exchange_message(&self) -> &str {
+        match &self.library_status {
+            Some(Ok(message) | Err(message)) => message,
+            None => "",
+        }
+    }
     fn portable_point(&self) -> Result<Point> {
         match self.place() {
             Place::Page(n) => Ok(Point::Page { page: n + 1 }),
@@ -206,8 +171,8 @@ impl Reader {
         {
             return Err("The open book has changed. Reopen it first.".into());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
+        let phase = Arc::new(AtomicU8::new(VERIFYING));
+        let stop = phase.clone();
         let (tx, rx) = mpsc::channel();
         let context = ctx.clone();
         std::thread::spawn(move || {
@@ -217,7 +182,7 @@ impl Reader {
                     return Err("The local file has a different size.".into());
                 }
                 let (size, digest) = reader_cloud::transfer(&mut file, &mut io::sink(), |_| {
-                    !stop.load(Ordering::Relaxed)
+                    stop.load(Ordering::Acquire) == VERIFYING
                 })?;
                 if size != meta.len()
                     || digest != expected.sha256
@@ -225,7 +190,10 @@ impl Reader {
                 {
                     return Err("The local file differs from the Library edition.".into());
                 }
-                if stop.load(Ordering::Relaxed) {
+                if stop
+                    .compare_exchange(VERIFYING, STARTED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
                     return Err("Cancelled.".into());
                 }
                 action()
@@ -233,8 +201,8 @@ impl Reader {
             let _ = tx.send(check());
             context.request_repaint();
         });
-        self.exchange_job = Some(Job { rx, cancel });
-        self.warning = "Verifying the selected edition…".into();
+        self.exchange_job = Some(Job { rx, phase });
+        self.library_status = Some(Ok("Verifying the selected edition…".into()));
         Ok(())
     }
 
@@ -288,16 +256,17 @@ impl Reader {
                 serde_json::to_value(&passage).map_err(|e| e.to_string())?,
                 mark.quote,
             )?;
-            Ok(Outcome {
-                note: Some(note),
-                imported: None,
-                cursor: None,
-            })
+            Ok(Outcome::Note(note))
         })
     }
 
-    pub(super) fn cloud_handoff(&mut self, cloud:&super::cloud::Browser, ctx:&egui::Context, version:&str) -> Result<()> {
-        self.sync_place(true,cloud,ctx,Some(version.to_owned()))
+    pub(super) fn cloud_handoff(
+        &mut self,
+        cloud: &super::cloud::Browser,
+        ctx: &egui::Context,
+        version: &str,
+    ) -> Result<()> {
+        self.sync_place(true, cloud, ctx, Some(version.to_owned()))
     }
 
     pub(super) fn cloud_place(
@@ -306,10 +275,16 @@ impl Reader {
         cloud: &super::cloud::Browser,
         ctx: &egui::Context,
     ) -> Result<()> {
-        self.sync_place(pull,cloud,ctx,None)
+        self.sync_place(pull, cloud, ctx, None)
     }
 
-    fn sync_place(&mut self,pull:bool,cloud:&super::cloud::Browser,ctx:&egui::Context,expected:Option<String>) -> Result<()> {
+    fn sync_place(
+        &mut self,
+        pull: bool,
+        cloud: &super::cloud::Browser,
+        ctx: &egui::Context,
+        expected: Option<String>,
+    ) -> Result<()> {
         if self.exchange_job.is_some() {
             return Err("A reading-place operation is already running.".into());
         }
@@ -320,7 +295,11 @@ impl Reader {
         let account = cloud.passage_account();
         let target = edition.clone();
         let baseline = self.statefile.with_extension("library-last-point.json");
-        let local = self.portable_point();
+        let local = expected
+            .as_ref()
+            .map(|_| self.portable_point())
+            .transpose()?;
+        let state = self.statefile.clone();
         let publish = if pull {
             None
         } else {
@@ -365,7 +344,7 @@ impl Reader {
             if expected.as_ref().is_some_and(|v| v!=generation) {
                 return Err("The published place changed. Pull the latest place to review it.".into());
             }
-            let imported = if pull {
+            if pull {
                 let value = reply["places"]
                     .as_array()
                     .and_then(|v| v.first())
@@ -375,26 +354,19 @@ impl Reader {
                 if p.protocol != "library-passage" || p.version != 1 || p.edition != target {
                     return Err("The paired Library file or revision differs.".into());
                 }
-                if expected.is_some() {
+                if let Some(local)=local.as_ref() {
                     let old=read::<Point>(&baseline).ok();
-                    {
-                        let local=local.as_ref().map_err(|_| "Cannot compare the current local passage. Use Pull synced place to choose explicitly.")?;
-                        if local!=&p.point && old.as_ref()!=Some(local) {
-                            write(&unsent,&Passage{protocol:"library-passage".into(),version:1,edition:target.clone(),point:local.clone()})?;
-                            return Err(format!("Both devices moved. Here: {}. Library: {}. Pull synced place to use Library, or keep reading here.",local.label(),p.point.label()));
-                        }
+                    if conflict(local,old.as_ref(),&p.point) {
+                        write(&unsent,&Passage{protocol:"library-passage".into(),version:1,edition:target.clone(),point:local.clone()})?;
+                        return Err(format!("Both devices moved. Here: {}. Library: {}. Pull synced place to use Library, or keep reading here.",local.label(),p.point.label()));
                     }
                 }
-                Some(p)
+                Ok(Outcome::Pull(p,generation.to_owned()))
             } else {
-                if let Some(sent)=&publish { write(&baseline,&sent.point)?; }
-                None
-            };
-            Ok(Outcome {
-                note: None,
-                imported,
-                cursor: Some((cursor, (target.binding, generation.to_owned()))),
-            })
+                // Commit an acknowledged publish even if the reader closed during the request.
+                acknowledge_publish(&state,&target,&publish.as_ref().ok_or("Missing published place.")?.point,generation)?;
+                Ok(Outcome::Published)
+            }
         })
     }
 
@@ -404,13 +376,7 @@ impl Reader {
         if saved.edition != edition || saved.protocol != "library-passage" || saved.version != 1 {
             return Err("The unsent place belongs to a different edition.".into());
         }
-        self.exchange_work(&edition, ctx, move || {
-            Ok(Outcome {
-                note: None,
-                imported: Some(saved),
-                cursor: None,
-            })
-        })
+        self.exchange_work(&edition, ctx, move || Ok(Outcome::Restore(saved.point)))
     }
 
     pub(super) fn exchange_file(&mut self, import: bool, ctx: &egui::Context) -> Result<()> {
@@ -457,32 +423,17 @@ impl Reader {
                 Some(path),
             )
         };
-        let e = &passage.edition;
-        if passage.protocol != "library-passage"
-            || passage.version != 1
-            || !digest(&e.sha256)
-            || !digest(&e.revision)
-            || !digest(&e.binding)
-            || e.file.parse::<u64>().unwrap_or(0) == 0
-            || !(1..=2147483648).contains(&e.bytes)
-        {
-            return Err("Unsupported Library edition or protocol.".into());
+        passage.edition.validate()?;
+        if passage.protocol != "library-passage" || passage.version != 1 {
+            return Err("Unsupported Library passage protocol.".into());
         }
         let edition = passage.edition.clone();
         self.exchange_work(&edition, ctx, move || {
             if let Some(path) = output {
                 write(&path, &passage)?;
-                Ok(Outcome {
-                    note: None,
-                    imported: None,
-                    cursor: None,
-                })
+                Ok(Outcome::Exported)
             } else {
-                Ok(Outcome {
-                    note: None,
-                    imported: Some(passage),
-                    cursor: None,
-                })
+                Ok(Outcome::Import(passage))
             }
         })
     }
@@ -497,31 +448,40 @@ impl Reader {
         };
         self.exchange_job = None;
         let applied = result.and_then(|outcome| {
-            if let Some(dialog) = outcome.note {
-                self.linked_note = Some(dialog);
-                return Ok("Choose a linked note.");
-            }
-            let synced = outcome.cursor.is_some();
-            let message = if let Some(p) = outcome.imported {
-                let place = self.portable_place(&p.point)?;
-                write(
-                    &self.statefile.with_extension("library-edition.json"),
-                    &p.edition,
-                )?;
-                write(&self.statefile.with_extension("library-last-point.json"),&p.point)?;
-                self.jump(&place, Vec::new(), ctx);
-                "Opened the verified Library passage."
-            } else if synced {
-                "Reading place published."
-            } else {
-                "Reading place exported."
+            let (passage, generation) = match outcome {
+                Outcome::Note(dialog) => {
+                    self.linked_note = Some(dialog);
+                    return Ok("Choose a linked note.");
+                }
+                Outcome::Restore(point) => {
+                    let place = self.portable_place(&point)?;
+                    self.jump(&place, Vec::new(), ctx);
+                    return Ok("Restored your unsent reading place.");
+                }
+                Outcome::Import(p) => (p, None),
+                Outcome::Pull(p, generation) => (p, Some(generation)),
+                Outcome::Published => return Ok("Reading place published."),
+                Outcome::Exported => return Ok("Reading place exported."),
             };
-            if let Some((path, cursor)) = outcome.cursor {
-                write(&path, &cursor)?;
+            let place = self.portable_place(&passage.point)?;
+            write(
+                &self.statefile.with_extension("library-edition.json"),
+                &passage.edition,
+            )?;
+            write(
+                &self.statefile.with_extension("library-last-point.json"),
+                &passage.point,
+            )?;
+            if let Some(generation) = generation {
+                write(
+                    &self.statefile.with_extension("library-sync.json"),
+                    &(&passage.edition.binding, generation),
+                )?;
             }
-            Ok(message)
+            self.jump(&place, Vec::new(), ctx);
+            Ok("Opened the verified Library passage.")
         });
-        self.warning = applied.map(str::to_owned).unwrap_or_else(|e| e);
+        self.library_status = Some(applied.map(str::to_owned));
     }
 }
 
@@ -569,45 +529,77 @@ mod tests {
     #[test]
     #[ignore = "requires a generated owned book and a registered temporary Library device"]
     fn handoff_round_trip() {
-        let env=|name| std::env::var(name).unwrap();
-        let server=env("RR_TEST_DAV_SERVER");
-        let user=env("RR_TEST_DAV_USER");
-        let dav=format!("{server}/remote.php/dav/files/{user}/");
-        let account=reader_cloud::Account::new(&dav,&user,&env("RR_TEST_DAV_PASSWORD")).unwrap()
+        let env = |name| std::env::var(name).unwrap();
+        let server = env("RR_TEST_DAV_SERVER");
+        let user = env("RR_TEST_DAV_USER");
+        let dav = format!("{server}/remote.php/dav/files/{user}/");
+        let account = reader_cloud::Account::new(&dav, &user, &env("RR_TEST_DAV_PASSWORD"))
+            .unwrap()
             .with_fixture_certificate(&std::fs::read(env("RR_TEST_DAV_CERT")).unwrap());
-        let version=env("RR_TEST_GENERATION");
-        let token:Passage=read(Path::new(&env("RR_TEST_PASSAGE"))).unwrap();
-        let native=format!("rustreader://{}/f/{}#resume={}",server.trim_start_matches("https://"),token.edition.file,version);
-        let entry=account.resolve_link(native.split('#').next().unwrap()).unwrap();
-        assert_eq!(entry.file_id.map(|n|n.to_string()),Some(token.edition.file.clone()));
-        let mut cloud=super::super::cloud::Browser::connected_fixture(account);
+        let version = env("RR_TEST_GENERATION");
+        let token: Passage = read(Path::new(&env("RR_TEST_PASSAGE"))).unwrap();
+        let native = format!(
+            "rustreader://{}/f/{}#resume={}",
+            server.trim_start_matches("https://"),
+            token.edition.file,
+            version
+        );
+        let entry = account
+            .resolve_link(native.split('#').next().unwrap())
+            .unwrap();
+        assert_eq!(
+            entry.file_id.map(|n| n.to_string()),
+            Some(token.edition.file.clone())
+        );
+        let mut cloud = super::super::cloud::Browser::connected_fixture(account);
         cloud.file_link(native);
-        let mut book=Reader::open(Path::new(&env("RR_TEST_BOOK_FILE"))).unwrap();
-        let temp=tempfile::tempdir().unwrap();
-        book.statefile=temp.path().join("position.json");
-        write(&book.statefile.with_extension("library-edition.json"),&token.edition).unwrap();
-        let original=book.portable_point().unwrap();
-        write(&book.statefile.with_extension("library-last-point.json"),&original).unwrap();
-        let ctx=egui::Context::default();
-        let wait=|r:&mut Reader| {
-            let start=std::time::Instant::now();
+        let mut book = Reader::open(Path::new(&env("RR_TEST_BOOK_FILE"))).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        book.statefile = temp.path().join("position.json");
+        write(
+            &book.statefile.with_extension("library-edition.json"),
+            &token.edition,
+        )
+        .unwrap();
+        let original = book.portable_point().unwrap();
+        write(
+            &book.statefile.with_extension("library-last-point.json"),
+            &original,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let wait = |r: &mut Reader| {
+            let start = std::time::Instant::now();
             while r.exchange_job.is_some() {
                 r.poll_exchange(&ctx);
-                assert!(start.elapsed().as_secs()<40);
+                assert!(start.elapsed().as_secs() < 40);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         };
-        book.cloud_handoff(&cloud,&ctx,&"f".repeat(64)).unwrap();
+        book.cloud_handoff(&cloud, &ctx, &"f".repeat(64)).unwrap();
         wait(&mut book);
-        assert!(book.warning.contains("published place changed"),"{}",book.warning);
-        book.cloud_handoff(&cloud,&ctx,&version).unwrap();
+        assert!(
+            book.exchange_message().contains("published place changed"),
+            "{}",
+            book.warning
+        );
+        book.cloud_handoff(&cloud, &ctx, &version).unwrap();
         wait(&mut book);
-        assert!(book.warning.contains("Opened the verified Library passage"),"{}",book.warning);
-        let earlier=book.portable_place(&original).unwrap();
-        book.jump(&earlier,Vec::new(),&ctx);
-        book.cloud_place(false,&cloud,&ctx).unwrap();
+        assert!(
+            book.exchange_message()
+                .contains("Opened the verified Library passage"),
+            "{}",
+            book.warning
+        );
+        let earlier = book.portable_place(&original).unwrap();
+        book.jump(&earlier, Vec::new(), &ctx);
+        book.cloud_place(false, &cloud, &ctx).unwrap();
         wait(&mut book);
-        assert!(book.warning.contains("published"),"{}",book.warning);
+        assert!(
+            book.exchange_message().contains("published"),
+            "{}",
+            book.warning
+        );
     }
 
     #[test]
@@ -664,7 +656,11 @@ mod tests {
         reader.pos.font = 32.;
         reader.cloud_place(true, &cloud, &ctx).unwrap();
         wait(&mut reader);
-        assert!(reader.warning.contains("verified"), "{}", reader.warning);
+        assert!(
+            reader.exchange_message().contains("verified"),
+            "{}",
+            reader.warning
+        );
         let Point::Epub { section, quote, .. } = reader.portable_point().unwrap() else {
             panic!("expected EPUB")
         };
@@ -676,7 +672,7 @@ mod tests {
             .unwrap();
         wait(&mut reader);
         assert!(
-            reader.warning.contains("unsent place was saved"),
+            reader.exchange_message().contains("unsent place was saved"),
             "{}",
             reader.warning
         );
@@ -695,7 +691,11 @@ mod tests {
         );
         reader.restore_unsent(&ctx).unwrap();
         wait(&mut reader);
-        assert!(reader.warning.contains("verified"), "{}", reader.warning);
+        assert!(
+            reader.exchange_message().contains("unsent"),
+            "{}",
+            reader.warning
+        );
         let Point::Epub {
             quote: restored, ..
         } = reader.portable_point().unwrap()
@@ -719,7 +719,11 @@ mod tests {
             );
             reader.cloud_place(false, &cloud, &ctx).unwrap();
             wait(&mut reader);
-            assert!(reader.warning.contains("published"), "{}", reader.warning);
+            assert!(
+                reader.exchange_message().contains("published"),
+                "{}",
+                reader.warning
+            );
         }
     }
 
@@ -732,4 +736,190 @@ mod tests {
         assert!(offset_of("aaa", "aa").is_err());
         assert!(offset_of("a b\na\tb", "a b").is_err())
     }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    #[test]
+    fn an_acknowledged_publish_finishes_after_the_reader_closes() {
+        let path = Path::new("tests/fixtures/illustrated.epub");
+        let ctx = egui::Context::default();
+        let mut reader = Reader::open(path).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("position.json");
+        reader.statefile = state.clone();
+        let edition = Edition {
+            file: "1".into(),
+            revision: "a".repeat(64),
+            binding: "b".repeat(64),
+            sha256: format!("{:x}", Sha256::digest(std::fs::read(path).unwrap())),
+            bytes: std::fs::metadata(path).unwrap().len(),
+        };
+        write(&state.with_extension("library-edition.json"), &edition).unwrap();
+        let (started, wait_started) = mpsc::channel();
+        let (ack, wait_ack) = mpsc::channel();
+        let (done, wait_done) = mpsc::channel();
+        let target = edition.clone();
+        let checkpoint = state.clone();
+        reader
+            .exchange_work(&edition, &ctx, move || {
+                started.send(()).unwrap();
+                wait_ack
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                acknowledge_publish(&checkpoint, &target, &Point::Page { page: 2 }, "confirmed")?;
+                done.send(()).unwrap();
+                Ok(Outcome::Published)
+            })
+            .unwrap();
+        wait_started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(!reader.exchange_job.as_ref().unwrap().cancel_verification());
+        drop(reader);
+        ack.send(()).unwrap();
+        wait_done
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let (_, generation): (String, String) =
+            read(&state.with_extension("library-sync.json")).unwrap();
+        assert_eq!(generation, "confirmed");
+        assert!(
+            read::<Point>(&state.with_extension("library-last-point.json")).unwrap()
+                == Point::Page { page: 2 }
+        );
+    }
+    #[test]
+    fn offline_restore_preserves_published_baseline() {
+        let path = Path::new("tests/fixtures/illustrated.epub");
+        let ctx = egui::Context::default();
+        let mut book = Reader::open(path).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        book.statefile = folder.path().join("position.json");
+        let Document::Epub(epub) = &book.doc else {
+            panic!()
+        };
+        let spine = epub.chapters[1].0.clone();
+        let text = epub.chapter(1).unwrap().text;
+        let here = |offset| Place::Passage {
+            spine: spine.clone(),
+            offset,
+            figure: None,
+        };
+        book.visit(&here(0), &ctx);
+        let unsent = book.portable_point().unwrap();
+        book.visit(&here(text.find("Ein Zweig").unwrap()), &ctx);
+        let published = book.portable_point().unwrap();
+        assert!(unsent != published);
+        let edition = Edition {
+            file: "1".into(),
+            revision: "a".repeat(64),
+            binding: "b".repeat(64),
+            sha256: format!("{:x}", Sha256::digest(std::fs::read(path).unwrap())),
+            bytes: std::fs::metadata(path).unwrap().len(),
+        };
+        let baseline = book.statefile.with_extension("library-last-point.json");
+        write(&baseline, &published).unwrap();
+        write(
+            &book.statefile.with_extension("library-edition.json"),
+            &edition,
+        )
+        .unwrap();
+        write(
+            &book.statefile.with_extension("library-unsent.json"),
+            &Passage {
+                edition,
+                point: unsent.clone(),
+                version: 1,
+                protocol: "library-passage".into(),
+            },
+        )
+        .unwrap();
+        book.restore_unsent(&ctx).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while book.exchange_job.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            book.poll_exchange(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(book.portable_point().unwrap() == unsent, "{}", book.warning);
+        let stored = read::<Point>(&baseline).unwrap();
+
+        assert!(stored == published);
+        assert!(conflict(&unsent, Some(&stored), &Point::Page { page: 3 }));
+        forget_pairing(&book.statefile).unwrap();
+        assert!(!baseline.exists());
+    }
+}
+
+pub(super) fn menu(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    r: &mut Reader,
+    cloud: &super::cloud::Browser,
+) {
+    ui.menu_button("Library reading place", |ui| {
+        for (label, import) in [
+            ("Import reading place…", true),
+            ("Export reading place…", false),
+        ] {
+            if ui
+                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
+                .clicked()
+            {
+                ui.close_menu();
+                if let Err(message) = r.exchange_file(import, ctx) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        for (label, pull) in [
+            ("Pull synced place", true),
+            ("Publish current place", false),
+        ] {
+            if ui
+                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
+                .clicked()
+            {
+                ui.close_menu();
+                if let Err(message) = r.cloud_place(pull, cloud, ctx) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        if r.exchange_job.is_none()
+            && r.statefile.with_extension("library-unsent.json").exists()
+            && ui.button("Restore last unsent place").clicked()
+        {
+            ui.close_menu();
+            if let Err(message) = r.restore_unsent(ctx) {
+                r.library_status = Some(Err(message));
+            }
+        }
+        if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
+            ui.close_menu();
+            if tinyfiledialogs::message_box_yes_no(
+                "Forget Library pairing",
+                "Remove the pairing for this book? Reading progress will be kept.",
+                tinyfiledialogs::MessageBoxIcon::Question,
+                tinyfiledialogs::YesNo::No,
+            ) == tinyfiledialogs::YesNo::Yes
+            {
+                if let Err(message) = forget_pairing(&r.statefile) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        if let Some(job) = &r.exchange_job {
+            if job.phase.load(Ordering::Acquire) == VERIFYING
+                && ui.button("Cancel edition check").clicked()
+                && job.cancel_verification()
+            {
+                r.exchange_job = None;
+                r.library_status = None;
+                ui.close_menu();
+            }
+        }
+    });
 }

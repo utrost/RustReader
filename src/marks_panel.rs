@@ -51,8 +51,7 @@ impl Panel {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, r: &mut Reader, focus_mode: bool) {
-        if let Some(result) = self.exporting.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.exporting = None;
+        if let Some(result) = crate::jobs::result(&mut self.exporting) {
             if let Err(e) = result {
                 r.warning = e;
             }
