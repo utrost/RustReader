@@ -296,7 +296,10 @@ mod tests {
 
     #[test]
     fn unreadable_sources_are_independent() {
-        let info = embedded(&document("<< /Empty () /Trapped null >>", "<broken"), || None);
+        let info = embedded(
+            &document("<< /Empty () /Trapped null >>", "<broken"),
+            || None,
+        );
         assert_eq!(info.occurrences.len(), 2);
         assert!(matches!(info.occurrences[0].value,Shape::Text(ref s) if s.is_empty()));
         assert!(matches!(info.occurrences[1].value, Shape::Null));

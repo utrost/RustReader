@@ -96,9 +96,7 @@ fn package(zip: &mut ZipArchive<File>, path: &str, front: bool, r: &mut Record) 
         .filter_map(|n| Some((n.attribute("id")?, n)))
         .collect();
     let resource = |id: &str, via: &str| {
-        let item = items
-            .get(id)
-            .filter(|_| !duplicates.contains(id));
+        let item = items.get(id).filter(|_| !duplicates.contains(id));
         let href = item.and_then(|n| n.attribute("href"));
         Resource {
             attributes: item.map(|n| attributes(*n)).unwrap_or_default(),
