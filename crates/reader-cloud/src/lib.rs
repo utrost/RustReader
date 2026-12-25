@@ -1,7 +1,8 @@
 //! Folder browsing and revision-checked file transfers for Nextcloud Files.
 mod catalogue;
-pub use catalogue::{Catalogue, Publication};
+mod edited_book;
 use base64::{engine::general_purpose::STANDARD, Engine};
+pub use catalogue::{Catalogue, Publication};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -76,14 +77,24 @@ fn server_root(address: &str) -> Result<Url> {
     Ok(root)
 }
 
-#[cfg(feature="fixture-ca")]
+#[cfg(feature = "fixture-ca")]
 impl Account {
     /// Trust only the caller's disposable server certificate during installed integration tests.
-    pub fn with_fixture_certificate(mut self,der:&[u8])->Self {
-        use ureq::tls::{Certificate,RootCerts,TlsConfig};
-        self.agent=ureq::Agent::config_builder().allow_non_standard_methods(true).max_redirects(0)
-            .proxy(None).tls_config(TlsConfig::builder().root_certs(RootCerts::new_with_certs(
-                &[Certificate::from_der(der).to_owned()])).build()).build().into();
+    pub fn with_fixture_certificate(mut self, der: &[u8]) -> Self {
+        use ureq::tls::{Certificate, RootCerts, TlsConfig};
+        self.agent = ureq::Agent::config_builder()
+            .allow_non_standard_methods(true)
+            .max_redirects(0)
+            .proxy(None)
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::new_with_certs(&[
+                        Certificate::from_der(der).to_owned()
+                    ]))
+                    .build(),
+            )
+            .build()
+            .into();
         self
     }
 }
@@ -229,7 +240,13 @@ impl Account {
         self.library_request(file, revision, body, true)
     }
 
-    fn library_request(&self, file: &str, revision: &str, body: Option<&str>, notes: bool) -> Result<String> {
+    fn library_request(
+        &self,
+        file: &str,
+        revision: &str,
+        body: Option<&str>,
+        notes: bool,
+    ) -> Result<String> {
         let endpoint = if notes { "notes" } else { "place" };
         let limit = if notes { 65536 } else { 8192 };
         let id = file_id(file).ok_or("Invalid Nextcloud file ID.")?;
@@ -756,20 +773,40 @@ mod transport_tests {
     fn browses_disposable_catalogue() {
         let a = disposable_account();
         let root = a.catalogue("", None).unwrap();
-        let find = |feed: &Catalogue, title: &str| feed.entries.iter().find(|row| row.title == title).unwrap().href.clone();
+        let find = |feed: &Catalogue, title: &str| {
+            feed.entries
+                .iter()
+                .find(|row| row.title == title)
+                .unwrap()
+                .href
+                .clone()
+        };
         let start = std::time::Instant::now();
         let first = a.catalogue(&find(&root, "Books"), None).unwrap();
-        eprintln!("First book page: {:?}, {} entries", start.elapsed(), first.entries.len());
+        eprintln!(
+            "First book page: {:?}, {} entries",
+            start.elapsed(),
+            first.entries.len()
+        );
         assert_eq!(first.entries.len(), 24);
         let second = a.catalogue(first.next.as_deref().unwrap(), None).unwrap();
         assert!(!second.entries.is_empty());
-        assert!(second.entries.iter().all(|row| first.entries.iter().all(|old| old.href != row.href)));
+        assert!(second
+            .entries
+            .iter()
+            .all(|row| first.entries.iter().all(|old| old.href != row.href)));
         let lists = a.catalogue(&find(&root, "Lists"), None).unwrap();
-        let scope = a.catalogue(&find(&lists, &std::env::var("RR_TEST_LIST").unwrap()), None).unwrap();
+        let scope = a
+            .catalogue(&find(&lists, &std::env::var("RR_TEST_LIST").unwrap()), None)
+            .unwrap();
         let title = std::env::var("RR_TEST_BOOK").unwrap();
-        let hits = a.catalogue(scope.search.as_deref().unwrap(), Some(&title)).unwrap();
+        let hits = a
+            .catalogue(scope.search.as_deref().unwrap(), Some(&title))
+            .unwrap();
         let mut bytes = Vec::new();
-        let digest = a.catalogue_download(&find(&hits, &title), &mut bytes, |_| true).unwrap();
+        let digest = a
+            .catalogue_download(&find(&hits, &title), &mut bytes, |_| true)
+            .unwrap();
         assert_eq!(digest, std::env::var("RR_TEST_BOOK_SHA256").unwrap());
     }
 
@@ -784,7 +821,10 @@ mod transport_tests {
             assert!(result.is_err());
             assert!(bytes.is_empty());
         } else {
-            assert_eq!(result.unwrap(), std::env::var("RR_TEST_BOOK_SHA256").unwrap());
+            assert_eq!(
+                result.unwrap(),
+                std::env::var("RR_TEST_BOOK_SHA256").unwrap()
+            );
         }
         let owner_file = std::env::var("RR_TEST_OWNER_FILE").unwrap();
         let revision = std::env::var("RR_TEST_OWNER_REVISION").unwrap();
