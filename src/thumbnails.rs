@@ -30,8 +30,7 @@ impl Thumbnails {
         path: &Path,
         current: usize,
     ) -> Option<usize> {
-        if let Some((page, image)) = self.pending.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.pending = None;
+        if let Some(Ok((page, image))) = crate::jobs::poll(&mut self.pending) {
             self.cache.insert(
                 page,
                 image.map(|im| {

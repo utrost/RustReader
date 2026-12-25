@@ -10,7 +10,11 @@ pub(crate) fn task<T: Send + 'static>(
     let (send, recv) = mpsc::channel();
     let wake = ctx.clone();
     std::thread::spawn(move || {
-        let _ = send.send(work());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        if let Ok(value) = result {
+            let _ = send.send(value);
+        }
+        drop(send);
         wake.request_repaint();
     });
     recv
@@ -29,9 +33,8 @@ pub struct Navigation {
 
 impl Navigation {
     pub fn visible(&mut self, ctx: &egui::Context, engine: &Engine, visible: Range<usize>) {
-        if let Some(result) = self.loading.as_ref().and_then(|job| job.try_recv().ok()) {
-            (self.first, self.pages) = result;
-            self.loading = None;
+        if let Some(Ok(pages)) = crate::jobs::poll(&mut self.loading) {
+            (self.first, self.pages) = pages;
         }
         if self.loading.is_none()
             && (self.first != visible.start || self.pages.len() != visible.len())
@@ -159,8 +162,6 @@ impl Navigation {
     }
 
     pub fn destination(&mut self) -> Option<Result<Option<Destination>, String>> {
-        let result = self.jump.as_ref()?.try_recv().ok()?;
-        self.jump = None;
-        Some(result)
+        crate::jobs::result(&mut self.jump)
     }
 }

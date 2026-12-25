@@ -51,11 +51,8 @@ impl Panel {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, r: &mut Reader, focus_mode: bool) {
-        if let Some(result) = self.exporting.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.exporting = None;
-            if let Err(e) = result {
-                r.warning = e;
-            }
+        if let Some(Err(e)) = crate::jobs::result(&mut self.exporting) {
+            r.warning = e;
         }
         if self.open && !focus_mode {
             let wants_metadata =

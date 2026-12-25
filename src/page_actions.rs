@@ -139,8 +139,7 @@ impl PageActions {
         marks: &mut crate::marks_panel::Panel,
         with_source: bool,
     ) -> bool {
-        if let Some(result) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.loading = None;
+        if let Some(result) = crate::jobs::result(&mut self.loading) {
             match result {
                 Ok(content) => self.content = Some(content),
                 Err(e) => self.error = e,

@@ -293,9 +293,8 @@ impl DestinationCheck {
             });
         }
         let check = check.as_mut().unwrap();
-        if let Some(result) = check.pending.as_ref().and_then(|job| job.try_recv().ok()) {
-            check.pending = None;
-            check.result = Some(result);
+        if let Some(result) = crate::jobs::poll(&mut check.pending) {
+            check.result = Some(result.map_err(std::io::Error::other).flatten());
         }
         if check.pending.is_none() && check.result.is_none() {
             let pause = std::time::Duration::from_millis(250);
@@ -374,12 +373,10 @@ impl Editor {
         state: &Path,
         options: &mut crate::options::Options,
     ) -> Result<Option<PathBuf>> {
-        if let Some(result) = self.loading.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.loading = None;
+        if let Some(result) = crate::jobs::result(&mut self.loading) {
             self.draft = Some(result?);
         }
-        if let Some(result) = self.saving.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.saving = None;
+        if let Some(result) = crate::jobs::result(&mut self.saving) {
             match result {
                 Ok((dest, reopen)) => {
                     self.draft = None;
@@ -411,7 +408,9 @@ impl Editor {
             let modal = egui::Modal::new("review metadata changes".into()).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() * 0.76).min(620.));
                 ui.heading("Review metadata changes");
-                ui.label(metadata_text::display(&path.file_name().unwrap_or_default().to_string_lossy()));
+                ui.label(metadata_text::display(
+                    &path.file_name().unwrap_or_default().to_string_lossy(),
+                ));
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height((ctx.screen_rect().height() - 150.).max(80.))
@@ -459,7 +458,9 @@ impl Editor {
         let modal = egui::Modal::new("metadata editor".into()).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() * 0.76).min(520.));
             ui.heading("Edit book metadata");
-            ui.label(metadata_text::display(&path.file_name().unwrap_or_default().to_string_lossy()));
+            ui.label(metadata_text::display(
+                &path.file_name().unwrap_or_default().to_string_lossy(),
+            ));
             ui.separator();
             ui.add_enabled_ui(self.saving.is_none(), |ui| {
                 egui::ScrollArea::vertical()
@@ -631,6 +632,26 @@ impl Editor {
 mod tests {
     use super::*;
     #[test]
+    fn disconnected_metadata_jobs_release_the_editor() {
+        let mut editor = Editor::default();
+        let ctx = egui::Context::default();
+        let (sender, rx) = std::sync::mpsc::channel();
+        editor.loading = Some(rx);
+        drop(sender);
+        let path = Path::new("book.epub");
+        assert!(editor
+            .show(&ctx, path, path, &mut Default::default())
+            .is_err());
+        assert!(editor.loading.is_none());
+        let (sender, rx) = std::sync::mpsc::channel();
+        editor.saving = Some(rx);
+        drop(sender);
+        editor
+            .show(&ctx, path, path, &mut Default::default())
+            .unwrap();
+        assert!(editor.saving.is_none() && editor.message.contains("interrupted"));
+    }
+    #[test]
     #[ignore = "invoked by tests/check_library_roundtrip.py with generated Marsh Atlas editions"]
     fn edit_shared_catalog_editions() {
         let root = PathBuf::from(std::env::var_os("RUSTREADER_ROUNDTRIP_DIR").unwrap());
@@ -639,7 +660,10 @@ mod tests {
         for name in ["marsh-epub2.epub", "marsh-epub3.epub", "marsh.pdf"] {
             let path = root.join("original").join(name);
             let draft = load(&path).unwrap();
-            assert_eq!(draft.old.values[editing::TITLE], expected["title"].as_str().unwrap());
+            assert_eq!(
+                draft.old.values[editing::TITLE],
+                expected["title"].as_str().unwrap()
+            );
             let mut edited = draft.old.clone();
             edited.values[editing::TITLE] = expected["readerTitle"].as_str().unwrap().into();
             let copy = root.join("reader").join(name);

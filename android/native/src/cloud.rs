@@ -218,67 +218,56 @@ pub extern "system" fn Java_org_rustreader_app_Native_cloudDownload(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_org_rustreader_app_Native_cloudUpload(
+pub extern "system" fn Java_org_rustreader_app_Native_syncEditedBook(
     mut env: JNIEnv,
     _: JClass,
     address: JString,
     user: JString,
     pass: JString,
-    href: JString,
+    item: JString,
     etag: JString,
     path: JString,
-) -> jstring {
-    let result = (|| {
-        let a = account(&mut env, address, user, pass)?;
-        let file = std::fs::File::open(string(&mut env, path)?).map_err(|e| e.to_string())?;
-        let tag = a.upload(&string(&mut env, href)?, &string(&mut env, etag)?, &file)?;
-        env.new_string(tag)
-            .map(|s| s.into_raw())
-            .map_err(|e| e.to_string())
-    })();
-    deliver(&mut env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_org_rustreader_app_Native_cloudRename(
-    mut env: JNIEnv,
-    _: JClass,
-    address: JString,
-    user: JString,
-    pass: JString,
-    item: JString,
+    old_hash: JString,
+    hash: JString,
     name: JString,
+    callback: JObject,
 ) -> jstring {
     let result = (|| {
-        let a = account(&mut env, address, user, pass)?;
+        let account = account(&mut env, address, user, pass)?;
         let entry: Entry =
             serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
-        let arg = string(&mut env, name)?;
-        let value = serde_json::to_string(&a.rename(&entry, &arg)?).map_err(|e| e.to_string())?;
-        env.new_string(value)
-            .map(|s| s.into_raw())
-            .map_err(|e| e.to_string())
-    })();
-    deliver(&mut env, result)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_org_rustreader_app_Native_cloudRevision(
-    mut env: JNIEnv,
-    _: JClass,
-    address: JString,
-    user: JString,
-    pass: JString,
-    item: JString,
-    digest: JString,
-) -> jstring {
-    let result = (|| {
-        let a = account(&mut env, address, user, pass)?;
-        let entry: Entry =
-            serde_json::from_str(&string(&mut env, item)?).map_err(|e| e.to_string())?;
-        let arg = string(&mut env, digest)?;
-        let value = a.verified_revision(&entry, &arg)?;
-        env.new_string(value)
+        let file = std::fs::File::open(string(&mut env, path)?).map_err(|e| e.to_string())?;
+        let name = string(&mut env, name)?;
+        let message = account.sync_edited(
+            &entry,
+            &string(&mut env, etag)?,
+            reader_cloud::EditedCopy {
+                snapshot: &file,
+                downloaded_digest: &string(&mut env, old_hash)?,
+                edited_digest: &string(&mut env, hash)?,
+                rename_to: (!name.is_empty()).then_some(name.as_str()),
+            },
+            |entry| {
+                let record = env
+                    .new_string(serde_json::to_string(entry).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                let failure = env
+                    .call_method(
+                        &callback,
+                        "save",
+                        "(Ljava/lang/String;)Ljava/lang/String;",
+                        &[JValue::Object(&record)],
+                    )
+                    .and_then(|v| v.l())
+                    .map_err(|e| e.to_string())?;
+                if failure.is_null() {
+                    Ok(())
+                } else {
+                    Err(string(&mut env, failure.into())?)
+                }
+            },
+        )?;
+        env.new_string(message)
             .map(|s| s.into_raw())
             .map_err(|e| e.to_string())
     })();

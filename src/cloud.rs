@@ -148,10 +148,6 @@ impl Upload {
     }
 
     fn send(self, account: &Account) -> Result<String> {
-        let verified = account.refresh(&self.entry)?;
-        if verified.etag != self.copy.etag {
-            return Err("The remote book changed. Download and review it before syncing.".into());
-        }
         let mut snapshot = tempfile::tempfile().map_err(err)?;
         let (size, digest) = reader_cloud::transfer(
             &mut File::open(&self.local).map_err(err)?,
@@ -167,7 +163,7 @@ impl Upload {
             .and_then(|s| s.to_str())
             .ok_or("Invalid local filename.")?;
         let rename = self.rename && local_name != self.entry.name;
-        let changed = digest != self.copy.digest;
+
         let local_path = if self.local.parent() == Some(&self.destination) {
             &self.local
         } else {
@@ -176,52 +172,41 @@ impl Upload {
         let mut copy = CopyRecord {
             source: Some(self.local.clone()),
             path: local_path.clone(),
-            etag: self.copy.etag,
-            digest,
+            etag: self.copy.etag.clone(),
+            digest: digest.clone(),
         };
-        let mut entry = self.entry;
-        if changed {
-            use std::io::Seek;
-            snapshot.rewind().map_err(err)?;
-            entry.etag = account.upload(&entry.href, &copy.etag, &snapshot)?;
-            copy.etag = entry.etag.clone();
-            save(&self.record, &copy)
-                .map_err(|e| format!("Uploaded, but could not save the new revision: {e}"))?;
-            copy.etag = account
-                .verified_revision(&entry, &copy.digest)
-                .map_err(|e| format!("Uploaded under the original name. {e}"))?;
-            save(&self.record, &copy)?;
-        }
-        if rename {
-            entry.etag = copy.etag.clone();
-            let moved = account.rename(&entry, local_name).map_err(|e| {
-                if changed {
-                    format!("Edits uploaded under the original name. {e}")
+        use std::io::Seek;
+        snapshot.rewind().map_err(err)?;
+        let mut record = self.record;
+        account.sync_edited(
+            &self.entry,
+            &self.copy.etag,
+            reader_cloud::EditedCopy {
+                snapshot: &snapshot,
+                downloaded_digest: &self.copy.digest,
+                edited_digest: &digest,
+                rename_to: rename.then_some(local_name),
+            },
+            |entry| {
+                let next = if entry.href == self.entry.href {
+                    record.clone()
                 } else {
-                    e
+                    identity_record(
+                        record.parent().ok_or("Missing sync directory")?,
+                        &self.settings,
+                        entry,
+                        &self.destination,
+                    )
+                };
+                copy.etag = entry.etag.clone();
+                save(&next, &copy)?;
+                if next != record {
+                    fs::remove_file(&record).map_err(err)?;
+                    record = next;
                 }
-            })?;
-            let records = self.record.parent().ok_or("Missing sync directory")?;
-            let new_record = identity_record(records, &self.settings, &moved, &self.destination);
-            copy.etag = moved.etag.clone();
-            save(&new_record, &copy).map_err(|e| {
-                format!("Renamed on Nextcloud, but could not store the new location: {e}")
-            })?;
-            if self.record != new_record {
-                fs::remove_file(&self.record).map_err(err)?;
-            }
-            copy.etag = account
-                .verified_revision(&moved, &copy.digest)
-                .map_err(|e| format!("Renamed to {local_name}. {e}"))?;
-            save(&new_record, &copy)?;
-            return Ok(format!("Uploaded as {local_name} on Nextcloud."));
-        }
-        if changed {
-            Ok(format!("Uploaded {} to Nextcloud.", entry.name))
-        } else {
-            save(&self.record, &copy)?;
-            Ok("The local and downloaded copies already match.".into())
-        }
+                Ok(())
+            },
+        )
     }
 }
 fn download_to(
@@ -265,9 +250,7 @@ fn download_to(
     }
     let mut tmp = NamedTempFile::new_in(&dest).map_err(err)?;
     let digest = fetch(&mut tmp)?;
-    if let Some(mut copy) =
-        previous.filter(|c| c.digest == digest && local_matches(c))
-    {
+    if let Some(mut copy) = previous.filter(|c| c.digest == digest && local_matches(c)) {
         copy.etag = entry.etag.clone();
         store(&copy)?;
         return Ok(copy.path);
@@ -327,7 +310,7 @@ pub struct Browser {
     handoff: bool,
     resume_generation: Option<String>,
     auto_open_link: bool,
-    pub resume_book: Option<(PathBuf,String)>,
+    pub resume_book: Option<(PathBuf, String)>,
     loaded: bool,
     syncing: bool,
     address_checked: bool,
@@ -346,30 +329,40 @@ pub struct Browser {
     transferring: bool,
 }
 fn split_handoff(link: &str) -> (&str, Option<&str>) {
-    if let Some((file,generation))=link.split_once("#resume=") {
-        if generation.len()==64 && generation.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
-            return (file,Some(generation));
+    if let Some((file, generation)) = link.split_once("#resume=") {
+        if generation.len() == 64
+            && generation
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return (file, Some(generation));
         }
     }
-    (link,None)
+    (link, None)
 }
 
 impl Browser {
-    pub fn passage_account(&self)->Result<Arc<Account>> {
-        self.folder.as_ref().map(|listing|listing.0.clone()).ok_or_else(||"Connect using Open from Nextcloud, then return to the book.".into())
+    pub fn passage_account(&self) -> Result<Arc<Account>> {
+        self.folder
+            .as_ref()
+            .map(|listing| listing.0.clone())
+            .ok_or_else(|| "Connect using Open from Nextcloud, then return to the book.".into())
     }
 
     #[cfg(test)]
     pub(crate) fn connected_fixture(account: Account) -> Self {
-        Self { folder: Some((Arc::new(account), Vec::new(), Vec::new())), ..Default::default() }
+        Self {
+            folder: Some((Arc::new(account), Vec::new(), Vec::new())),
+            ..Default::default()
+        }
     }
 
     pub fn file_link(&mut self, link: String) {
         self.progress.cancelled.store(true, Ordering::Relaxed);
-        self.job=None;
-        self.transferring=false;
+        self.job = None;
+        self.transferring = false;
         self.browse(false);
-        let (file,generation) = split_handoff(&link);
+        let (file, generation) = split_handoff(&link);
         self.link = file.to_owned();
         self.resume_generation = generation.map(str::to_owned);
         self.auto_open_link = self.resume_generation.is_some();
@@ -379,9 +372,9 @@ impl Browser {
     pub fn browse(&mut self, sync: bool) {
         self.open = true;
         self.handoff = false;
-        self.resume_generation=None;
-        self.auto_open_link=false;
-        self.resume_book=None;
+        self.resume_generation = None;
+        self.auto_open_link = false;
+        self.resume_book = None;
         self.syncing = sync;
         self.catalogue.clear();
         self.publication = None;
@@ -429,7 +422,7 @@ impl Browser {
             let account = Arc::new(Account::new(&settings.address, &settings.user, &pass)?);
             let result = if let Some(link) = link {
                 let entry = account.resolve_link(&link)?;
-                Update::LinkedBook(download(&account, &settings, &entry, &progress)?,account)
+                Update::LinkedBook(download(&account, &settings, &entry, &progress)?, account)
             } else {
                 let root = account.root().to_owned();
                 let entries = account.list(&root)?;
@@ -459,18 +452,33 @@ impl Browser {
         let settings = self.settings.clone();
         self.start(ctx, true, move |progress| {
             let entry = account.resolve_link(&link)?;
-            Ok(Update::LinkedBook(download(&account, &settings, &entry, &progress)?,account))
+            Ok(Update::LinkedBook(
+                download(&account, &settings, &entry, &progress)?,
+                account,
+            ))
         });
     }
 
-    fn catalogue_page(&mut self, ctx: &egui::Context, account: Arc<Account>, href: String, query: Option<String>) {
-        self.start(ctx, false, move |_| account.catalogue(&href, query.as_deref()).map(Update::Catalogue));
+    fn catalogue_page(
+        &mut self,
+        ctx: &egui::Context,
+        account: Arc<Account>,
+        href: String,
+        query: Option<String>,
+    ) {
+        self.start(ctx, false, move |_| {
+            account
+                .catalogue(&href, query.as_deref())
+                .map(Update::Catalogue)
+        });
     }
 
     fn catalogue_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, account: Arc<Account>) {
         if let Some(item) = &self.publication {
             ui.heading(&item.title);
-            if !item.author.is_empty() { ui.label(&item.author); }
+            if !item.author.is_empty() {
+                ui.label(&item.author);
+            }
             if let Some(cover) = &self.cover {
                 ui.image((cover.id(), cover.size_vec2()));
             } else if let Some(href) = item.cover.clone() {
@@ -478,14 +486,23 @@ impl Browser {
                     let account = account.clone();
                     self.start(ctx, false, move |_| {
                         let data = account.catalogue_cover(&href)?;
-                        let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(err)?;
+                        let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+                            .with_guessed_format()
+                            .map_err(err)?;
                         let mut limits = image::Limits::default();
                         limits.max_image_width = Some(4096);
                         limits.max_image_height = Some(4096);
                         limits.max_alloc = Some(32 * 1024 * 1024);
                         reader.limits(limits);
-                        let cover = reader.decode().map_err(err)?.thumbnail(150, 200).into_rgba8();
-                        Ok(Update::Cover(egui::ColorImage::from_rgba_unmultiplied([cover.width() as usize, cover.height() as usize], &cover)))
+                        let cover = reader
+                            .decode()
+                            .map_err(err)?
+                            .thumbnail(150, 200)
+                            .into_rgba8();
+                        Ok(Update::Cover(egui::ColorImage::from_rgba_unmultiplied(
+                            [cover.width() as usize, cover.height() as usize],
+                            &cover,
+                        )))
                     });
                     return;
                 }
@@ -499,7 +516,8 @@ impl Browser {
                                 p.bytes.store(n, Ordering::Relaxed);
                                 !p.cancelled.load(Ordering::Relaxed)
                             })
-                        }).map(Update::Book)
+                        })
+                        .map(Update::Book)
                     });
                     return;
                 }
@@ -516,30 +534,56 @@ impl Browser {
         let mut next = None;
         if let Some(search) = &page.search {
             ui.horizontal(|ui| {
-                let input = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Title or author"));
-                if (ui.button("Search").clicked() || (input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)))) && !self.query.trim().is_empty() {
+                let input = ui
+                    .add(egui::TextEdit::singleline(&mut self.query).hint_text("Title or author"));
+                if (ui.button("Search").clicked()
+                    || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+                    && !self.query.trim().is_empty()
+                {
                     next = Some((search.clone(), Some(self.query.clone())));
                 }
             });
         }
-        egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.48).show(ui, |ui| {
-            if page.entries.is_empty() { ui.label("No matching books or collections."); }
-            for item in &page.entries {
-                let label = if item.author.is_empty(){item.title.clone()} else {format!("{} · {}",item.title,item.author)};
-                if ui.button(label).clicked() {
-                    if item.book.is_some(){self.publication=Some(item.clone());self.cover=None;} else {next=Some((item.href.clone(),None));}
+        egui::ScrollArea::vertical()
+            .max_height(ctx.screen_rect().height() * 0.48)
+            .show(ui, |ui| {
+                if page.entries.is_empty() {
+                    ui.label("No matching books or collections.");
                 }
-            }
-        });
+                for item in &page.entries {
+                    let label = if item.author.is_empty() {
+                        item.title.clone()
+                    } else {
+                        format!("{} · {}", item.title, item.author)
+                    };
+                    if ui.button(label).clicked() {
+                        if item.book.is_some() {
+                            self.publication = Some(item.clone());
+                            self.cover = None;
+                        } else {
+                            next = Some((item.href.clone(), None));
+                        }
+                    }
+                }
+            });
         if let Some(href) = &page.next {
-            if ui.button("Next page").clicked() {next=Some((href.clone(),None));}
+            if ui.button("Next page").clicked() {
+                next = Some((href.clone(), None));
+            }
         }
-        if ui.button(if self.catalogue.len()==1 {"Back to Files"} else {"Back"}).clicked() {
+        if ui
+            .button(if self.catalogue.len() == 1 {
+                "Back to Files"
+            } else {
+                "Back"
+            })
+            .clicked()
+        {
             self.catalogue.pop();
             self.query.clear();
             self.error.clear();
-        } else if let Some((href,q))=next {
-            self.catalogue_page(ctx,account,href,q);
+        } else if let Some((href, q)) = next {
+            self.catalogue_page(ctx, account, href, q);
         }
     }
 
@@ -559,8 +603,8 @@ impl Browser {
             }
         }
         if std::mem::take(&mut self.auto_open_link) {
-            if let Some((account,_,_))=&self.folder {
-                self.open_connected_link(ctx,account.clone());
+            if let Some((account, _, _)) = &self.folder {
+                self.open_connected_link(ctx, account.clone());
             } else if self.settings.remember && self.settings.destination.is_dir() {
                 self.connect(ctx);
             }
@@ -577,7 +621,10 @@ impl Browser {
                     self.query.clear();
                     self.catalogue.push(page);
                 }
-                Ok(Update::Cover(image)) => self.cover = Some(ctx.load_texture("Library book cover", image, Default::default())),
+                Ok(Update::Cover(image)) => {
+                    self.cover =
+                        Some(ctx.load_texture("Library book cover", image, Default::default()))
+                }
                 Ok(Update::AddressChecked) => self.address_checked = true,
                 Ok(Update::Folder(list)) => self.folder = Some(list),
                 Ok(Update::Uploaded(message, entries)) => {
@@ -586,11 +633,14 @@ impl Browser {
                         *current = updated;
                     }
                 }
-                Ok(Update::LinkedBook(path,account)) => {
-                    let root=account.root().to_owned();
-                    self.folder=Some((account,vec![root],Vec::new()));
-                    self.resume_book=self.resume_generation.take().map(|version|(path.clone(),version));
-                    self.open=false;
+                Ok(Update::LinkedBook(path, account)) => {
+                    let root = account.root().to_owned();
+                    self.folder = Some((account, vec![root], Vec::new()));
+                    self.resume_book = self
+                        .resume_generation
+                        .take()
+                        .map(|version| (path.clone(), version));
+                    self.open = false;
                     return Some(path);
                 }
                 Ok(Update::Book(path)) => {
@@ -862,12 +912,15 @@ mod tests {
 
     #[test]
     fn handoff_only_accepts_a_full_generation() {
-        let version="0a".repeat(32);
-        let file="rustreader://cloud.example/nc/f/555";
-        let input=format!("{file}#resume={version}");
-        assert_eq!(split_handoff(&input),(file,Some(version.as_str())));
-        for invalid in [format!("{file}#resume=1"),format!("{file}#resume={version}&x=1")] {
-            assert_eq!(split_handoff(&invalid),(invalid.as_str(),None));
+        let version = "0a".repeat(32);
+        let file = "rustreader://cloud.example/nc/f/555";
+        let input = format!("{file}#resume={version}");
+        assert_eq!(split_handoff(&input), (file, Some(version.as_str())));
+        for invalid in [
+            format!("{file}#resume=1"),
+            format!("{file}#resume={version}&x=1"),
+        ] {
+            assert_eq!(split_handoff(&invalid), (invalid.as_str(), None));
         }
     }
 

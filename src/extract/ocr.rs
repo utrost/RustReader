@@ -283,7 +283,13 @@ impl Recognition {
         pages: &Pages,
         options: &mut crate::options::Options,
     ) -> Result<Option<usize>> {
-        if let Some(result) = self.job.as_ref().and_then(|j| j.result.try_recv().ok()) {
+        if let Some(result) = self.job.as_ref().and_then(|j| match j.result.try_recv() {
+            Ok(value) => Some(value),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("Recognition was interrupted.".into()))
+            }
+        }) {
             self.job = None;
             let (page, message) = result?;
             self.message = message;

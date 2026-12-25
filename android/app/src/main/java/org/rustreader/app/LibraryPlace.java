@@ -3,12 +3,12 @@ package org.rustreader.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
-import java.util.regex.*;
 import org.json.JSONObject;
 
 /** Explicit file exchange. A picker grants access to the selected JSON document only. */
@@ -43,16 +43,48 @@ final class LibraryPlace {
         .setTitle("Forget Library pairing")
         .setMessage("Remove the pairing for this book? Reading progress will be kept.")
         .setNegativeButton("Cancel", null)
-        .setPositiveButton(
-            "Forget",
-            (dialog, which) ->
-                activity
-                    .getSharedPreferences("library-place-v1", 0)
-                    .edit()
-                    .remove(key)
-                    .remove("unsent:" + key)
-                    .apply())
+        .setPositiveButton("Forget", (dialog, which) -> clearPairing(activity, key))
         .show();
+  }
+
+  static synchronized void clearPairing(Activity activity, String key) {
+    SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
+    SharedPreferences.Editor edit =
+        prefs.edit().remove(key).remove("unsent:" + key).remove("baseline:" + key);
+    String binding = bindingOf(prefs.getString(key, ""));
+    if (!binding.isEmpty()) {
+      boolean shared = false;
+      for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+        // Only the pairing records carry a top-level edition binding.
+        if (!key.equals(entry.getKey())
+            && binding.equals(bindingOf(String.valueOf(entry.getValue())))) {
+          shared = true;
+          break;
+        }
+      }
+      if (!shared) edit.remove("generation:" + binding);
+    }
+    edit.apply();
+  }
+
+  // Serialize the check and update with forget, including replies that arrive after a dialog
+  // closes.
+  static synchronized boolean updatePairing(
+      SharedPreferences prefs, String key, String expected, SharedPreferences.Editor edit) {
+    if (!java.util.Objects.equals(expected, prefs.getString(key, null))) return false;
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+      edit.apply();
+      return true;
+    }
+    return edit.commit();
+  }
+
+  private static String bindingOf(String record) {
+    try {
+      return new JSONObject(record).optString("binding");
+    } catch (org.json.JSONException invalid) {
+      return "";
+    }
   }
 
   void pick(boolean load) {
@@ -76,62 +108,13 @@ final class LibraryPlace {
     return hex(MessageDigest.getInstance("SHA-256").digest(path.getBytes(StandardCharsets.UTF_8)));
   }
 
-  static String quote(String text, int offset) throws Exception {
-    String candidate =
-        text.substring(offset, Math.min(text.length(), offset + 512))
-            .trim()
-            .split("[\\r\\n]", 2)[0]
-            .replaceAll("[\\s\\p{Z}\\u0085]+", " ")
-            .trim();
-    candidate =
-        candidate
-            .substring(
-                0,
-                candidate.offsetByCodePoints(
-                    0, Math.min(96, candidate.codePointCount(0, candidate.length()))))
-            .trim();
-    try {
-      locate(text, candidate);
-      return candidate;
-    } catch (IOException ambiguous) {
-      /* include following context */
-    }
-    String value =
-        text.substring(offset, Math.min(text.length(), offset + 512))
-            .replaceAll("[\\s\\p{Z}\\u0085]+", " ")
-            .trim();
-    value =
-        value
-            .substring(
-                0,
-                value.offsetByCodePoints(0, Math.min(96, value.codePointCount(0, value.length()))))
-            .trim();
-    locate(text, value);
-    return value;
-  }
-
-  static int locate(String text, String quote) throws IOException {
-    if (quote.isEmpty() || quote.codePointCount(0, quote.length()) > 96)
-      throw new IOException("Invalid passage excerpt.");
-    StringBuilder pattern = new StringBuilder();
-    for (String word : quote.split(" ")) {
-      if (pattern.length() > 0) pattern.append("[\\s\\p{Z}\\u0085]+");
-      pattern.append(Pattern.quote(word));
-    }
-    Matcher m = Pattern.compile(pattern.toString()).matcher(text);
-    if (!m.find()) throw new IOException("Passage absent in this edition.");
-    int start = m.start();
-    if (m.find(start + Character.charCount(text.codePointAt(start))))
-      throw new IOException("This passage occurs more than once.");
-    return start;
+  private static boolean sameEdition(JSONObject a, JSONObject b) throws Exception {
+    return Native.checkedEdition(a.toString()).equals(Native.checkedEdition(b.toString()));
   }
 
   void verify(JSONObject e) throws Exception {
+    Native.checkedEdition(e.toString());
     long size = e.getLong("bytes");
-    if (size < 1 || size > 2147483648L || !e.getString("file").matches("[1-9][0-9]{0,18}"))
-      throw new IOException("Invalid file identity.");
-    for (String key : new String[] {"revision", "binding", "sha256"})
-      if (!e.getString(key).matches("[a-f0-9]{64}")) throw new IOException("Invalid edition.");
     MessageDigest md = MessageDigest.getInstance("SHA-256");
     try (InputStream f = activity.getContentResolver().openInputStream(source)) {
       if (f == null) throw new IOException("Book unavailable.");
@@ -153,15 +136,12 @@ final class LibraryPlace {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             JSONObject token = new JSONObject(prefs.getString("unsent:" + key, ""));
             JSONObject edition = token.getJSONObject("edition");
             JSONObject paired = new JSONObject(prefs.getString(key, ""));
-            for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"}) {
-              if (!edition.getString(field).equals(paired.getString(field)))
-                throw new IOException("The unsent place belongs to a different edition.");
-            }
+            if (!sameEdition(edition, paired))
+              throw new IOException("The unsent place belongs to a different edition.");
             verify(edition);
             Runnable jump = reader.resolve(token.getJSONObject("point"));
             activity.runOnUiThread(
@@ -176,17 +156,30 @@ final class LibraryPlace {
   }
 
   private static String label(JSONObject point) {
-    return point.has("page") ? "page "+point.optInt("page") : "section "+(1+point.optInt("section"))+" · "+point.optString("quote");
+    return point.has("page")
+        ? "page " + point.optInt("page")
+        : "section " + (1 + point.optInt("section")) + " · " + point.optString("quote");
   }
 
-  void sync(CloudBrowser cloud, boolean pull) { sync(cloud,pull,null); }
+  static void choosePlace(
+      Activity activity, JSONObject local, JSONObject incoming, Runnable apply) {
+    new AlertDialog.Builder(activity)
+        .setTitle("Choose a reading place")
+        .setMessage("Here: " + label(local) + "\nLibrary: " + label(incoming))
+        .setNegativeButton("Stay here", null)
+        .setPositiveButton("Use Library place", (dialog, which) -> apply.run())
+        .show();
+  }
 
-  void sync(CloudBrowser cloud, boolean pull,String expected) {
+  void sync(CloudBrowser cloud, boolean pull) {
+    sync(cloud, pull, null);
+  }
+
+  void sync(CloudBrowser cloud, boolean pull, String expected) {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             String paired = prefs.getString(key, null);
             if (paired == null)
               throw new IOException("First import a reading place from this book in Library.");
@@ -216,7 +209,8 @@ final class LibraryPlace {
             } catch (Exception error) {
               if (pull) throw error;
               String unsent = new JSONObject(body).getJSONObject("passage").toString();
-              if (!prefs.edit().putString("unsent:" + key, unsent).commit())
+              if (!updatePairing(
+                  prefs, key, paired, prefs.edit().putString("unsent:" + key, unsent)))
                 throw new IOException(
                     "Publish failed and the unsent place could not be saved.", error);
               throw new IOException(
@@ -227,8 +221,9 @@ final class LibraryPlace {
               throw new IOException("Unsupported Library passage protocol.");
             String next = reply.getString("generation");
             if (!next.matches("[a-f0-9]{64}")) throw new IOException("Invalid Library generation.");
-            if (expected!=null && !expected.equals(next))
-              throw new IOException("The published place changed. Pull the latest place to review it.");
+            if (expected != null && !expected.equals(next))
+              throw new IOException(
+                  "The published place changed. Pull the latest place to review it.");
             if (pull) {
               if (reply.getJSONArray("places").length() == 0)
                 throw new IOException("Publish a reading place in Library first.");
@@ -236,33 +231,45 @@ final class LibraryPlace {
                   remote = p.getJSONObject("edition");
               if (!p.getString("protocol").equals("library-passage") || p.getInt("version") != 1)
                 throw new IOException("Invalid Library reading place.");
-              for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"})
-                if (!remote.getString(field).equals(edition.getString(field)))
-                  throw new IOException("The paired file or revision differs.");
-              JSONObject incoming=p.getJSONObject("point");
+              if (!sameEdition(remote, edition))
+                throw new IOException("The paired file or revision differs.");
+              JSONObject incoming = p.getJSONObject("point");
               Runnable jump = reader.resolve(incoming);
-              JSONObject local=expected==null?incoming:reader.current();
-              String previous=prefs.getString("baseline:"+key,"");
-              boolean conflict=expected!=null && !local.toString().equals(previous)
-                  && !local.toString().equals(incoming.toString());
+              JSONObject local = expected == null ? incoming : reader.current();
+              String previous = prefs.getString("baseline:" + key, "");
+              boolean conflict =
+                  expected != null
+                      && Native.passageConflict(local.toString(), previous, incoming.toString());
               activity.runOnUiThread(
                   () -> {
                     if (reader.active()) {
-                      Runnable apply=()->{
-                        if (!reader.active()) return;
-                        jump.run();
-                        prefs.edit().putString(versionKey,next).putString("baseline:"+key,incoming.toString()).apply();
-                      };
-                      if (conflict) new android.app.AlertDialog.Builder(activity)
-                          .setTitle("Choose a reading place")
-                          .setMessage("Here: "+label(local)+"\nLibrary: "+label(incoming))
-                          .setNegativeButton("Stay here",null)
-                          .setPositiveButton("Use Library place",(d,w)->apply.run()).show();
+                      Runnable apply =
+                          () -> {
+                            if (!reader.active()) return;
+                            if (updatePairing(
+                                prefs,
+                                key,
+                                paired,
+                                prefs
+                                    .edit()
+                                    .putString(versionKey, next)
+                                    .putString("baseline:" + key, incoming.toString()))) jump.run();
+                          };
+                      if (conflict) choosePlace(activity, local, incoming, apply);
                       else apply.run();
                     }
                   });
             } else {
-              prefs.edit().putString(versionKey,next).putString("baseline:"+key,new JSONObject(body).getJSONObject("passage").getJSONObject("point").toString()).apply();
+              String point =
+                  new JSONObject(body).getJSONObject("passage").getJSONObject("point").toString();
+              if (!updatePairing(
+                  prefs,
+                  key,
+                  paired,
+                  prefs.edit().putString(versionKey, next).putString("baseline:" + key, point))) {
+                throw new IOException(
+                    "Published, but the local pairing changed or could not be saved.");
+              }
               message("Published your reading place.");
             }
           } catch (Exception e) {
@@ -280,8 +287,7 @@ final class LibraryPlace {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             String paired = prefs.getString(key, null);
             if (load) {
               ByteArrayOutputStream data = new ByteArrayOutputStream();
@@ -300,17 +306,25 @@ final class LibraryPlace {
                   || token.getInt("version") != 1) throw new IOException("Unsupported version.");
               if (paired != null) {
                 JSONObject old = new JSONObject(paired);
-                for (String field : new String[] {"file", "revision", "binding", "sha256", "bytes"})
-                  if (!old.getString(field).equals(edition.getString(field)))
-                    throw new IOException("Paired to a different edition.");
+                if (!sameEdition(old, edition))
+                  throw new IOException("Paired to a different edition.");
               }
               verify(edition);
               Runnable jump = reader.resolve(token.getJSONObject("point"));
               activity.runOnUiThread(
                   () -> {
                     if (!reader.active()) return;
-                    prefs.edit().putString(key,edition.toString()).putString("baseline:"+key,token.optJSONObject("point").toString()).apply();
-                    jump.run();
+                    if (updatePairing(
+                        prefs,
+                        key,
+                        paired,
+                        prefs
+                            .edit()
+                            .putString(key, edition.toString())
+                            .putString(
+                                "baseline:" + key, token.optJSONObject("point").toString()))) {
+                      jump.run();
+                    }
                   });
             } else {
               if (paired == null)

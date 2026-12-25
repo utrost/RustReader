@@ -1,5 +1,6 @@
 //! Keep fixed-layout pages at a stable logical size while rendering enough pixels
 //! for the current monitor, spread and zoom. All decoding runs off the UI thread.
+mod geometry;
 use crate::{
     book::Pdf,
     bookmarks::{Bookmark, Bookmarks, Place},
@@ -129,8 +130,7 @@ struct DragPreview {
 
 impl DragPreview {
     fn poll(&mut self) {
-        if let Some(result) = self.job.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.job = None;
+        if let Some(result) = crate::jobs::result(&mut self.job) {
             self.mark = result.ok().flatten();
         }
     }
@@ -415,17 +415,15 @@ impl FixedPages {
         };
         let ctx = ui.ctx();
         self.preview.poll();
-        if let Some(result) = self.selecting.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.selecting = None;
+        if let Some(result) = crate::jobs::result(&mut self.selecting) {
             self.selected = result?;
             if self.selected.is_none() {
                 return Err("Start and end on a word. For scanned pages, use Recognize scanned pages first.".into());
             }
             self.missed_selection = None;
         }
-        if let Some(found) = self.finding.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.finding = None;
-            self.found = Some(found);
+        if let Some(found) = crate::jobs::poll(&mut self.finding) {
+            self.found = Some(found?);
         }
         let view = View {
             size: ui.available_size().max(Vec2::splat(1.)),
@@ -650,10 +648,7 @@ impl FixedPages {
                     let crop = crops[logical];
                     let sheet = cached.show(ui, extent, i + 1, crop);
                     let full = originals[logical] * scales[logical];
-                    let page = egui::Rect::from_min_size(
-                        sheet.min - full * egui::vec2(crop[0], crop[1]),
-                        full,
-                    );
+                    let page = geometry::full_page(sheet, full, crop);
                     page_rects.push((i, sheet, page));
                     let paint = ui.painter().with_clip_rect(sheet.intersect(ui.clip_rect()));
                     if self.focus_page == Some(i) {
@@ -668,16 +663,10 @@ impl FixedPages {
                         );
                         self.focus_page = None;
                     }
-                    let screen_rect = |[left, top, right, bottom]: [f32; 4]| {
-                        egui::Rect::from_min_max(
-                            page.min + page.size() * egui::vec2(left, top),
-                            page.min + page.size() * egui::vec2(right, bottom),
-                        )
-                    };
                     for entry in &marks.entries {
                         for &bounds in entry.bookmark.page_boxes(i) {
                             paint.rect_filled(
-                                screen_rect(bounds),
+                                geometry::screen_rect(page, bounds),
                                 1.,
                                 egui::Color32::from_rgba_unmultiplied(174, 209, 59, 80),
                             );
@@ -685,12 +674,13 @@ impl FixedPages {
                     }
                     if let Some(mark) = self.preview.mark.as_ref().or(self.selected.as_ref()) {
                         for &bounds in mark.page_boxes(i) {
-                            let visible = screen_rect(bounds).intersect(paint.clip_rect());
+                            let visible =
+                                geometry::screen_rect(page, bounds).intersect(paint.clip_rect());
                             if visible.is_positive() {
                                 *selection_bounds = selection_bounds.union(visible);
                             }
                             paint.rect_filled(
-                                screen_rect(bounds),
+                                geometry::screen_rect(page, bounds),
                                 1.,
                                 egui::Color32::from_rgba_unmultiplied(73, 134, 220, 90),
                             );
@@ -715,10 +705,6 @@ impl FixedPages {
                                 }
                             }
                         }
-                        let normalized = |p: egui::Pos2| {
-                            let n = (p - page.min) / page.size();
-                            [n.x, n.y]
-                        };
                         if !self.draw_region && input.clicked_by(egui::PointerButton::Primary) {
                             self.cancel_selection();
                         }
@@ -727,7 +713,8 @@ impl FixedPages {
                                 if !self.draw_region {
                                     self.cancel_selection();
                                 }
-                                self.drag = Some((i, normalized(sheet.clamp(start))));
+                                self.drag =
+                                    Some((i, geometry::normalized(page, sheet.clamp(start))));
                             }
                         }
                         if let (Some((index, start)), Some(to)) =
@@ -753,8 +740,8 @@ impl FixedPages {
                                         egui::StrokeKind::Inside,
                                     );
                                     if released && rect.is_positive() {
-                                        let [left, top] = normalized(rect.min);
-                                        let [right, bottom] = normalized(rect.max);
+                                        let [left, top] = geometry::normalized(page, rect.min);
+                                        let [right, bottom] = geometry::normalized(page, rect.max);
                                         self.region = Some((i, [left, top, right, bottom]));
                                         self.draw_region = false;
                                     }

@@ -33,6 +33,7 @@ public final class FixedActivity extends Activity
   private final java.util.ArrayDeque<Bundle> history = new java.util.ArrayDeque<>();
   private java.util.function.Consumer<org.json.JSONArray> updateFields;
   private boolean inspectingComic;
+  private final BookActions bookActions = new BookActions();
   private LibraryPlace libraryPlace;
   private CloudBrowser cloud;
   private Dictionary dictionary;
@@ -197,29 +198,8 @@ public final class FixedActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
-    if (request == LibraryPlace.IMPORT || request == LibraryPlace.EXPORT) {
-      if (libraryPlace != null && result == RESULT_OK && data != null)
-        libraryPlace.finish(request == LibraryPlace.IMPORT, data.getData());
-      libraryPlace = null;
+    if (bookActions.finish(request, result, data, getIntent().getData(), dictionary, cloud, export))
       return;
-    }
-    if (request == Dictionary.PICK) {
-      if (result == RESULT_OK) dictionary.picked(data);
-      return;
-    }
-    if (request == CloudBrowser.EDITED_BOOK) {
-      cloud.editedBook(result == RESULT_OK ? data : null);
-      return;
-    }
-    if (request == CloudBrowser.TREE) {
-      if (result == RESULT_OK) cloud.destination(data);
-      return;
-    }
-    if (request == FileExport.REQUEST) {
-      export.finish(
-          result == RESULT_OK && data != null ? data.getData() : null, getIntent().getData());
-      return;
-    }
     if (request == 1 && result == RESULT_OK && data != null && data.getData() != null) {
       Uri selected = data.getData();
       DocumentAccess.retain(this, selected);
@@ -336,16 +316,6 @@ public final class FixedActivity extends Activity
         .show();
   }
 
-  private void libraryPlace(boolean loadPlace) {
-    libraryPlace(loadPlace, false);
-  }
-
-  private void libraryPlace(boolean loadPlace, boolean sync) {
-    prepareLibraryPlace();
-    if (sync) libraryPlace.sync(cloud, loadPlace);
-    else libraryPlace.pick(loadPlace);
-  }
-
   private void prepareLibraryPlace() {
     prepareLibraryPlace(position.page);
   }
@@ -393,19 +363,15 @@ public final class FixedActivity extends Activity
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
     if (document != null && ready) {
-      items.put("Forget Library pairing…", () -> LibraryPlace.forget(this, document.identity));
-      if (getSharedPreferences("library-place-v1", 0).contains("unsent:" + document.identity)) {
-        items.put(
-            "Restore last unsent place",
-            () -> {
-              prepareLibraryPlace();
-              libraryPlace.restoreUnsent();
-            });
-      }
-      items.put("Pull synced Library place", () -> libraryPlace(true, true));
-      items.put("Publish current Library place", () -> libraryPlace(false, true));
-      items.put("Import Library reading place…", () -> libraryPlace(true));
-      items.put("Export Library reading place…", () -> libraryPlace(false));
+      bookActions.libraryMenu(
+          items,
+          this,
+          document.identity,
+          () -> {
+            prepareLibraryPlace();
+            return libraryPlace;
+          },
+          cloud);
     }
     toolbar.showMore(items);
   }
@@ -514,11 +480,11 @@ public final class FixedActivity extends Activity
       layoutFraction = null;
     }
     ready = true;
-    String resume=getIntent().getStringExtra("libraryResume");
-    if (resume!=null) {
+    String resume = getIntent().getStringExtra("libraryResume");
+    if (resume != null) {
       getIntent().removeExtra("libraryResume");
       prepareLibraryPlace();
-      libraryPlace.sync(cloud,true,resume);
+      libraryPlace.sync(cloud, true, resume);
     }
     if (focusPage >= first && focusPage < last) {
       view.focusPage(focusPage, linkPoint);

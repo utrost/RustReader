@@ -330,8 +330,7 @@ impl Panel {
                 }));
             }
         }
-        if let Some(result) = self.compiling.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.compiling = None;
+        if let Some(result) = crate::jobs::result(&mut self.compiling) {
             match result {
                 Ok(pattern) => {
                     self.pattern = Some(pattern.clone());
@@ -454,12 +453,7 @@ impl Panel {
                 scroll = scroll.vertical_scroll_offset(top + stride - height);
             }
         }
-        if let Some(result) = self
-            .loading_excerpt
-            .as_ref()
-            .and_then(|job| job.try_recv().ok())
-        {
-            self.loading_excerpt = None;
+        if let Some(result) = crate::jobs::result(&mut self.loading_excerpt) {
             self.excerpt = result.ok();
         }
         let mut copy = shortcut.then(|| {

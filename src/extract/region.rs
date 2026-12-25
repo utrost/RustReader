@@ -73,8 +73,7 @@ impl Region {
         options: &mut crate::options::Options,
         filename: &str,
     ) -> Result<Event> {
-        if let Some(result) = self.preview.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.preview = None;
+        if let Some(result) = crate::jobs::result(&mut self.preview) {
             let (raster, size) = result?;
             self.page_size = Some(size);
             let image = egui::ColorImage::from_rgba_unmultiplied(
@@ -83,8 +82,7 @@ impl Region {
             );
             self.texture = Some(ctx.load_texture("region preview", image, Default::default()));
         }
-        if let Some(result) = self.job.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.job = None;
+        if let Some(result) = crate::jobs::result(&mut self.job) {
             match result? {
                 Prepared::Figure(png, caption, reference) => {
                     self.figure = Some((png, caption, reference))

@@ -239,9 +239,8 @@ impl Extract {
     }
 
     fn pdf(&mut self, ui: &mut egui::Ui, engine: &Engine, page: usize, count: usize) {
-        if let Some(done) = self.listing.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.images = Some(done);
-            self.listing = None;
+        if let Some(done) = crate::jobs::poll(&mut self.listing) {
+            self.images = Some(done.unwrap_or_else(|error| (page, Err(error))));
         }
         let number = page + 1;
         if ui.button("Select rectangular region…").clicked() {
@@ -365,12 +364,7 @@ impl Extract {
         {
             self.range = None;
         }
-        if let Some(update) = self
-            .source_change
-            .as_ref()
-            .and_then(|job| job.try_recv().ok())
-        {
-            self.source_change = None;
+        if let Some(update) = crate::jobs::result(&mut self.source_change) {
             update?;
         }
         if let Some(done) = self.range_write.as_ref().and_then(progress::Job::poll) {
@@ -430,13 +424,10 @@ impl Extract {
                 }
             }
         }
-        if let Some(status) = self.writing.as_ref().and_then(|job| job.try_recv().ok()) {
-            self.writing = None;
+        if let Some(status) = crate::jobs::result(&mut self.writing) {
             status?;
         }
-        let Some(result) =
-            region_file.or_else(|| self.content.as_ref().and_then(|job| job.try_recv().ok()))
-        else {
+        let Some(result) = region_file.or_else(|| crate::jobs::result(&mut self.content)) else {
             return Ok(());
         };
         self.content = None;

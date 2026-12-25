@@ -61,9 +61,8 @@ impl Lookup {
         let Some(word) = self.word.clone() else {
             return;
         };
-        if let Some(result) = self.job.as_ref().and_then(|j| j.try_recv().ok()) {
-            self.result = result;
-            self.job = None;
+        if let Some(result) = crate::jobs::poll(&mut self.job) {
+            self.result = result.unwrap_or_else(|message| message);
         }
         let modal=egui::Modal::new("offline dictionary".into()).show(ctx, |ui| {
             ui.set_width(350.);

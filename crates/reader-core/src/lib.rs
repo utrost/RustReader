@@ -447,3 +447,5 @@ mod pagination_tests {
         assert_eq!(&c.text[c.legacy_offset(2)..], "Öl");
     }
 }
+
+pub mod passage;

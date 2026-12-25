@@ -7,6 +7,15 @@ final class Native {
     System.loadLibrary("rustreader_android");
   }
 
+  static native String passageQuote(String chapter, int offset) throws IOException;
+
+  static native int passageOffset(String chapter, String quote) throws IOException;
+
+  static native boolean passageConflict(String local, String baseline, String incoming)
+      throws IOException;
+
+  static native String checkedEdition(String json) throws IOException;
+
   static native String define(int fd, String word) throws IOException;
 
   static native void annotatedCopy(int fd, String library, String notes, String output)
@@ -44,15 +53,22 @@ final class Native {
       String address, String user, String password, String selection, boolean link)
       throws IOException;
 
-  static native String cloudUpload(
-      String address, String user, String password, String href, String etag, String snapshot)
+  interface UploadCheckpoint {
+    String save(String entry);
+  }
+
+  static native String syncEditedBook(
+      String address,
+      String user,
+      String password,
+      String entry,
+      String etag,
+      String snapshot,
+      String previousHash,
+      String hash,
+      String newName,
+      UploadCheckpoint checkpoint)
       throws IOException;
-
-  static native String cloudRename(
-      String address, String user, String password, String entry, String name) throws IOException;
-
-  static native String cloudRevision(
-      String address, String user, String password, String entry, String digest) throws IOException;
 
   static native String cloudDownload(
       String address,

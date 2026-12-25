@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod appearance;
 mod book;
+mod book_details;
 mod bookmarks;
 mod cloud;
 mod comic;
@@ -14,6 +15,7 @@ mod find_panel;
 mod find_saved;
 mod fixed;
 mod illustrations;
+mod jobs;
 mod keyboard;
 mod library_passage;
 mod linked_note;
@@ -29,6 +31,7 @@ mod page_actions;
 mod pagination;
 mod passage;
 mod pdf_navigation;
+mod reader_input;
 mod recent;
 mod search;
 mod section_range;
@@ -191,6 +194,8 @@ struct Reader {
     restore: bool,
     save_at: Option<Instant>,
     warning: String,
+    library_status: Option<reader_core::Result<String>>,
+    position_error: Option<String>,
 }
 impl Reader {
     fn find_selection(&mut self, quote: &str) -> bool {
@@ -346,6 +351,8 @@ impl Reader {
             note_selection: None,
             linked_note: None,
             warning: String::new(),
+            library_status: None,
+            position_error: None,
         };
         if let (Document::Epub(e), Some(spine)) = (&r.doc, &r.pos.spine) {
             if let Some(index) = e.chapters.iter().position(|(id, _)| id == spine) {
@@ -361,6 +368,7 @@ impl Reader {
     }
     fn load_position(&mut self) {
         self.warning.clear();
+        self.library_status = None;
         self.highlight = self
             .next_highlight
             .as_ref()
@@ -722,18 +730,15 @@ impl Reader {
         self.pos.layout = None;
         self.save_at = None;
         match result {
-            Ok(()) if self.warning.starts_with("Could not save reading position:") => {
-                self.warning.clear();
-            }
             Err(error) => {
                 // A Windows reader of the previous JSON can temporarily deny
                 // atomic replacement. Keep the newest position for another try.
                 if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
                     self.save_at = Some(Instant::now() + Duration::from_secs(1));
                 }
-                self.warning = format!("Could not save reading position: {error}");
+                self.position_error = Some(format!("Could not save reading position: {error}"));
             }
-            Ok(()) => (),
+            Ok(()) => self.position_error = None,
         }
     }
     fn show_item(&mut self, page: usize, figure: Option<usize>) {
@@ -920,10 +925,7 @@ impl SuspendedTab {
         reader.pos.layout = reader.pages.snapshot(reader.flow.chapter(&reader.chapter));
         Self {
             pos: reader.pos,
-            retry_save: reader.save_at.is_some()
-                || reader
-                    .warning
-                    .starts_with("Could not save reading position:"),
+            retry_save: reader.save_at.is_some() || reader.position_error.is_some(),
             back: reader.back,
             selection: reader.selection,
             highlight: reader.highlight,
@@ -1021,10 +1023,15 @@ impl App {
         self.theme = reader.style().theme;
         self.theme.apply(ctx);
         reader.restore = true;
-        if self.cloud.resume_book.as_ref().is_some_and(|(path,_)| path.canonicalize().ok().as_ref()==Some(&reader.path)) {
-            if let Some((_,version))=self.cloud.resume_book.take() {
-                if let Err(message)=reader.cloud_handoff(&self.cloud,ctx,&version) {
-                    reader.warning=message;
+        if self
+            .cloud
+            .resume_book
+            .as_ref()
+            .is_some_and(|(path, _)| path.canonicalize().ok().as_ref() == Some(&reader.path))
+        {
+            if let Some((_, version)) = self.cloud.resume_book.take() {
+                if let Err(message) = reader.cloud_handoff(&self.cloud, ctx, &version) {
+                    reader.library_status = Some(Err(message));
                 }
             }
         }
@@ -1242,157 +1249,14 @@ impl eframe::App for App {
         let left_was_open = self.contents
             || self.find.open
             || self.reader.as_ref().is_some_and(|r| r.previews.open);
-        let busy = self.recent_books.is_some()
-            || self.cloud.open
-            || self.reader.as_ref().is_some_and(|r| r.dictionary.active())
-            || self.find.dialog()
-            || self.options_open
-            || self.keyboard_help
-            || self.page_actions.is_some()
-            || self.marks_panel.editing()
-            || self.reader.as_ref().is_some_and(|r| {
-                r.fixed.navigation.dialog
-                    || r.illustrations.expanded.is_some()
-                    || r.metadata_editor.active()
-                    || r.extract.active()
-                    || r.extended.reviewing()
-            });
-        if !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
-            self.keyboard_help = true;
-        }
-        let switch_focus =
-            !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F6));
-        let focus_toolbar = switch_focus && !ctx.wants_keyboard_input();
-        if switch_focus {
-            if focus_toolbar {
-                self.focus_mode = false;
-            } else {
-                ctx.memory_mut(|m| {
-                    if let Some(id) = m.focused() {
-                        m.surrender_focus(id);
-                    }
-                });
-            }
-        }
-        let page_shortcut =
-            !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F7));
-        let open_shortcut =
-            !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O));
-        let searchable = !busy
-            && self
-                .reader
-                .as_ref()
-                .is_some_and(|r| !matches!(r.doc, Document::Comic(_)));
-        if searchable
-            && ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::E,
-                )
-            })
-        {
-            if let Some(r) = &mut self.reader {
-                r.extract.open_range(&r.doc, &r.pos);
-            }
-        }
-        let mut focus_find =
-            searchable && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-        if searchable {
-            if let Some(r) = &mut self.reader {
-                if focus_find && r.find_phrase.is_none() {
-                    let quote = r
-                        .selection
-                        .as_ref()
-                        .and_then(|range| r.chapter.text.get(range.clone()))
-                        .or_else(|| r.fixed.selected.as_ref().map(|mark| mark.quote.as_str()));
-                    if let Some(quote) = quote.filter(|s| !s.trim().is_empty()) {
-                        match reader_core::search::selected_phrase(quote) {
-                            Ok(phrase) => r.find_phrase = Some(phrase),
-                            Err(e) => r.warning = e,
-                        }
-                    }
-                }
-                if let Some(phrase) = r.find_phrase.take() {
-                    r.selection = None;
-                    r.fixed.selected = None;
-                    self.find.find_phrase(phrase);
-                    focus_find = true;
-                }
-            }
-        }
-        let step = searchable
-            .then(|| {
-                ctx.input_mut(|i| {
-                    if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3) {
-                        Some(false)
-                    } else {
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::F3)
-                            .then_some(true)
-                    }
-                })
-            })
-            .flatten();
-        if focus_find || step.is_some() {
-            self.find.open = true;
-            self.contents = false;
-            focus_find |= self.find.hits.is_empty();
-        }
-        if !busy
-            && self.reader.is_some()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F9))
-        {
-            self.focus_mode = !self.focus_mode;
-        }
-        if focus_find || step.is_some() {
-            if let Some(r) = &mut self.reader {
-                if r.previews.open {
-                    r.previews.toggle();
-                }
-            }
-        }
-        if focus_find || step.is_some() || open_shortcut {
-            self.focus_mode = false;
-        }
-        if !self.find.dialog()
-            && !self.reader.as_ref().is_some_and(|r| {
-                r.fixed.navigation.dialog
-                    || r.metadata_editor.active()
-                    || r.extract.active()
-                    || r.extended.reviewing()
-            })
-            && !self.options_open
-            && !self.keyboard_help
-            && self.page_actions.is_none()
-            && !self
-                .reader
-                .as_ref()
-                .is_some_and(|r| r.illustrations.expanded.is_some())
-            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            if let Some(reader) = self.reader.as_mut().filter(|r| r.extended.active()) {
-                reader.extended.clear();
-            } else if let Some(reader) = self
-                .reader
-                .as_mut()
-                .filter(|r| r.fixed.can_cancel_selection())
-            {
-                reader.fixed.cancel_selection();
-            } else if self.marks_panel.editing() {
-                self.marks_panel.close_editor();
-            } else if self.focus_mode {
-                self.focus_mode = false;
-            } else if self.marks_panel.open {
-                self.marks_panel.open = false;
-            } else if self.find.open {
-                self.find.open = false;
-            } else if self.reader.as_ref().is_some_and(|r| r.previews.open) {
-                self.reader.as_mut().unwrap().previews.toggle();
-            } else if self.contents {
-                self.contents = false;
-            } else {
-                self.details = false;
-            }
-        }
+        let reader_input::Shortcuts {
+            busy,
+            focus_toolbar,
+            page_shortcut,
+            open_shortcut,
+            mut focus_find,
+            step,
+        } = self.reader_input(ctx);
         if self.focus_mode && ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y < 36.)) {
             egui::Area::new("show reading controls".into())
                 .anchor(egui::Align2::LEFT_TOP, [8., 4.])
@@ -1637,35 +1501,7 @@ impl eframe::App for App {
                                     self.cloud.browse(false);
                                     ui.close_menu();
                                 }
-                                ui.menu_button("Library reading place", |ui| {
-                                    for (label, import) in [("Import reading place…", true), ("Export reading place…", false)] {
-                                        if ui.add_enabled(r.exchange_job.is_none(), egui::Button::new(label)).clicked() {
-                                            ui.close_menu();
-                                            if let Err(message) = r.exchange_file(import, ctx) { r.warning = message; }
-                                        }
-                                    }
-                                    for (label,pull) in [("Pull synced place",true),("Publish current place",false)] {
-                                        if ui.add_enabled(r.exchange_job.is_none(),egui::Button::new(label)).clicked(){
-                                            ui.close_menu();
-                                            if let Err(message)=r.cloud_place(pull,&self.cloud,ctx){r.warning=message;}
-                                        }
-                                    }
-                                    if r.exchange_job.is_none() && r.statefile.with_extension("library-unsent.json").exists() && ui.button("Restore last unsent place").clicked() {
-                                        ui.close_menu();
-                                        if let Err(message) = r.restore_unsent(ctx) { r.warning = message; }
-                                    }
-                                    if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
-                                        ui.close_menu();
-                                        if tinyfiledialogs::message_box_yes_no("Forget Library pairing", "Remove the pairing for this book? Reading progress will be kept.", tinyfiledialogs::MessageBoxIcon::Question, tinyfiledialogs::YesNo::No) == tinyfiledialogs::YesNo::Yes {
-                                            for suffix in ["library-edition.json", "library-sync.json", "library-unsent.json"] {
-                                                if let Err(e) = std::fs::remove_file(r.statefile.with_extension(suffix)) {
-                                                    if e.kind()!=std::io::ErrorKind::NotFound { r.warning=e.to_string(); }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if r.exchange_job.is_some() && ui.button("Cancel edition check").clicked() { r.exchange_job=None; ui.close_menu(); }
-                                });
+                                library_passage::menu(ui,ctx,r,&self.cloud);
                                 if ui.button("Upload edited book to Nextcloud…").clicked() {
                                     self.cloud.browse(true);
                                     ui.close_menu();
@@ -1944,9 +1780,11 @@ impl eframe::App for App {
         if let Err(e) = r.marks.poll(ctx) {
             r.warning = format!("Could not read bookmarks: {e}");
         }
-        if let Some(index) = r.progress_job.as_ref().and_then(|job| job.try_recv().ok()) {
-            r.progress = index;
-            r.progress_job = None;
+        if let Some(index) = jobs::poll(&mut r.progress_job) {
+            match index {
+                Ok(index) => r.progress = index,
+                Err(message) => r.warning = message,
+            }
         }
         r.orient(ctx);
         let go_to_shortcut = !busy
@@ -2021,71 +1859,14 @@ impl eframe::App for App {
         let max_side_width = (width * 0.48).clamp(164., 540.);
         self.marks_panel.show(ctx, r, self.focus_mode);
         if self.details && !self.focus_mode {
-            r.load_details(ctx);
-            egui::SidePanel::right("details")
-                .frame(self.theme.side_panel(ctx))
-                .default_width(315_f32.min(max_side_width))
-                .width_range(160.0..=max_side_width)
-                .show(ctx, |ui| {
-                    ui.add_space(5.);
-                    ui.horizontal(|ui| {
-                        ui.heading("Book details");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
-                                self.details = false;
-                            }
-                        });
-                    });
-                    if matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
-                        r.extract.metadata_button(ui, &r.path);
-                        r.metadata_editor.button(ui, &r.path);
-                    }
-                    match &r.doc {
-                        Document::Pdf(p) if !p.details_loaded => {
-                            ui.label("Reading PDF metadata…");
-                        }
-                        Document::Comic(c) if c.details_pending() => {
-                            ui.label("Reading ComicInfo.xml…");
-                        }
-                        _ => (),
-                    }
-                    ui.separator();
-                    let fields = r.doc.fields();
-                    if fields.len() > 6 {
-                        metadata_text::singleline(ui, &mut self.details_filter, |field| {
-                            field.hint_text("Filter fields")
-                        });
-                    }
-                    let query = metadata_text::display(self.details_filter.trim()).to_lowercase();
-                    let matches = |key: &str, value: &str| {
-                        query.is_empty()
-                            || key.to_lowercase().contains(&query)
-                            || value.to_lowercase().contains(&query)
-                    };
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        crate::keyboard::scroll_region(ui, "Scroll book details");
-                        let mut found = false;
-                        for (k, v) in fields {
-                            let k = metadata_text::display(k);
-                            let v = metadata_text::display(v);
-                            if !matches(&k, &v) {
-                                continue;
-                            }
-                            found = true;
-                            ui.label(egui::RichText::new(k).small().strong());
-                            ui.label(v);
-                            ui.add_space(8.)
-                        }
-                        let path = r.path.to_string_lossy();
-                        let file = metadata_text::display(&path);
-                        if matches("File", &file) {
-                            ui.label(egui::RichText::new("File").small().strong());
-                            ui.label(file);
-                        } else if !found {
-                            ui.label("No matching fields.");
-                        }
-                    });
-                });
+            book_details::show(
+                ctx,
+                r,
+                self.theme,
+                &mut self.details,
+                &mut self.details_filter,
+                max_side_width,
+            );
         }
         if self.contents {
             if let Document::Pdf(p) = &mut r.doc {
@@ -2377,7 +2158,13 @@ impl eframe::App for App {
                 });
         }
         let selecting = r.extended.active() && !r.extended.reviewing();
-        if selecting || r.extract.has_status() || r.fixed.draw_region || !r.warning.is_empty() {
+        if selecting
+            || r.extract.has_status()
+            || r.fixed.draw_region
+            || !r.warning.is_empty()
+            || r.library_status.is_some()
+            || r.position_error.is_some()
+        {
             let frame = egui::Frame::side_top_panel(&ctx.style())
                 .fill(self.theme.chrome())
                 .inner_margin(egui::Margin::symmetric(10, 4));
@@ -2402,6 +2189,33 @@ impl eframe::App for App {
                                 r.fixed.cancel_selection();
                             }
                         });
+                    }
+                    if let Some(message) = &r.position_error {
+                        if ui
+                            .horizontal_wrapped(|ui| {
+                                ui.colored_label(ui.visuals().error_fg_color, message);
+                                ui.small_button("Dismiss save error").clicked()
+                            })
+                            .inner
+                        {
+                            r.position_error = None;
+                        }
+                    }
+                    if let Some(status) = &r.library_status {
+                        let dismiss = ui
+                            .horizontal_wrapped(|ui| {
+                                match status {
+                                    Ok(message) => ui.label(message),
+                                    Err(error) => {
+                                        ui.colored_label(ui.visuals().error_fg_color, error)
+                                    }
+                                };
+                                ui.small_button("Dismiss notice").clicked()
+                            })
+                            .inner;
+                        if dismiss {
+                            r.library_status = None;
+                        }
                     }
                     if !r.warning.is_empty() {
                         ui.horizontal_wrapped(|ui| {
@@ -2813,13 +2627,13 @@ impl eframe::App for App {
         }
         if let Some(mark) = r.note_selection.take() {
             if let Err(message) = r.start_linked_note(mark, &self.cloud, ctx) {
-                r.warning = message;
+                r.library_status = Some(Err(message));
             }
         }
         if let Some(dialog) = &mut r.linked_note {
             if let Some(message) = dialog.show(ctx) {
                 r.linked_note = None;
-                r.warning = message;
+                r.library_status = (!message.is_empty()).then_some(Ok(message));
             }
         }
         if r.save_at.is_some_and(|deadline| deadline <= Instant::now()) {
