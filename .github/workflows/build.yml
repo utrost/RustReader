@@ -22,10 +22,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: rustup update stable --no-self-update
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      - name: Check release versions
+        if: runner.os == 'Linux'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python packaging/check-version.py ${BASE_SHA:+"$BASE_SHA"}
       - name: Install Linux keyboard and JPEG build dependencies
         if: runner.os == 'Linux'
         run: |
