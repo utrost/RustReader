@@ -3,6 +3,7 @@ mod catalogue;
 mod edited_book;
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub use catalogue::{Catalogue, Publication};
+pub use edited_book::EditedCopy;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

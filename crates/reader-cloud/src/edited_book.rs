@@ -2,15 +2,19 @@
 use super::{Account, Entry, Result};
 use std::fs::File;
 
+pub struct EditedCopy<'a> {
+    pub snapshot: &'a File,
+    pub downloaded_digest: &'a str,
+    pub edited_digest: &'a str,
+    pub rename_to: Option<&'a str>,
+}
+
 impl Account {
     pub fn sync_edited(
         &self,
         selected: &Entry,
         saved_tag: &str,
-        snapshot: &File,
-        saved_digest: &str,
-        digest: &str,
-        name: Option<&str>,
+        copy: EditedCopy<'_>,
         checkpoint: impl FnMut(&Entry) -> Result<()>,
     ) -> Result<String> {
         let entry = self.refresh(selected)?;
@@ -19,11 +23,11 @@ impl Account {
         }
         exchange(
             entry,
-            saved_digest != digest,
-            name,
-            |e| self.upload(&e.href, &e.etag, snapshot),
+            copy.downloaded_digest != copy.edited_digest,
+            copy.rename_to,
+            |e| self.upload(&e.href, &e.etag, copy.snapshot),
             |e, name| self.rename(e, name),
-            |e| self.verified_revision(e, digest),
+            |e| self.verified_revision(e, copy.edited_digest),
             checkpoint,
         )
     }

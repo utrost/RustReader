@@ -33,10 +33,8 @@ pub struct Navigation {
 
 impl Navigation {
     pub fn visible(&mut self, ctx: &egui::Context, engine: &Engine, visible: Range<usize>) {
-        if let Some(result) = crate::jobs::poll(&mut self.loading) {
-            if let Ok(pages) = result {
-                (self.first, self.pages) = pages;
-            }
+        if let Some(Ok(pages)) = crate::jobs::poll(&mut self.loading) {
+            (self.first, self.pages) = pages;
         }
         if self.loading.is_none()
             && (self.first != visible.start || self.pages.len() != visible.len())

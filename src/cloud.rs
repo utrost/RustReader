@@ -181,10 +181,12 @@ impl Upload {
         account.sync_edited(
             &self.entry,
             &self.copy.etag,
-            &snapshot,
-            &self.copy.digest,
-            &digest,
-            rename.then_some(local_name),
+            reader_cloud::EditedCopy {
+                snapshot: &snapshot,
+                downloaded_digest: &self.copy.digest,
+                edited_digest: &digest,
+                rename_to: rename.then_some(local_name),
+            },
             |entry| {
                 let next = if entry.href == self.entry.href {
                     record.clone()

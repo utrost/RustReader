@@ -34,7 +34,7 @@ fn write<T: Serialize>(path: &Path, data: &T) -> Result<()> {
 enum Outcome {
     Note(super::linked_note::Dialog),
     Restore(Point),
-    Import(Passage),
+    Import(Passage, bool),
     Pull(Passage, String),
     Published,
     Exported,
@@ -78,25 +78,26 @@ impl Drop for Job {
     }
 }
 
-fn acknowledge_publish(
-    state: &Path,
-    target: &Edition,
-    point: &Point,
-    generation: &str,
-) -> Result<()> {
-    let _lock = crate::file_state::lock(state).map_err(|e| e.to_string())?;
-    if read::<Edition>(&state.with_extension("library-edition.json"))
-        .ok()
-        .as_ref()
-        == Some(target)
-    {
-        write(&state.with_extension("library-last-point.json"), point)?;
-        write(
-            &state.with_extension("library-sync.json"),
-            &(&target.binding, generation),
-        )?;
+fn lock_pairing(state: &Path, target: &Edition) -> Result<std::fs::File> {
+    let lock = crate::file_state::lock(state).map_err(|e| e.to_string())?;
+    if &read::<Edition>(&state.with_extension("library-edition.json"))? != target {
+        return Err("The Library pairing changed.".into());
     }
-    Ok(())
+    Ok(lock)
+}
+
+fn save_unsent(state: &Path, passage: &Passage) -> Result<()> {
+    let _lock = lock_pairing(state, &passage.edition)?;
+    write(&state.with_extension("library-unsent.json"), passage)
+}
+
+fn save_synced(state: &Path, target: &Edition, point: &Point, generation: &str) -> Result<()> {
+    let _lock = lock_pairing(state, target)?;
+    write(&state.with_extension("library-last-point.json"), point)?;
+    write(
+        &state.with_extension("library-sync.json"),
+        &(&target.binding, generation),
+    )
 }
 
 impl Reader {
@@ -291,7 +292,7 @@ impl Reader {
         let edition: Edition = read(&self.statefile.with_extension("library-edition.json"))
             .map_err(|_| "First import a reading place from this book in Library.")?;
         let cursor = self.statefile.with_extension("library-sync.json");
-        let unsent = self.statefile.with_extension("library-unsent.json");
+
         let account = cloud.passage_account();
         let target = edition.clone();
         let baseline = self.statefile.with_extension("library-last-point.json");
@@ -324,7 +325,7 @@ impl Reader {
             });
             let body = match (request, publish.as_ref()) {
                 (Err(error), Some(passage)) => {
-                    write(&unsent, passage)
+                    save_unsent(&state, passage)
                         .map_err(|e| format!("{error} Could not save the unsent place: {e}"))?;
                     return Err(format!(
                         "{error} Your unsent place was saved on this device."
@@ -341,32 +342,34 @@ impl Reader {
                 .as_str()
                 .filter(|s| digest(s))
                 .ok_or("Missing Library generation.")?;
-            if expected.as_ref().is_some_and(|v| v!=generation) {
+            if expected.as_ref().is_some_and(|v| v != generation) {
                 return Err("The published place changed. Pull the latest place to review it.".into());
             }
-            if pull {
-                let value = reply["places"]
-                    .as_array()
-                    .and_then(|v| v.first())
-                    .ok_or("Publish a reading place in Library first.")?;
-                let p: Passage = serde_json::from_value(value["passage"].clone())
-                    .map_err(|_| "Invalid Library place.")?;
-                if p.protocol != "library-passage" || p.version != 1 || p.edition != target {
-                    return Err("The paired Library file or revision differs.".into());
-                }
-                if let Some(local)=local.as_ref() {
-                    let old=read::<Point>(&baseline).ok();
-                    if conflict(local,old.as_ref(),&p.point) {
-                        write(&unsent,&Passage{protocol:"library-passage".into(),version:1,edition:target.clone(),point:local.clone()})?;
-                        return Err(format!("Both devices moved. Here: {}. Library: {}. Pull synced place to use Library, or keep reading here.",local.label(),p.point.label()));
-                    }
-                }
-                Ok(Outcome::Pull(p,generation.to_owned()))
-            } else {
-                // Commit an acknowledged publish even if the reader closed during the request.
-                acknowledge_publish(&state,&target,&publish.as_ref().ok_or("Missing published place.")?.point,generation)?;
-                Ok(Outcome::Published)
+            if let Some(published) = publish {
+                save_synced(&state, &target, &published.point, generation)?;
+                return Ok(Outcome::Published);
             }
+            let value = reply["places"]
+                .as_array()
+                .and_then(|v| v.first())
+                .ok_or("Publish a reading place in Library first.")?;
+            let incoming: Passage = serde_json::from_value(value["passage"].clone())
+                .map_err(|_| "Invalid Library place.")?;
+            if incoming.protocol != "library-passage" || incoming.version != 1 || incoming.edition != target {
+                return Err("The paired Library file or revision differs.".into());
+            }
+            if let Some(point) = local {
+                let previous = read::<Point>(&baseline).ok();
+                if conflict(&point, previous.as_ref(), &incoming.point) {
+                    let message = format!(
+                        "Both devices moved. Here: {}. Library: {}. Pull synced place to use Library, or keep reading here.",
+                        point.label(), incoming.point.label()
+                    );
+                    save_unsent(&state, &Passage { point, ..incoming })?;
+                    return Err(message);
+                }
+            }
+            Ok(Outcome::Pull(incoming, generation.to_owned()))
         })
     }
 
@@ -384,6 +387,7 @@ impl Reader {
             return Err("An edition check is already running.".into());
         }
         let pairing = self.statefile.with_extension("library-edition.json");
+        let already_paired = pairing.exists();
         let (passage, output) = if import {
             let Some(name) = tinyfiledialogs::open_file_dialog(
                 "Import Library reading place",
@@ -393,7 +397,7 @@ impl Reader {
                 return Ok(());
             };
             let p: Passage = read(Path::new(&name))?;
-            if pairing.exists() && read::<Edition>(&pairing)? != p.edition {
+            if already_paired && read::<Edition>(&pairing)? != p.edition {
                 return Err("Different Library file or edition. Remove the pairing before linking another file.".into());
             }
             (p, None)
@@ -433,7 +437,7 @@ impl Reader {
                 write(&path, &passage)?;
                 Ok(Outcome::Exported)
             } else {
-                Ok(Outcome::Import(passage))
+                Ok(Outcome::Import(passage, already_paired))
             }
         })
     }
@@ -448,7 +452,7 @@ impl Reader {
         };
         self.exchange_job = None;
         let applied = result.and_then(|outcome| {
-            let (passage, generation) = match outcome {
+            let (passage, generation, already_paired) = match outcome {
                 Outcome::Note(dialog) => {
                     self.linked_note = Some(dialog);
                     return Ok("Choose a linked note.");
@@ -458,24 +462,31 @@ impl Reader {
                     self.jump(&place, Vec::new(), ctx);
                     return Ok("Restored your unsent reading place.");
                 }
-                Outcome::Import(p) => (p, None),
-                Outcome::Pull(p, generation) => (p, Some(generation)),
+                Outcome::Import(p, already_paired) => (p, None, already_paired),
+                Outcome::Pull(p, generation) => (p, Some(generation), true),
                 Outcome::Published => return Ok("Reading place published."),
                 Outcome::Exported => return Ok("Reading place exported."),
             };
             let place = self.portable_place(&passage.point)?;
-            write(
-                &self.statefile.with_extension("library-edition.json"),
-                &passage.edition,
-            )?;
-            write(
-                &self.statefile.with_extension("library-last-point.json"),
-                &passage.point,
-            )?;
             if let Some(generation) = generation {
+                save_synced(
+                    &self.statefile,
+                    &passage.edition,
+                    &passage.point,
+                    &generation,
+                )?;
+            } else {
+                let _lock = crate::file_state::lock(&self.statefile).map_err(|e| e.to_string())?;
+                let pairing = self.statefile.with_extension("library-edition.json");
+                if (already_paired || pairing.exists())
+                    && read::<Edition>(&pairing)? != passage.edition
+                {
+                    return Err("The Library pairing changed.".into());
+                }
+                write(&pairing, &passage.edition)?;
                 write(
-                    &self.statefile.with_extension("library-sync.json"),
-                    &(&passage.edition.binding, generation),
+                    &self.statefile.with_extension("library-last-point.json"),
+                    &passage.point,
                 )?;
             }
             self.jump(&place, Vec::new(), ctx);
@@ -483,6 +494,77 @@ impl Reader {
         });
         self.library_status = Some(applied.map(str::to_owned));
     }
+}
+
+pub(super) fn menu(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    r: &mut Reader,
+    cloud: &super::cloud::Browser,
+) {
+    ui.menu_button("Library reading place", |ui| {
+        for (label, import) in [
+            ("Import reading place…", true),
+            ("Export reading place…", false),
+        ] {
+            if ui
+                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
+                .clicked()
+            {
+                ui.close_menu();
+                if let Err(message) = r.exchange_file(import, ctx) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        for (label, pull) in [
+            ("Pull synced place", true),
+            ("Publish current place", false),
+        ] {
+            if ui
+                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
+                .clicked()
+            {
+                ui.close_menu();
+                if let Err(message) = r.cloud_place(pull, cloud, ctx) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        if r.exchange_job.is_none()
+            && r.statefile.with_extension("library-unsent.json").exists()
+            && ui.button("Restore last unsent place").clicked()
+        {
+            ui.close_menu();
+            if let Err(message) = r.restore_unsent(ctx) {
+                r.library_status = Some(Err(message));
+            }
+        }
+        if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
+            ui.close_menu();
+            if tinyfiledialogs::message_box_yes_no(
+                "Forget Library pairing",
+                "Remove the pairing for this book? Reading progress will be kept.",
+                tinyfiledialogs::MessageBoxIcon::Question,
+                tinyfiledialogs::YesNo::No,
+            ) == tinyfiledialogs::YesNo::Yes
+            {
+                if let Err(message) = forget_pairing(&r.statefile) {
+                    r.library_status = Some(Err(message));
+                }
+            }
+        }
+        if let Some(job) = &r.exchange_job {
+            if job.phase.load(Ordering::Acquire) == VERIFYING
+                && ui.button("Cancel edition check").clicked()
+                && job.cancel_verification()
+            {
+                r.exchange_job = None;
+                r.library_status = None;
+                ui.close_menu();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -768,7 +850,7 @@ mod restore_tests {
                 wait_ack
                     .recv_timeout(std::time::Duration::from_secs(5))
                     .unwrap();
-                acknowledge_publish(&checkpoint, &target, &Point::Page { page: 2 }, "confirmed")?;
+                save_synced(&checkpoint, &target, &Point::Page { page: 2 }, "confirmed")?;
                 done.send(()).unwrap();
                 Ok(Outcome::Published)
             })
@@ -829,7 +911,7 @@ mod restore_tests {
         write(
             &book.statefile.with_extension("library-unsent.json"),
             &Passage {
-                edition,
+                edition: edition.clone(),
                 point: unsent.clone(),
                 version: 1,
                 protocol: "library-passage".into(),
@@ -850,76 +932,18 @@ mod restore_tests {
         assert!(conflict(&unsent, Some(&stored), &Point::Page { page: 3 }));
         forget_pairing(&book.statefile).unwrap();
         assert!(!baseline.exists());
+        let stale = Passage {
+            protocol: "library-passage".into(),
+            version: 1,
+            edition,
+            point: unsent,
+        };
+        assert!(save_synced(&book.statefile, &stale.edition, &stale.point, "late").is_err());
+        assert!(save_unsent(&book.statefile, &stale).is_err());
+        assert!(!baseline.exists());
+        assert!(!book
+            .statefile
+            .with_extension("library-unsent.json")
+            .exists());
     }
-}
-
-pub(super) fn menu(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    r: &mut Reader,
-    cloud: &super::cloud::Browser,
-) {
-    ui.menu_button("Library reading place", |ui| {
-        for (label, import) in [
-            ("Import reading place…", true),
-            ("Export reading place…", false),
-        ] {
-            if ui
-                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
-                .clicked()
-            {
-                ui.close_menu();
-                if let Err(message) = r.exchange_file(import, ctx) {
-                    r.library_status = Some(Err(message));
-                }
-            }
-        }
-        for (label, pull) in [
-            ("Pull synced place", true),
-            ("Publish current place", false),
-        ] {
-            if ui
-                .add_enabled(r.exchange_job.is_none(), egui::Button::new(label))
-                .clicked()
-            {
-                ui.close_menu();
-                if let Err(message) = r.cloud_place(pull, cloud, ctx) {
-                    r.library_status = Some(Err(message));
-                }
-            }
-        }
-        if r.exchange_job.is_none()
-            && r.statefile.with_extension("library-unsent.json").exists()
-            && ui.button("Restore last unsent place").clicked()
-        {
-            ui.close_menu();
-            if let Err(message) = r.restore_unsent(ctx) {
-                r.library_status = Some(Err(message));
-            }
-        }
-        if r.exchange_job.is_none() && ui.button("Forget paired edition…").clicked() {
-            ui.close_menu();
-            if tinyfiledialogs::message_box_yes_no(
-                "Forget Library pairing",
-                "Remove the pairing for this book? Reading progress will be kept.",
-                tinyfiledialogs::MessageBoxIcon::Question,
-                tinyfiledialogs::YesNo::No,
-            ) == tinyfiledialogs::YesNo::Yes
-            {
-                if let Err(message) = forget_pairing(&r.statefile) {
-                    r.library_status = Some(Err(message));
-                }
-            }
-        }
-        if let Some(job) = &r.exchange_job {
-            if job.phase.load(Ordering::Acquire) == VERIFYING
-                && ui.button("Cancel edition check").clicked()
-                && job.cancel_verification()
-            {
-                r.exchange_job = None;
-                r.library_status = None;
-                ui.close_menu();
-            }
-        }
-    });
 }

@@ -46,3 +46,11 @@ Compute a local point once for publish or handoff, and skip it for ordinary pull
 - Keep the existing shared metadata validation, change review and filename generation. Android already calls those Rust rules through JNI. This is a working example for consolidating passage rules while retaining native UI. [Shared review](https://github.com/utrost/RustReader/blob/e59cf9a13b3d8e4593bcbec36ab5d20eaec28fd1/crates/reader-core/src/editing/review.rs#L11) · [Android adapter](https://github.com/utrost/RustReader/blob/e59cf9a13b3d8e4593bcbec36ab5d20eaec28fd1/android/native/src/metadata_editor.rs#L83)
 
 **Suggested order.** First fix the restore baseline with a regression test. Follow with publish completion and the cross-client passage fixtures. Then address notices and disconnected workers, which are small user-visible changes. Split the desktop input handler and Android result routing under those tests. Schedule geometry and native-bridge work alongside the next feature that touches them.
+
+## Implementation and verification
+
+[PR #86](https://github.com/utrost/RustReader/pull/86) implements issues #77 through #85. Desktop and Android now share the passage and edited-upload rules. Both clients discard stale sync writes after a pairing is forgotten. Extracting Android picker routing also exposed request code 8724 being assigned to both the dictionary and the Nextcloud edited-book picker. Each now has a distinct case in the same Java switch.
+
+The release-mode workspace suite passed 126 tests. The six PDFium integration tests also passed when run explicitly with the bundled library. The installed Android APK was exercised on an x86_64 emulator for picker cancellation across rotation, both conflict choices, a late update after unpairing, UTF-16 offsets and cropped-page coordinates. Three PDF spread trials on each build produced consistent pixels after reopening in a fresh process. BOOX e-ink timing and live Nextcloud interoperability were outside these runs.
+
+Using the same chapter and nine-sample harness as finding 4, the shared excerpt function took a median 8.3 ms for one call on Bob. The original publish path made two calls and measured 14.6 ms. Ordinary pull now skips this work entirely. These numbers measure excerpt construction and lookup only.

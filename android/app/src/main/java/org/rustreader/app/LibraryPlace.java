@@ -3,6 +3,7 @@ package org.rustreader.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -46,9 +47,9 @@ final class LibraryPlace {
         .show();
   }
 
-  static void clearPairing(Activity activity, String key) {
-    android.content.SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
-    android.content.SharedPreferences.Editor edit =
+  static synchronized void clearPairing(Activity activity, String key) {
+    SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
+    SharedPreferences.Editor edit =
         prefs.edit().remove(key).remove("unsent:" + key).remove("baseline:" + key);
     String binding = bindingOf(prefs.getString(key, ""));
     if (!binding.isEmpty()) {
@@ -64,6 +65,18 @@ final class LibraryPlace {
       if (!shared) edit.remove("generation:" + binding);
     }
     edit.apply();
+  }
+
+  // Serialize the check and update with forget, including replies that arrive after a dialog
+  // closes.
+  static synchronized boolean updatePairing(
+      SharedPreferences prefs, String key, String expected, SharedPreferences.Editor edit) {
+    if (!java.util.Objects.equals(expected, prefs.getString(key, null))) return false;
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+      edit.apply();
+      return true;
+    }
+    return edit.commit();
   }
 
   private static String bindingOf(String record) {
@@ -123,8 +136,7 @@ final class LibraryPlace {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             JSONObject token = new JSONObject(prefs.getString("unsent:" + key, ""));
             JSONObject edition = token.getJSONObject("edition");
             JSONObject paired = new JSONObject(prefs.getString(key, ""));
@@ -167,8 +179,7 @@ final class LibraryPlace {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             String paired = prefs.getString(key, null);
             if (paired == null)
               throw new IOException("First import a reading place from this book in Library.");
@@ -198,7 +209,8 @@ final class LibraryPlace {
             } catch (Exception error) {
               if (pull) throw error;
               String unsent = new JSONObject(body).getJSONObject("passage").toString();
-              if (!prefs.edit().putString("unsent:" + key, unsent).commit())
+              if (!updatePairing(
+                  prefs, key, paired, prefs.edit().putString("unsent:" + key, unsent)))
                 throw new IOException(
                     "Publish failed and the unsent place could not be saved.", error);
               throw new IOException(
@@ -234,28 +246,30 @@ final class LibraryPlace {
                       Runnable apply =
                           () -> {
                             if (!reader.active()) return;
-                            jump.run();
-                            prefs
-                                .edit()
-                                .putString(versionKey, next)
-                                .putString("baseline:" + key, incoming.toString())
-                                .apply();
+                            if (updatePairing(
+                                prefs,
+                                key,
+                                paired,
+                                prefs
+                                    .edit()
+                                    .putString(versionKey, next)
+                                    .putString("baseline:" + key, incoming.toString()))) jump.run();
                           };
                       if (conflict) choosePlace(activity, local, incoming, apply);
                       else apply.run();
                     }
                   });
             } else {
-              prefs
-                  .edit()
-                  .putString(versionKey, next)
-                  .putString(
-                      "baseline:" + key,
-                      new JSONObject(body)
-                          .getJSONObject("passage")
-                          .getJSONObject("point")
-                          .toString())
-                  .apply();
+              String point =
+                  new JSONObject(body).getJSONObject("passage").getJSONObject("point").toString();
+              if (!updatePairing(
+                  prefs,
+                  key,
+                  paired,
+                  prefs.edit().putString(versionKey, next).putString("baseline:" + key, point))) {
+                throw new IOException(
+                    "Published, but the local pairing changed or could not be saved.");
+              }
               message("Published your reading place.");
             }
           } catch (Exception e) {
@@ -273,8 +287,7 @@ final class LibraryPlace {
     worker.execute(
         () -> {
           try {
-            android.content.SharedPreferences prefs =
-                activity.getSharedPreferences("library-place-v1", 0);
+            SharedPreferences prefs = activity.getSharedPreferences("library-place-v1", 0);
             String paired = prefs.getString(key, null);
             if (load) {
               ByteArrayOutputStream data = new ByteArrayOutputStream();
@@ -301,12 +314,17 @@ final class LibraryPlace {
               activity.runOnUiThread(
                   () -> {
                     if (!reader.active()) return;
-                    prefs
-                        .edit()
-                        .putString(key, edition.toString())
-                        .putString("baseline:" + key, token.optJSONObject("point").toString())
-                        .apply();
-                    jump.run();
+                    if (updatePairing(
+                        prefs,
+                        key,
+                        paired,
+                        prefs
+                            .edit()
+                            .putString(key, edition.toString())
+                            .putString(
+                                "baseline:" + key, token.optJSONObject("point").toString()))) {
+                      jump.run();
+                    }
                   });
             } else {
               if (paired == null)

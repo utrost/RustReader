@@ -241,10 +241,12 @@ pub extern "system" fn Java_org_rustreader_app_Native_syncEditedBook(
         let message = account.sync_edited(
             &entry,
             &string(&mut env, etag)?,
-            &file,
-            &string(&mut env, old_hash)?,
-            &string(&mut env, hash)?,
-            (!name.is_empty()).then_some(name.as_str()),
+            reader_cloud::EditedCopy {
+                snapshot: &file,
+                downloaded_digest: &string(&mut env, old_hash)?,
+                edited_digest: &string(&mut env, hash)?,
+                rename_to: (!name.is_empty()).then_some(name.as_str()),
+            },
             |entry| {
                 let record = env
                     .new_string(serde_json::to_string(entry).map_err(|e| e.to_string())?)
