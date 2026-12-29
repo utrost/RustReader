@@ -61,34 +61,65 @@ pub extern "system" fn Java_org_rustreader_app_Native_close(_: JNIEnv, _: JClass
     }
 }
 
+fn metadata_file(fd: jint) -> Result<std::fs::File, String> {
+    if fd < 0 {
+        return Err("Invalid document descriptor".into());
+    }
+    // Java holds this descriptor open throughout the native call.
+    unsafe { BorrowedFd::borrow_raw(fd) }
+        .try_clone_to_owned()
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+
+fn embedded_record(
+    file: std::fs::File,
+    format: jint,
+    library: &str,
+) -> Result<reader_core::record::Record, String> {
+    match format {
+        0 => reader_core::epub_record(file, false),
+        1 => reader_pdf::Document::from_file(file, std::path::Path::new(library))?
+            .metadata_record(false),
+        2 => Ok(Comic::from_file(file, true, None)?.metadata_record()),
+        _ => Err("Unknown document format".into()),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_embeddedFields(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    format: jint,
+    library: jni::objects::JString,
+) -> jstring {
+    let result = (|| {
+        let library: String = env.get_string(&library).map_err(|e| e.to_string())?.into();
+        let rows = embedded_record(metadata_file(fd)?, format, &library)?.embedded_fields();
+        let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
+        env.new_string(json)
+            .map(|s| s.into_raw())
+            .map_err(|e| e.to_string())
+    })();
+    deliver(&mut env, result)
+}
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_writeMetadata(
     mut env: JNIEnv,
     _: JClass,
     fd: jint,
-    is_pdf: jni::sys::jboolean,
+    format: jint,
     name: jni::objects::JString,
     library: jni::objects::JString,
     output: jni::objects::JString,
 ) {
     let result = (|| {
-        if fd < 0 {
-            return Err("Invalid document descriptor".into());
-        }
-        // The export worker owns a fresh descriptor for the duration of this call.
-        let owned = unsafe { BorrowedFd::borrow_raw(fd) }
-            .try_clone_to_owned()
-            .map_err(|e| e.to_string())?;
         let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
         let library: String = env.get_string(&library).map_err(|e| e.to_string())?.into();
         let target: String = env.get_string(&output).map_err(|e| e.to_string())?.into();
-        let report = reader_core::record::Report::read(owned.into(), name, |file| {
-            if is_pdf != 0 {
-                reader_pdf::Document::from_file(file, std::path::Path::new(&library))?
-                    .metadata_record(false)
-            } else {
-                reader_core::epub_record(file, false)
-            }
+        let report = reader_core::record::Report::read(metadata_file(fd)?, name, |file| {
+            embedded_record(file, format, &library)
         })?;
         let out = std::fs::File::create(target).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(out, &report).map_err(|e| e.to_string())

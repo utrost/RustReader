@@ -3,6 +3,7 @@ mod chapter_text;
 pub mod citation;
 pub mod comic;
 pub mod dictionary;
+mod embedded_fields;
 mod epub_record;
 mod front_matter;
 mod metadata;
@@ -33,6 +34,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub type Fields = Vec<(String, String)>;
 
 mod xhtml;
+mod xml_decode;
 use xhtml::Xml;
 
 fn content(node: Node<'_, '_>) -> String {
@@ -46,15 +48,17 @@ fn content(node: Node<'_, '_>) -> String {
 }
 fn entry(zip: &mut ZipArchive<File>, path: &str) -> Result<Xml> {
     let file = zip.by_name(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     const LIMIT: u64 = 64 * 1024 * 1024;
     file.take(LIMIT + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if text.len() as u64 > LIMIT {
+    if bytes.len() as u64 > LIMIT {
         return Err(format!("Chapter exceeds 64 MiB: {path}"));
     }
-    Ok(Xml::new(text))
+    Ok(Xml::new(
+        xml_decode::decode(bytes).map_err(|e| format!("{path}: {e}"))?,
+    ))
 }
 fn relative(base: &str, href: &str) -> Result<String> {
     let decoded = percent_decode_str(href.split('#').next().unwrap_or(""))

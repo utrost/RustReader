@@ -15,6 +15,7 @@ jar cf "$work/app.jar" -C "$work/app" .
 "$tools/d8" --min-api 26 --lib "$sdk" --classpath "$work/app.jar" --output "$work/dex" "$work/test.jar"
 mkdir -p "$work/assets"
 cp ../LICENSE "$work/assets/RustReader-AGPL-3.0.txt"
+cp ../tests/fixtures/embedded/{utf16.epub,qualified.pdf,utf16.cbr,utf16.cbz} "$work/assets/"
 cp ../packaging/notices/RustReader-source.txt "$work/assets/"
 "$tools/aapt2" link -A "$work/assets" -I "$sdk" --manifest benchmark/AndroidManifest.xml -o "$work/base.apk"
 (cd "$work/dex"; zip -q -0 ../base.apk classes.dex)

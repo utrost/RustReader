@@ -274,6 +274,7 @@ pub(super) fn normalize(entries: &[Occurrence]) -> (Vec<CatalogValue>, Vec<Catal
             if let Some(v) = &o.json {
                 for field in [
                     "series",
+                    "genre",
                     "series_index",
                     "subtitle",
                     "author_sort",
@@ -365,7 +366,12 @@ pub(super) fn normalize(entries: &[Occurrence]) -> (Vec<CatalogValue>, Vec<Catal
             }
             (Source::Opf { .. }, Some(OPF), "meta") => match (key, target) {
                 ("calibre:series", None) => "series",
-                ("calibre:series_index", None) => "series_index",
+                ("calibre:series_index" | "library:collectionPosition", None) => "series_index",
+                ("calibre:subtitle", None) => "subtitle",
+                ("prism:publicationName", None) => "publication",
+                ("prism:number", None) => "printed_issue",
+                ("library:coverDateLabel", None) => "cover_date_label",
+                ("library:coverDateEnd", None) => "cover_date_end",
                 ("belongs-to-collection", None)
                     if refined(i, "collection-type") == Some("series") =>
                 {
@@ -421,6 +427,19 @@ pub(super) fn normalize(entries: &[Occurrence]) -> (Vec<CatalogValue>, Vec<Catal
             ) if name.eq_ignore_ascii_case("isbn") || name.eq_ignore_ascii_case("doi") => {
                 "identifier"
             }
+            (_, Some("http://prismstandard.org/namespaces/basic/2.0/"), "publicationName") => {
+                "publication"
+            }
+            (_, Some("http://prismstandard.org/namespaces/basic/2.0/"), "number") => {
+                "printed_issue"
+            }
+            (_, Some("https://github.com/utrost/Library/ns/metadata/1/"), field) => match field {
+                "collectionPosition" => "series_index",
+                "coverDateLabel" => "cover_date_label",
+                "coverDateEnd" => "cover_date_end",
+                "subtitle" => "subtitle",
+                _ => continue,
+            },
             (_, Some(DC), name) => name,
             _ => continue,
         };

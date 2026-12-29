@@ -66,10 +66,17 @@ pub fn epub_record(file: File, front_matter: bool) -> Result<Record> {
     }
     let apple = "META-INF/com.apple.ibooks.display-options.xml";
     if let Ok(file) = zip.by_name(apple) {
-        let mut xml = String::new();
-        if file.size() <= 1024 * 1024 && file.take(1024 * 1024 + 1).read_to_string(&mut xml).is_ok()
-        {
-            record.apple_display_options = Some(xml)
+        let mut bytes = Vec::new();
+        if file.size() <= 1024 * 1024 {
+            match file
+                .take(1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|_| crate::xml_decode::decode(bytes))
+            {
+                Ok(xml) => record.apple_display_options = Some(xml),
+                Err(message) => record.diagnostics.push(format!("{apple}: {message}")),
+            }
         }
     }
     record.normalize();
@@ -225,6 +232,9 @@ fn collect_metadata(
             .map(str::to_owned)
             .unwrap_or_else(|| xml_text(n));
         let mut o = Occurrence::element(source.clone(), n, Shape::Text(value));
+        if n.children().any(|child| child.is_element()) {
+            o.xml = Some(n.document().input_text()[n.range()].to_owned());
+        }
         if is_meta {
             o.key = name.or_else(|| n.attribute("property")).map(str::to_owned)
         }

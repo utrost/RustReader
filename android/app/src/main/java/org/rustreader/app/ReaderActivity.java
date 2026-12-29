@@ -820,8 +820,9 @@ public final class ReaderActivity extends Activity
         displayName,
         fields,
         null,
-        () -> export.metadata(worker, uri, displayName, false),
-        this::editMetadata);
+        () -> export.metadata(worker, uri, displayName, Native.EPUB_METADATA),
+        this::editMetadata,
+        () -> BookDetails.inspect(this, displayName, uri, Native.EPUB_METADATA, worker));
   }
 
   private void navigate() {

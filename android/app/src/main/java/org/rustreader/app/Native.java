@@ -129,7 +129,11 @@ final class Native {
   static native void saveEditedBook(int fd, boolean pdf, String old, String values, String output)
       throws IOException;
 
-  static native void writeMetadata(int fd, boolean pdf, String name, String library, String output)
+  static final int EPUB_METADATA = 0, PDF_METADATA = 1, COMIC_METADATA = 2;
+
+  static native String embeddedFields(int fd, int format, String library) throws IOException;
+
+  static native void writeMetadata(int fd, int format, String name, String library, String output)
       throws IOException;
 
   static native String pdfInfo(long book, boolean contents) throws IOException;

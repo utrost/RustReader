@@ -150,11 +150,18 @@ public final class FixedActivity extends Activity
 
   private void inspectComic() {
     FixedDocument book = document;
-    if (!book.deferredFields) {
-      BookDetails.show(this, book.name, book.fields);
-      return;
-    }
-    updateFields = BookDetails.show(this, book.name, book.fields, "Reading ComicInfo.xml…");
+    String loading = book.deferredFields ? "Reading ComicInfo.xml…" : null;
+    java.util.function.Consumer<org.json.JSONArray> update =
+        BookDetails.show(
+            this,
+            book.name,
+            book.fields,
+            loading,
+            this::saveMetadata,
+            null,
+            this::inspectEmbeddedFields);
+    if (!book.deferredFields) return;
+    updateFields = update;
     if (inspectingComic) return;
     inspectingComic = true;
     new Thread(
@@ -755,8 +762,16 @@ public final class FixedActivity extends Activity
         });
   }
 
+  private int metadataFormat() {
+    return tools == null ? Native.COMIC_METADATA : Native.PDF_METADATA;
+  }
+
+  void inspectEmbeddedFields() {
+    BookDetails.inspect(this, document.name, getIntent().getData(), metadataFormat(), worker);
+  }
+
   void saveMetadata() {
-    export.metadata(worker, getIntent().getData(), document.name, true);
+    export.metadata(worker, getIntent().getData(), document.name, metadataFormat());
   }
 
   private void exportNotes() {

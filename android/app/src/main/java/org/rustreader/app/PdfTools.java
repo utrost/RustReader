@@ -65,7 +65,8 @@ final class PdfTools implements Closeable {
                 new JSONArray(),
                 "Reading PDF metadata…",
                 activity::saveMetadata,
-                activity::editMetadata);
+                activity::editMetadata,
+                activity::inspectEmbeddedFields);
     worker.execute(
         () -> {
           try {

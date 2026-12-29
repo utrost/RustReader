@@ -1,4 +1,7 @@
-use super::{Fields, Result};
+use super::{
+    record::{Occurrence, Record, Shape, Source as MetadataSource},
+    Fields, Result,
+};
 use rars::{Archive, ArchiveMemberDetail, ArchiveReader};
 use std::{
     fs::File,
@@ -18,7 +21,8 @@ pub struct Comic {
     source: Source,
     pages: Vec<usize>,
     pub fields: Fields,
-    info: Option<usize>,
+    info: Option<(usize, String)>,
+    deferred: bool,
     details: std::sync::OnceLock<Fields>,
 }
 fn error(e: impl std::fmt::Display) -> String {
@@ -90,7 +94,7 @@ impl Comic {
             }
             let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
             if base.eq_ignore_ascii_case("ComicInfo.xml") {
-                info = Some(index)
+                info = Some((index, name.to_owned()))
             }
             if let Some((_, ext)) = base.rsplit_once('.') {
                 if matches!(
@@ -126,8 +130,8 @@ impl Comic {
                 }
                 if solid {
                     let mut indices: Vec<_> = pages.iter().map(|(_, i)| *i).collect();
-                    if let Some(i) = info {
-                        indices.push(i);
+                    if let Some((i, _)) = &info {
+                        indices.push(*i);
                     }
                     indices.sort_unstable();
                     source = Source::Solid(crate::solid::Solid::new(
@@ -145,17 +149,18 @@ impl Comic {
         }
         pages.sort_by(|a, b| natord::compare_ignore_case(&a.0, &b.0));
         let count = pages.len();
-        let defer = matches!(source, Source::Solid(_)) && info.is_some_and(|index| index > 1);
+        let defer = matches!(source, Source::Solid(_))
+            && info.as_ref().is_some_and(|(index, _)| *index > 1);
         let mut comic = Self {
             source,
             pages: pages.into_iter().map(|(_, i)| i).collect(),
             fields: vec![("Image pages".into(), count.to_string())],
             info,
+            deferred: defer,
             details: Default::default(),
         };
         if !defer {
             comic.fields = comic.read_fields();
-            comic.info = None;
         }
         Ok(comic)
     }
@@ -165,11 +170,11 @@ impl Comic {
     }
 
     pub fn details_pending(&self) -> bool {
-        self.info.is_some() && self.details.get().is_none()
+        self.deferred && self.details.get().is_none()
     }
 
     pub fn details(&self) -> &Fields {
-        if self.info.is_none() {
+        if !self.deferred {
             &self.fields
         } else {
             self.details.get_or_init(|| self.read_fields())
@@ -178,24 +183,64 @@ impl Comic {
 
     fn read_fields(&self) -> Fields {
         let mut fields = Vec::new();
-        if let Some(bytes) = self.info.and_then(|index| match &self.source {
-            Source::Solid(solid) => solid.entry(index, 2 << 20, true).ok(),
-            _ => self.entry(index, 2 << 20).ok(),
-        }) {
-            if let Some(doc) = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|s| roxmltree::Document::parse(s).ok())
-            {
-                for node in doc.root_element().children().filter(|n| n.is_element()) {
+        if let Some((index, member)) = &self.info {
+            if let Err(message) = self.with_info(*index, |root| {
+                for node in root.children().filter(|n| n.is_element()) {
                     if let Some(value) = node.text().map(str::trim).filter(|s| !s.is_empty()) {
                         fields.push((node.tag_name().name().into(), value.into()));
                     }
                 }
+            }) {
+                fields.push(("Metadata error".into(), format!("{member}: {message}")));
             }
         }
         fields.push(("Image pages".into(), self.count().to_string()));
         fields
     }
+    fn with_info<T>(&self, index: usize, visit: impl FnOnce(roxmltree::Node) -> T) -> Result<T> {
+        let bytes = match &self.source {
+            Source::Solid(solid) => solid.entry(index, 2 << 20, true),
+            _ => self.entry(index, 2 << 20),
+        }?;
+        let xml = crate::xml_decode::decode(bytes)?;
+        let doc = roxmltree::Document::parse(&xml).map_err(error)?;
+        Ok(visit(doc.root_element()))
+    }
+
+    pub fn metadata_record(&self) -> Record {
+        let mut record = Record {
+            physical_pages: Some(self.count()),
+            ..Record::default()
+        };
+        if let Some((index, member)) = &self.info {
+            if let Err(message) = self.with_info(*index, |root| {
+                let mut parents = Vec::new();
+                for node in root.descendants().filter(|n| n.is_element()) {
+                    while parents
+                        .last()
+                        .is_some_and(|(id, _)| Some(*id) != node.parent().map(|p| p.id()))
+                    {
+                        parents.pop();
+                    }
+                    let source = MetadataSource::ComicInfo {
+                        member: member.clone(),
+                    };
+                    let value = node
+                        .children()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect::<String>();
+                    let mut occurrence = Occurrence::element(source, node, Shape::Text(value));
+                    occurrence.parent = parents.last().map(|(_, index)| *index);
+                    parents.push((node.id(), record.push(occurrence)));
+                }
+            }) {
+                record.diagnostics.push(format!("{member}: {message}"));
+            }
+        }
+        record
+    }
+
     pub fn count(&self) -> usize {
         self.pages.len()
     }
