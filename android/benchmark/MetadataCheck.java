@@ -66,13 +66,12 @@ final class MetadataCheck {
       do {
         AccessibilityNodeInfo root = test.getUiAutomation().getRootInActiveWindow();
         if (root != null && !filtered) {
-          for (AccessibilityNodeInfo search :
-              root.findAccessibilityNodeInfosByText("Filter fields")) {
+          AccessibilityNodeInfo search = findFilter(root);
+          if (search != null) {
             android.os.Bundle args = new android.os.Bundle();
             args.putCharSequence(
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "marker");
             filtered = search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-            if (filtered) break;
           }
         }
         if (filtered
@@ -80,12 +79,26 @@ final class MetadataCheck {
             && !root.findAccessibilityNodeInfosByText("Comic page marker").isEmpty()) return;
         SystemClock.sleep(80);
       } while (SystemClock.uptimeMillis() < deadline);
-      throw new AssertionError("ComicInfo page bookmark missing from Android inspector");
+      throw new AssertionError(
+          filtered
+              ? "ComicInfo page bookmark missing from Android inspector"
+              : "Could not type in metadata filter");
     } finally {
       worker.shutdown();
       File[] files = directory.listFiles();
       if (files != null) for (File file : files) file.delete();
       directory.delete();
     }
+  }
+
+  private static AccessibilityNodeInfo findFilter(AccessibilityNodeInfo node) {
+    if (node.isEditable()) return node;
+    for (int i = 0; i < node.getChildCount(); i++) {
+      AccessibilityNodeInfo child = node.getChild(i);
+      if (child == null) continue;
+      AccessibilityNodeInfo found = findFilter(child);
+      if (found != null) return found;
+    }
+    return null;
   }
 }
