@@ -399,3 +399,56 @@ fn annotations_export_preserves_original_and_handles_rotated_pages() {
     }
     assert_eq!(before, std::fs::read(source).unwrap());
 }
+
+#[test]
+#[ignore = "requires packaging/pdfium.py for this platform"]
+fn library_periodical_and_source_metadata_remain_discoverable() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let library = root.join("target/release").join(if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    });
+    let open = |name| {
+        Document::from_file(
+            File::open(root.join("tests/fixtures/embedded").join(name)).unwrap(),
+            &library,
+        )
+        .unwrap()
+    };
+    let edition = open("edition.pdf");
+    for (field, value) in [
+        ("Printed issue", "Nr. 064"),
+        ("Publication", "Neue Zeitschrift"),
+        ("Cover date", "März–April"),
+        ("Cover date end", "2026-04-30"),
+        ("Series position", "2.5"),
+        ("Genre", "Reise"),
+    ] {
+        assert!(
+            edition
+                .details()
+                .iter()
+                .any(|(k, v)| k == field && v == value),
+            "{field}: {value}"
+        );
+    }
+    let qualified = open("qualified.pdf");
+    let record = qualified.metadata_record(false).unwrap();
+    let rows = record.embedded_fields();
+    for (label, value) in [
+        ("dc:title [2]", "Deutscher Titel"),
+        ("xml:lang", "de"),
+        ("decision", "Accepted by Ada"),
+        ("Title", "Earlier Info title"),
+        ("CustomReview", "Keep this value"),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|(k, v)| k.ends_with(label) && v.contains(value)),
+            "{label}: {rows:?}"
+        );
+    }
+}

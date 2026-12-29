@@ -1,0 +1,60 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+/Title (Earlier Info title)
+/Author (Earlier Info author)
+/CustomReview <<
+/Decision (Keep this value)
+>>
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 4 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/Metadata 5 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 80 90 ]
+/Parent 2 0 R
+>>
+endobj
+5 0 obj
+<<
+/Length 435
+>>
+stream
+<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:a="urn:audit"><r:Description><d:title><r:Alt><r:li xml:lang="x-default">Default Title</r:li><r:li xml:lang="de">Deutscher Titel</r:li></r:Alt></d:title><d:creator><r:Seq><r:li>New XMP author</r:li></r:Seq></d:creator><a:review r:parseType="Resource"><a:decision>Accepted by Ada</a:decision></a:review></r:Description></r:RDF>
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000160 00000 n 
+0000000219 00000 n 
+0000000284 00000 n 
+0000000376 00000 n 
+trailer
+<<
+/Size 6
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+862
+%%EOF

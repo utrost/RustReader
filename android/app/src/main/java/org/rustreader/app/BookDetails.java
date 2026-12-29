@@ -17,10 +17,6 @@ import java.util.Locale;
 import org.json.JSONArray;
 
 final class BookDetails {
-  static void show(Activity activity, String file, JSONArray fields) {
-    show(activity, file, fields, null);
-  }
-
   static String title(JSONArray fields, String fallback) {
     for (int i = 0; fields != null && i < fields.length(); i++) {
       JSONArray pair = fields.optJSONArray(i);
@@ -41,17 +37,65 @@ final class BookDetails {
   }
 
   static java.util.function.Consumer<JSONArray> show(
-      Activity activity, String file, JSONArray fields, String loadingMessage) {
-    return show(activity, file, fields, loadingMessage, null, null);
-  }
-
-  static java.util.function.Consumer<JSONArray> show(
       Activity activity,
       String file,
       JSONArray fields,
       String loadingMessage,
       Runnable saveMetadata,
-      Runnable editMetadata) {
+      Runnable editMetadata,
+      Runnable inspect) {
+    return dialog(
+        activity,
+        "Book details",
+        file,
+        fields,
+        loadingMessage,
+        saveMetadata,
+        editMetadata,
+        inspect);
+  }
+
+  static void inspect(
+      Activity activity,
+      String file,
+      android.net.Uri uri,
+      int format,
+      java.util.concurrent.Executor worker) {
+    java.util.function.Consumer<JSONArray> update =
+        dialog(
+            activity,
+            "All embedded fields",
+            file,
+            new JSONArray(),
+            "Reading embedded metadata…",
+            null,
+            null,
+            null);
+    worker.execute(
+        () -> {
+          JSONArray rows;
+          try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri)) {
+            String library =
+                new java.io.File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so")
+                    .getAbsolutePath();
+            rows = new JSONArray(Native.embeddedFields(fd.getFd(), format, library));
+          } catch (Exception error) {
+            rows = new JSONArray().put(new JSONArray().put("Metadata error").put(error.toString()));
+          }
+          JSONArray result = rows;
+          activity.runOnUiThread(() -> update.accept(result));
+        });
+  }
+
+  private static java.util.function.Consumer<JSONArray> dialog(
+      Activity activity,
+      String heading,
+      String file,
+      JSONArray fields,
+      String loadingMessage,
+      Runnable saveMetadata,
+      Runnable editMetadata,
+      Runnable inspect) {
     ArrayList<String[]> values = new ArrayList<>();
     populate(values, file, fields);
     LinearLayout body = new LinearLayout(activity);
@@ -59,6 +103,12 @@ final class BookDetails {
     body.setFocusableInTouchMode(true);
     int margin = dp(activity, 16);
     body.setPadding(margin, 0, margin, 0);
+    if (inspect != null) {
+      Button all = new Button(activity);
+      all.setText("All embedded fields");
+      all.setOnClickListener(v -> inspect.run());
+      body.addView(all);
+    }
     FieldList data = new FieldList(activity, values);
     TextView progress = new TextView(activity);
     boolean loading = loadingMessage != null;
@@ -86,7 +136,7 @@ final class BookDetails {
     body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
     AlertDialog.Builder builder =
         new AlertDialog.Builder(activity)
-            .setTitle("Book details")
+            .setTitle(heading)
             .setView(body)
             .setNegativeButton("Close", null);
     if (saveMetadata != null)
@@ -112,7 +162,7 @@ final class BookDetails {
       if (!dialog.isShowing()) return;
       populate(values, file, updated);
       progress.setVisibility(View.GONE);
-      filter.setVisibility(values.size() > 6 ? View.VISIBLE : View.GONE);
+      filter.setVisibility(loading || values.size() > 6 ? View.VISIBLE : View.GONE);
       data.filter(filter.getText().toString());
     };
   }

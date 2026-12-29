@@ -1,5 +1,37 @@
 use crate::{metadata_text, Document, Reader, Theme};
 use eframe::egui;
+#[derive(Default)]
+pub(super) struct Inspector {
+    open: bool,
+    loading: Option<std::sync::mpsc::Receiver<Result<reader_core::Fields, String>>>,
+    rows: reader_core::Fields,
+}
+impl Inspector {
+    fn select(&mut self, ui: &mut egui::Ui, path: &std::path::Path) {
+        let before = self.open;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.open, false, "Summary");
+            ui.selectable_value(&mut self.open, true, "All embedded fields");
+        });
+        if !self.open {
+            self.loading = None;
+            self.rows.clear();
+        } else if !before {
+            let path = path.to_owned();
+            self.loading = Some(crate::pdf_navigation::task(ui.ctx(), move || {
+                let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+                crate::metadata_report::extract(file, &path, crate::metadata_report::Mode::Embedded)
+                    .map(|r| r.embedded_fields())
+            }));
+        }
+        if let Some(result) = crate::jobs::result(&mut self.loading) {
+            self.rows = result.unwrap_or_else(|e| vec![("Metadata error".into(), e)]);
+        }
+        if self.loading.is_some() {
+            ui.label("Reading embedded metadata…");
+        }
+    }
+}
 pub(super) fn show(
     ctx: &egui::Context,
     r: &mut Reader,
@@ -23,8 +55,8 @@ pub(super) fn show(
                     }
                 });
             });
+            r.extract.metadata_button(ui, &r.path);
             if matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
-                r.extract.metadata_button(ui, &r.path);
                 r.metadata_editor.button(ui, &r.path);
             }
             match &r.doc {
@@ -37,8 +69,13 @@ pub(super) fn show(
                 _ => (),
             }
             ui.separator();
-            let fields = r.doc.fields();
-            if fields.len() > 6 {
+            r.metadata_inspector.select(ui, &r.path);
+            let fields = if r.metadata_inspector.open {
+                &r.metadata_inspector.rows
+            } else {
+                r.doc.fields()
+            };
+            if r.metadata_inspector.open || fields.len() > 6 || !filter.is_empty() {
                 metadata_text::singleline(ui, filter, |field| field.hint_text("Filter fields"));
             }
             let query = metadata_text::display(filter.trim()).to_lowercase();

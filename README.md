@@ -176,17 +176,17 @@ The roadmap lists the next features and the devices used to verify each change. 
 
 The shared Marsh Atlas corpus checks metadata edits in EPUB 2, EPUB 3 and PDF. Its integration test follows an edit through a Library rescan and write-back, then reopens the result in RustReader. [Run the round-trip checks](tests/fixtures/catalog/README.md)
 
-Open **Book details → Save metadata JSON** on desktop or Android to export the current EPUB or PDF. The report includes the filename, byte size and SHA-256. Extraction runs on demand. On desktop you can also export one JSON record per line for several files.
+Open **Book details → All embedded fields** to search source metadata alongside the preferred summary. This includes alternate titles and languages, qualified XMP values, PDF Info objects and ComicInfo page attributes. **Book details → Save metadata JSON** exports the current EPUB, PDF, CBZ or CBR on desktop and Android. The report includes the filename, byte size and SHA-256. Extraction runs on demand. On desktop you can also export one JSON record per line for several files.
 
 ```sh
-rustreader --metadata-json novel.epub reference.pdf > books.jsonl
+rustreader --metadata-json novel.epub reference.pdf issue.cbz issue.cbr > books.jsonl
 rustreader --metadata-json --front-matter novel.epub > novel.json
 rustreader --metadata-json --ocr reference.pdf > reference.json
 ```
 
 Book details resolves main titles, subtitles, ordered authors, author sorts and series positions from EPUB refinements and PDF XMP. It preserves fractional and zero series positions. The catalog reads typed ISBN and DOI entries, keeps personal subjects separate from sorter-owned classifications and retains work-scoped provider links in the bibliography. Original field values remain available in the JSON report.
 
-Each entry in `occurrences` identifies its source. EPUB records preserve OPF and NCX entries, resolved ID references, cover paths and custom JSON. PDF records distinguish Info keys from document XMP and retain explicit nulls, language alternatives, ordered lists and duplicate collection items. The `catalog` and `file_history` lists link each normalized value to its zero-based occurrence index and, where applicable, its collection item. A book with three spellings of its ebook ISBN can therefore show a single ISBN with three source references.
+Each entry in `occurrences` identifies its source. Comic records retain the ComicInfo member name, XML element names, values and attributes. A nested element references its parent by zero-based occurrence index. EPUB records preserve OPF and NCX entries, resolved ID references, cover paths and custom JSON. PDF records distinguish Info keys from document XMP and retain explicit nulls, language alternatives, ordered lists and duplicate collection items. The `catalog` and `file_history` lists link each normalized value to its zero-based occurrence index and, where applicable, its collection item. A book with three spellings of its ebook ISBN can therefore show a single ISBN with three source references.
 
 `--front-matter` also examines candidate EPUB spine members and the first eight physical PDF pages for edition statements and credits. `--ocr` additionally uses a locally installed Tesseract for image title pages and PDF pages whose extracted text is empty or contains private-use glyphs. OCR text retains the name of the image or the physical page number for visual review. Unreadable sources and field-level errors appear in the report.
 

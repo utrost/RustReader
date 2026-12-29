@@ -87,7 +87,7 @@ final class FileExport {
     return safe + " - " + item;
   }
 
-  void metadata(java.util.concurrent.Executor worker, Uri uri, String filename, boolean pdf) {
+  void metadata(java.util.concurrent.Executor worker, Uri uri, String filename, int format) {
     extract(
         worker,
         name(filename, "metadata"),
@@ -95,7 +95,7 @@ final class FileExport {
           try (android.os.ParcelFileDescriptor fd = DocumentAccess.open(activity, uri)) {
             File library = new File(activity.getApplicationInfo().nativeLibraryDir, "libpdfium.so");
             Native.writeMetadata(
-                fd.getFd(), pdf, filename, library.getAbsolutePath(), target.getAbsolutePath());
+                fd.getFd(), format, filename, library.getAbsolutePath(), target.getAbsolutePath());
             return "json";
           }
         });

@@ -89,10 +89,13 @@ public final class ReaderInteractionCheck extends Instrumentation {
                 == .75f,
             "Selection coordinates changed");
       }
+      MetadataCheck.run(this, activity);
+      press("Close");
       result.putString(
           "verified",
           "Picker cancellation across rotation, both conflict choices, Unicode passage offsets and"
-              + " cropped page geometry");
+              + " cropped page geometry, plus metadata inspection and export for EPUB, PDF, CBR and"
+              + " CBZ");
       code = Activity.RESULT_OK;
     } catch (Throwable error) {
       result.putString("error", android.util.Log.getStackTraceString(error));

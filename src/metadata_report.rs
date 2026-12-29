@@ -22,7 +22,7 @@ pub(crate) fn read(path: &Path, mode: Mode) -> Result<Report, String> {
     Report::read(file, filename, |file| extract(file, path, mode))
 }
 
-fn extract(file: File, path: &Path, mode: Mode) -> Result<Record, String> {
+pub(crate) fn extract(file: File, path: &Path, mode: Mode) -> Result<Record, String> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -101,7 +101,13 @@ fn extract(file: File, path: &Path, mode: Mode) -> Result<Record, String> {
             }
             r
         }
-        _ => return Err("Expected an EPUB or PDF file".into()),
+        "cbz" | "cbr" | "rar" => {
+            if front {
+                return Err("Front-matter and OCR reports require an EPUB or PDF".into());
+            }
+            reader_core::comic::Comic::from_file(file, ext == "cbz", None)?.metadata_record()
+        }
+        _ => return Err("Expected an EPUB, PDF, CBZ or CBR file".into()),
     };
     Ok(record)
 }

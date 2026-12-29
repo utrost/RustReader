@@ -48,6 +48,7 @@ pub fn xml_text(n: Node) -> String {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
+    ComicInfo { member: String },
     Opf { member: String },
     Ncx { package: String, member: String },
     PdfInfo { object: String },
@@ -88,8 +89,13 @@ pub struct Occurrence {
     pub field: Name,
     pub value: Shape,
     pub attributes: Vec<Attribute>,
+    /// Index of the containing element for hierarchical ComicInfo records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,7 +110,9 @@ impl Occurrence {
             field,
             value,
             attributes: vec![],
+            parent: None,
             key: None,
+            xml: None,
             target: None,
             json: None,
             error: None,
@@ -230,6 +238,11 @@ impl Record {
             .iter()
             .map(|v| {
                 let label = match v.field.as_str() {
+                    "printed_issue" => "Printed issue",
+                    "cover_date_label" => "Cover date",
+                    "cover_date_end" => "Cover date end",
+                    "publication" => "Publication",
+                    "genre" => "Genre",
                     "series_index" => "Series position",
                     "first_author_sort" => "First author sort",
                     "author_sort" => "Author sort",
