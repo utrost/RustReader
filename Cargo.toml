@@ -43,7 +43,7 @@ percent-encoding = "2"
 reader-cloud = {path="crates/reader-cloud", features=["fixture-ca"]}
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 
 [workspace]
 members = ["crates/reader-core", "crates/reader-pdf", "crates/reader-cloud"]
