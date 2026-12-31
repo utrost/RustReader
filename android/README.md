@@ -6,6 +6,8 @@ Install the signed APK from [GitHub Releases](https://github.com/utrost/RustRead
 
 ## Reading tools
 
+**Open Markdown.** Select a UTF-8 `.md` or `.markdown` document in the file picker. Fenced Mermaid diagrams render offline. For relative image links, choose **More → Choose Markdown image folder…** and grant access to the folder containing the document. Use **Contents** to jump to a heading.
+
 **Find in an EPUB or PDF.** Open a match to see it on the page. Use the arrows beside the match count to move between occurrences, including across chapters or pages. Tap the count to reopen the result list, or tap **×** to dismiss the match controls. The page-turn arrows in the footer still turn pages.
 
 **Navigate an EPUB with TalkBack.** Swipe through the visible paragraphs and links, or choose headings in TalkBack’s reading controls. Activate a footnote link to follow it. **Back to reading position** returns focus to the passage you came from.

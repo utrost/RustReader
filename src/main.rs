@@ -269,11 +269,17 @@ impl Reader {
                 };
                 (doc, cache)
             }
+            "md" | "markdown" => (
+                Document::Epub(std::sync::Arc::new(reader_core::markdown::open(
+                    file, &path,
+                )?)),
+                None,
+            ),
             "cbr" | "cbz" => {
                 let comic = Comic::from_file(file, extension == "cbz", Some(dirs.cache_dir()))?;
                 (Document::Comic(std::sync::Arc::new(comic)), None)
             }
-            _ => return Err("Choose an EPUB, PDF, CBZ or CBR file.".into()),
+            _ => return Err("Choose an EPUB, PDF, CBZ, CBR or Markdown file.".into()),
         };
         let title = doc
             .fields()
@@ -1570,7 +1576,7 @@ impl eframe::App for App {
                                 Some((
                                     &[
                                         "*.epub", "*.pdf", "*.EPUB", "*.PDF", "*.cbr", "*.CBR",
-                                        "*.cbz", "*.CBZ",
+                                        "*.cbz", "*.CBZ", "*.md", "*.MD", "*.markdown", "*.MARKDOWN",
                                     ],
                                     "Books",
                                 )),
@@ -1736,7 +1742,7 @@ impl eframe::App for App {
                             }
                         }
                     } else {
-                        ui.heading("Open or drop an EPUB, PDF, CBZ or CBR");
+                        ui.heading("Open or drop an EPUB, PDF, CBZ, CBR or Markdown");
                     }
                 });
             });

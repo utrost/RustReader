@@ -10,6 +10,7 @@ pub struct TextStyle {
     pub illustration: bool,
     pub bold: bool,
     pub italic: bool,
+    pub monospace: bool,
     pub heading: u8,
     pub link: Option<usize>,
 }

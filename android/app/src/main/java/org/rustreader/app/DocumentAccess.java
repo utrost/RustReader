@@ -216,9 +216,11 @@ final class DocumentAccess {
 
   static String kind(Context context, Uri uri, String displayName) {
     String name = displayName.toLowerCase(Locale.ROOT);
+    if (name.endsWith(".md") || name.endsWith(".markdown")) return "markdown";
     for (String extension : new String[] {"epub", "pdf", "cbr", "cbz"})
       if (name.endsWith("." + extension)) return extension;
     String mime = context.getContentResolver().getType(uri);
+    if ("text/markdown".equals(mime) || "text/x-markdown".equals(mime)) return "markdown";
     if ("application/pdf".equals(mime)) return "pdf";
     if ("application/vnd.comicbook+zip".equals(mime) || "application/x-cbz".equals(mime))
       return "cbz";

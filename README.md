@@ -1,6 +1,6 @@
 # RustReader
 
-RustReader opens EPUBs, PDFs and CBZ/CBR comics directly from your folders on Windows, Apple silicon Macs, Linux and Android. Double-click a book on desktop or open it from your Android file manager. The next time you open it on that device, you return to the same passage or page.
+RustReader opens EPUBs, PDFs, CBZ/CBR comics and Markdown files directly from your folders on Windows, Apple silicon Macs, Linux and Android. Double-click a book on desktop or open it from your Android file manager. The next time you open it on that device, you return to the same passage or page.
 
 ## Install
 
@@ -20,6 +20,14 @@ The Windows package links the Visual C++ runtime statically. Windows ships an un
 ![RustReader on Linux showing search results beside an illustrated German PDF about forest soil](docs/screenshots/pdf-search.png)
 
 *RustReader searching the sample field guide Der Waldboden. Select a result to see it highlighted on the page.*
+
+## Read Markdown
+
+Open a UTF-8 `.md` or `.markdown` file from **Open book…**. Headings appear in **Contents**. You can search the text, follow links to headings, and return to your saved passage. The reader formats lists, quotations, emphasis and code, and displays illustrations alongside the text.
+
+Keep linked PNG, JPEG, GIF, WebP, BMP or SVG files in the document’s folder or its subfolders. On Android, a file manager may grant access only to the Markdown file. Choose **More → Choose Markdown image folder…** and select the folder containing the document. RustReader remembers the folder for that document. Base64 image data works offline too.
+
+Fenced `mermaid` blocks render offline, including flowcharts and sequence diagrams. Unsupported or oversized diagrams show their source. Remote images display their alternative text. [Try the illustrated sample](tests/fixtures/markdown/field-notes.md).
 
 ## Switch books
 

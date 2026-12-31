@@ -6,6 +6,7 @@ pub mod dictionary;
 mod embedded_fields;
 mod epub_record;
 mod front_matter;
+pub mod markdown;
 mod metadata;
 pub mod record;
 pub use epub_record::epub_record;
@@ -91,6 +92,7 @@ struct SourceTargets {
 }
 
 pub struct Epub {
+    markdown: Option<Chapter>,
     search: std::sync::Mutex<SearchText>,
     pub resources: Resources,
     pub chapters: Vec<(String, String)>,
@@ -228,6 +230,7 @@ impl Epub {
             return Err("EPUB has no readable spine entries".into());
         }
         Ok(Self {
+            markdown: None,
             search: Default::default(),
             resources: Resources(std::sync::Arc::new(std::sync::Mutex::new(archive))),
             chapters,
@@ -266,6 +269,9 @@ impl Epub {
 
     fn read_chapter(&self, chapter: usize, styled: bool) -> Result<Chapter> {
         let (path, title) = self.chapters.get(chapter).ok_or("Invalid EPUB chapter")?;
+        if let Some(chapter) = &self.markdown {
+            return Ok(chapter.clone());
+        }
         if illustration::is_image(path) {
             let mut chapter = Chapter::from_legacy(vec![title.clone()]);
             chapter.image_only = true;
@@ -359,7 +365,7 @@ mod tests {
 }
 
 // Keep old passage boundaries solely to translate positions from versions through 0.1.1.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Chapter {
     pub paper: Option<u32>,
     pub ink: Option<u32>,

@@ -130,7 +130,7 @@ public final class ReaderActivity extends Activity
     setContentView(root);
     window = new ReadingWindow(this, toolbar, footer, page, this);
     setReady(false);
-    status.setText("Open an EPUB, PDF or comic");
+    status.setText("Open an EPUB, PDF, comic or Markdown file");
     Uri initial = saved == null ? null : saved.getParcelable("uri");
     if (initial == null) initial = getIntent().getData();
     if (initial != null && "rustreader".equals(initial.getScheme())) {
@@ -188,6 +188,9 @@ public final class ReaderActivity extends Activity
     returnButton.setVisibility(history.isEmpty() ? View.GONE : View.VISIBLE);
   }
 
+  private boolean markdown;
+  private String imageFolderFor;
+
   private void pick() {
     startActivityForResult(DocumentAccess.picker(), 1);
   }
@@ -195,6 +198,18 @@ public final class ReaderActivity extends Activity
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == MarkdownImages.PICK_FOLDER) {
+      if (result == RESULT_OK
+          && data != null
+          && data.getData() != null
+          && markdown
+          && identity.equals(imageFolderFor)) {
+        MarkdownImages.remember(this, position, data.getData());
+        open(uri);
+      }
+      imageFolderFor = null;
+      return;
+    }
     if (bookActions.finish(request, result, data, uri, dictionary, cloud, export)) return;
     if (request == 1 && result == RESULT_OK && data != null && data.getData() != null)
       open(data.getData());
@@ -260,7 +275,9 @@ public final class ReaderActivity extends Activity
           long handle = 0;
           try {
             String name = DocumentAccess.name(this, selected);
-            if (!"epub".equals(DocumentAccess.kind(this, selected, name))) {
+            String kind = DocumentAccess.kind(this, selected, name);
+            boolean isMarkdown = "markdown".equals(kind);
+            if (!isMarkdown && !"epub".equals(kind)) {
               runOnUiThread(
                   () -> {
                     if (token != generation) return;
@@ -279,7 +296,15 @@ public final class ReaderActivity extends Activity
             try (ParcelFileDescriptor fd = DocumentAccess.open(this, selected)) {
               key = DocumentAccess.positionKey(this, selected, fd);
               node = DocumentAccess.node(fd);
-              handle = Native.open(fd.getFd(), key, getCacheDir().getAbsolutePath());
+              String scratch = getCacheDir().getAbsolutePath();
+              handle =
+                  isMarkdown
+                      ? Native.openMarkdown(
+                          fd.getFd(),
+                          name,
+                          scratch,
+                          new MarkdownImages(this, selected, Positions.book(this, key)))
+                      : Native.open(fd.getFd(), key, scratch);
             }
             final SharedPreferences restored = Positions.book(this, key);
             JSONObject outline = new JSONObject(Native.outline(handle));
@@ -299,6 +324,7 @@ public final class ReaderActivity extends Activity
                   uri = selected;
                   identity = key;
                   displayName = name;
+                  markdown = isMarkdown;
                   position = restored;
                   if (marks != null) marks.close();
                   marks = new Bookmarks(this, key, worker, this::updateHighlights);
@@ -815,6 +841,10 @@ public final class ReaderActivity extends Activity
   }
 
   private void details() {
+    if (markdown) {
+      BookDetails.show(this, displayName, fields, null, null, null, null);
+      return;
+    }
     BookDetails.show(
         this,
         displayName,
@@ -938,6 +968,18 @@ public final class ReaderActivity extends Activity
     items.put("Upload edited book to Nextcloud…", cloud::sync);
     if (book != 0 && !loading) {
       items.put(narration.active() ? "Pause reading aloud" : "Read aloud…", this::readAloud);
+      if (markdown && "content".equals(uri.getScheme()))
+        items.put(
+            "Choose Markdown image folder…",
+            () -> {
+              imageFolderFor = identity;
+              startActivityForResult(
+                  new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                      .addFlags(
+                          Intent.FLAG_GRANT_READ_URI_PERMISSION
+                              | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                  MarkdownImages.PICK_FOLDER);
+            });
       items.put("Book details", this::details);
       items.put("Extract content", this::extractContent);
       items.put("Page actions", this::pageActions);
@@ -945,7 +987,7 @@ public final class ReaderActivity extends Activity
     }
     items.put("Reading options", window::options);
     items.put("Keyboard controls", window::help);
-    if (book != 0 && !loading) {
+    if (book != 0 && !loading && !markdown) {
       bookActions.libraryMenu(
           items,
           this,
