@@ -375,6 +375,12 @@ pub fn from_file(
             _ => (),
         }
     }
+    // Block separators make adjacent paragraphs legible. A final separator can
+    // otherwise become an empty last page when the preceding content fills the screen.
+    let content_end = c.text.trim_end_matches('\n').len();
+    let last_location = c.headings.last().map_or(0, |&(_, end)| end);
+    let last_span = c.spans.last().map_or(0, |span| span.end);
+    c.text.truncate(content_end.max(last_location).max(last_span));
     if c.text.trim().is_empty() {
         c.text.push_str("[Empty Markdown document]");
     }

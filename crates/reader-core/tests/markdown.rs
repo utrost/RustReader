@@ -11,6 +11,7 @@ fn renders_the_illustrated_document_and_keeps_locations() {
     let book = markdown::open(File::open(&path).unwrap(), &path).unwrap();
     let chapter = book.chapter(0).unwrap();
     assert_eq!(book.fields[0].1, "Harbour notes");
+    assert!(chapter.text.ends_with('}'));
     assert_eq!(book.contents[1].fragment, chapter.links[0].fragment);
     assert!(chapter.text[chapter.anchors["watch-list"]..].starts_with("Watch list"));
     assert!(chapter
