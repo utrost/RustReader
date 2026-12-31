@@ -161,7 +161,7 @@ pub fn pdf_location(page: usize, label: &str, contents: &[(usize, String)]) -> S
     parts.join(" · ")
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ChapterLocations {
     pub pages: Vec<(usize, String)>,
     pub sections: Vec<(usize, String)>,

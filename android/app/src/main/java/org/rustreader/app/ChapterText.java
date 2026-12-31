@@ -84,7 +84,8 @@ final class ChapterText {
       int style = entry.getInt(2), heading = entry.getInt(3), link = entry.getInt(4);
       if (start < 0 || start >= end || end > text.length())
         throw new JSONException("Invalid EPUB text range");
-      if (style != Typeface.NORMAL) add(new StyleSpan(style), start, end);
+      if ((style & 4) != 0) add(new android.text.style.TypefaceSpan("monospace"), start, end);
+      if ((style & 3) != Typeface.NORMAL) add(new StyleSpan(style & 3), start, end);
       if (heading > 0)
         add(new RelativeSizeSpan(heading == 1 ? 1.35f : heading == 2 ? 1.22f : 1.10f), start, end);
       if (link >= 0) add(new Link(links.getJSONArray(link)), start, end);

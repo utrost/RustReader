@@ -20,7 +20,9 @@ pub struct Paint {
 }
 fn format(font: &FontId, paint: Paint, spacing: f32, style: TextStyle) -> TextFormat {
     let mut font_id = font.clone();
-    if style.bold {
+    if style.monospace {
+        font_id.family = egui::FontFamily::Monospace;
+    } else if style.bold {
         let family = if font.family == egui::FontFamily::Proportional {
             "Sans bold"
         } else {

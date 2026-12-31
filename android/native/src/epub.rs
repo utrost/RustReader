@@ -37,6 +37,54 @@ fn utf16_cursor(text: &str) -> impl FnMut(usize) -> usize + '_ {
     }
 }
 
+fn register(
+    epub: Epub,
+    cache: Option<reader_core::search_cache::SearchCache>,
+) -> Result<i64, String> {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    BOOKS.lock().map_err(|_| "Reader lock unavailable")?.insert(
+        id,
+        Book {
+            epub: std::sync::Arc::new(epub),
+            view: None,
+            cache,
+        },
+    );
+    Ok(id)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_rustreader_app_Native_openMarkdown(
+    mut env: JNIEnv,
+    _: JClass,
+    fd: jint,
+    name: jni::objects::JString,
+    scratch: jni::objects::JString,
+    images: jni::objects::JObject,
+) -> jlong {
+    use std::{os::fd::FromRawFd, path::Path};
+    let result = (|| {
+        let file = metadata_file(fd)?;
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let scratch: String = env.get_string(&scratch).map_err(|e| e.to_string())?.into();
+        let epub =
+            reader_core::markdown::from_file(file, &name, Path::new(&scratch), |relative| {
+                let path = env.new_string(relative).ok()?;
+                let result = env.call_method(
+                    &images,
+                    "openImage",
+                    "(Ljava/lang/String;)I",
+                    &[(&path).into()],
+                );
+                let _ = env.delete_local_ref(path);
+                let fd = result.ok()?.i().ok()?;
+                // MarkdownImages.detachFd transfers ownership to this call.
+                (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+            })?;
+        register(epub, None)
+    })();
+    deliver(&mut env, result)
+}
 #[no_mangle]
 pub extern "system" fn Java_org_rustreader_app_Native_open(
     mut env: JNIEnv,
@@ -56,16 +104,7 @@ pub extern "system" fn Java_org_rustreader_app_Native_open(
         let file = std::fs::File::from(owned);
         let cache = search_cache(&mut env, &file, identity, root)?;
         let epub = Epub::from_file(file)?;
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        BOOKS.lock().map_err(|_| "Reader lock unavailable")?.insert(
-            id,
-            Book {
-                epub: std::sync::Arc::new(epub),
-                view: None,
-                cache,
-            },
-        );
-        Ok(id)
+        register(epub, cache)
     })();
     deliver(&mut env, result)
 }
@@ -245,7 +284,9 @@ pub extern "system" fn Java_org_rustreader_app_Native_readChapter(
                 (
                     to_utf16(span.start),
                     to_utf16(span.end),
-                    u8::from(style.bold) | (u8::from(style.italic) << 1),
+                    u8::from(style.bold)
+                        | (u8::from(style.italic) << 1)
+                        | (u8::from(style.monospace) << 2),
                     style.heading,
                     style.link.map_or(-1, |n| n as i32),
                     style.ink,

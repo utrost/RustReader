@@ -5,6 +5,8 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
+mermaid-svg = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 simplecss = "0.2.2"
 svgtypes = "0.16.2"

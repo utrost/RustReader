@@ -243,6 +243,9 @@ final class Native {
 
   static native byte[] comicPage(long book, int index) throws IOException;
 
+  static native long openMarkdown(int fd, String name, String scratch, MarkdownImages images)
+      throws IOException;
+
   static native long open(int fd, String identity, String cache) throws IOException;
 
   static native long[] progressIndex(long book) throws IOException;

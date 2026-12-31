@@ -215,6 +215,12 @@ def main():
                 print(f"Opened document {index + 1} and saved its EPUB location", flush=True)
             for path in docs:
                 check_spread(path, lock=system == "Windows" and path.suffix == ".cbz")
+            fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/markdown"
+            notes = shutil.copytree(fixture, directory / "illustrated-notes") / "field-notes.md"
+            previous = set(states.glob("*.json"))
+            process = launch(notes)
+            owned_records.append(wait_for_position(states, "document.md", previous, process))
+            print("Opened illustrated Markdown and saved its passage", flush=True)
         finally:
             for process in owned_processes:
                 if process.poll() is None:

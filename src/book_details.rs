@@ -55,8 +55,11 @@ pub(super) fn show(
                     }
                 });
             });
-            r.extract.metadata_button(ui, &r.path);
-            if matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
+            let embedded = !reader_core::markdown::is_markdown(&r.path);
+            if embedded {
+                r.extract.metadata_button(ui, &r.path);
+            }
+            if embedded && matches!(r.doc, Document::Epub(_) | Document::Pdf(_)) {
                 r.metadata_editor.button(ui, &r.path);
             }
             match &r.doc {
@@ -69,7 +72,9 @@ pub(super) fn show(
                 _ => (),
             }
             ui.separator();
-            r.metadata_inspector.select(ui, &r.path);
+            if embedded {
+                r.metadata_inspector.select(ui, &r.path);
+            }
             let fields = if r.metadata_inspector.open {
                 &r.metadata_inspector.rows
             } else {
