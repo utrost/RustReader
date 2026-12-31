@@ -1,5 +1,7 @@
 # Release highlights
 
+**0.13.0 for Android.** Open Markdown documents with formatted text, local images and offline Mermaid diagrams. Use Contents to jump to headings or Find to search the text. Reopening a document restores your passage. [Download the signed Android release](https://github.com/utrost/RustReader/releases/tag/v0.13.0)
+
 **0.11.0.** On desktop, PDF text highlights as you drag the cursor across it. On desktop and Android, select an EPUB or PDF quotation and append it to a linked note in Nextcloud Library after reviewing the citation and return link. This requires an owned, paired book, a compatible Library server and the linked-notes device permission. [Linked-note setup](library-passage.md#send-a-quotation-to-a-linked-note)
 
 **New in 0.10.0.** Browse private lists and shelves in Nextcloud Library, search the current catalogue and download a book for offline reading. After pairing an edition, publish or pull a reading place on Android and desktop. [Reading-place setup](library-passage.md)
